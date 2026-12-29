@@ -313,9 +313,84 @@ const MAX_PRICE = 10_000_000;
 const MAX_TAX_RATE = 28.5; // highest Indian GST slab + margin
 const MAX_ITEMS = 500;
 
-function finiteNumber(value: unknown): number | undefined {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : undefined;
+const MONTH_NAMES: Record<string, number> = {
+    jan: 1, january: 1,
+    feb: 2, february: 2,
+    mar: 3, march: 3,
+    apr: 4, april: 4,
+    may: 5,
+    jun: 6, june: 6,
+    jul: 7, july: 7,
+    aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9,
+    oct: 10, october: 10,
+    nov: 11, november: 11,
+    dec: 12, december: 12,
+};
+
+function formatIsoDate(year: number, month: number, day: number): string | undefined {
+    if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+        return undefined;
+    }
+    const d = new Date(Date.UTC(year, month - 1, day));
+    if (
+        d.getUTCFullYear() !== year ||
+        d.getUTCMonth() !== month - 1 ||
+        d.getUTCDate() !== day
+    ) {
+        return undefined;
+    }
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function normalizeInvoiceDate(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    const text = String(raw).trim();
+    if (!text) return undefined;
+
+    // ISO YYYY-MM-DD or YYYY/MM/DD (with optional time suffix)
+    const isoMatch = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+    if (isoMatch) {
+        return formatIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+    }
+
+    // Regional DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY (or 2-digit year).
+    // If the second component exceeds 12, treat as MM/DD/YYYY.
+    const dmyMatch = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+    if (dmyMatch) {
+        const first = Number(dmyMatch[1]);
+        const second = Number(dmyMatch[2]);
+        const yearRaw = Number(dmyMatch[3]);
+        const year = dmyMatch[3]!.length === 2 ? 2000 + yearRaw : yearRaw;
+        if (second > 12 && first <= 12) {
+            return formatIsoDate(year, first, second);
+        }
+        return formatIsoDate(year, second, first);
+    }
+
+    // Named month: "15 Aug 2026", "05-Aug-2026", "15 August 26"
+    const dMonY = text.match(/^(\d{1,2})[\s,-]+([A-Za-z]+)[\s,-]+(\d{2}|\d{4})$/);
+    if (dMonY) {
+        const month = MONTH_NAMES[dMonY[2]!.toLowerCase()];
+        if (month) {
+            const yearRaw = Number(dMonY[3]);
+            const year = dMonY[3]!.length === 2 ? 2000 + yearRaw : yearRaw;
+            return formatIsoDate(year, month, Number(dMonY[1]));
+        }
+    }
+
+    // Named month first: "Aug 15, 2026"
+    const monDY = text.match(/^([A-Za-z]+)[\s.-]+(\d{1,2}),?[\s-]+(\d{2}|\d{4})$/);
+    if (monDY) {
+        const month = MONTH_NAMES[monDY[1]!.toLowerCase()];
+        if (month) {
+            const yearRaw = Number(monDY[3]);
+            const year = monDY[3]!.length === 2 ? 2000 + yearRaw : yearRaw;
+            return formatIsoDate(year, month, Number(monDY[2]));
+        }
+    }
+
+    return undefined;
 }
 
 export function validatePurchaseExtraction(raw: unknown): PurchaseExtractionResult {
@@ -323,14 +398,18 @@ export function validatePurchaseExtraction(raw: unknown): PurchaseExtractionResu
         throw new Error('Invalid extraction response.');
     }
     const obj = raw as Record<string, unknown>;
-    // The LLM's self-reported confidence is not a quality signal — it is
-    // derived below from field completeness instead of trusted.
-    let confidence: 'high' | 'medium' | 'low';
-    if (obj.confidence === 'high' || obj.confidence === 'medium' || obj.confidence === 'low') {
-        confidence = obj.confidence;
-    } else {
-        throw new Error('Invalid confidence level in extraction.');
-    }
+    // Normalize LLM-reported confidence case-insensitively with 'low' fallback.
+    const rawConfidence = typeof obj.confidence === 'string' ? obj.confidence.trim().toLowerCase() : '';
+    let confidence: 'high' | 'medium' | 'low' =
+        rawConfidence === 'high' || rawConfidence === 'medium' || rawConfidence === 'low'
+            ? rawConfidence
+            : 'low';
+
+    const warnings = Array.isArray(obj.warnings) ? obj.warnings.map(w => String(w)).slice(0, 20) : [];
+    const pushWarning = (msg: string) => {
+        if (warnings.length < 30) warnings.push(msg);
+    };
+
     const itemsRaw = Array.isArray(obj.items) ? obj.items.slice(0, MAX_ITEMS) : [];
     const items = itemsRaw.map((item, idx) => {
         if (!item || typeof item !== 'object') {
@@ -338,36 +417,47 @@ export function validatePurchaseExtraction(raw: unknown): PurchaseExtractionResu
         }
         const row = item as Record<string, unknown>;
         const description = String(row.description ?? '').trim();
-        const quantity = finiteNumber(row.quantity);
-        // Empty-string prices coerce to 0 — a "free" line item from the LLM.
-        const unitPrice = row.unitPrice === '' || row.unitPrice === null || row.unitPrice === undefined
-            ? undefined
-            : finiteNumber(row.unitPrice);
+        const quantity = finiteOrUndefined(row.quantity);
+        const unitPriceRaw = finiteOrUndefined(row.unitPrice);
+
         if (!description) throw new Error(`Item ${idx + 1}: missing description.`);
         if (quantity === undefined || quantity < 1 || quantity > MAX_QUANTITY) {
             throw new Error(`Item ${idx + 1}: invalid quantity.`);
         }
-        if (unitPrice === undefined || unitPrice <= 0 || unitPrice > MAX_PRICE) {
+        if (unitPriceRaw !== undefined && (unitPriceRaw < 0 || unitPriceRaw > MAX_PRICE)) {
             throw new Error(`Item ${idx + 1}: invalid unit price.`);
         }
-        const mrp = finiteNumber(row.mrp);
-        const taxRateRaw = finiteNumber(row.taxRate);
+
+        let unitPrice: number;
+        if (unitPriceRaw === undefined || unitPriceRaw === 0) {
+            unitPrice = 0;
+            pushWarning(`Item ${idx + 1} ("${description}"): missing or zero unit price — enter rate before committing.`);
+        } else {
+            unitPrice = unitPriceRaw;
+        }
+
+        const mrp = finiteOrUndefined(row.mrp);
+        const taxRateRaw = finiteOrUndefined(row.taxRate);
         return {
             description,
             quantity,
             unitPrice,
-            mrp: mrp !== undefined ? Math.max(0, mrp) : undefined,
+            mrp: mrp !== undefined ? Math.min(Math.max(0, mrp), MAX_PRICE) : undefined,
             taxRate: taxRateRaw !== undefined ? Math.min(Math.max(0, taxRateRaw), MAX_TAX_RATE) : undefined,
             hsnCode: row.hsnCode ? String(row.hsnCode) : undefined,
             batchNumber: row.batchNumber ? String(row.batchNumber) : undefined,
         };
     });
 
-    const warnings = Array.isArray(obj.warnings) ? obj.warnings.map(w => String(w)).slice(0, 20) : [];
+    const rawDateStr = obj.date !== undefined && obj.date !== null ? String(obj.date).trim() : '';
+    const normalizedDate = rawDateStr ? normalizeInvoiceDate(rawDateStr) : undefined;
+    if (rawDateStr && !normalizedDate) {
+        pushWarning(`Unrecognized invoice date "${rawDateStr}" — enter date manually.`);
+    }
 
     // Derive confidence from completeness rather than trusting the model:
     // missing supplier/date/lines downgrade whatever the LLM claimed.
-    const hasIdentity = !!(obj.supplierInvoiceNumber && obj.date);
+    const hasIdentity = !!(obj.supplierInvoiceNumber && normalizedDate);
     const hasSupplier = !!obj.supplierName;
     if (items.length === 0 || !hasSupplier) confidence = 'low';
     else if (!hasIdentity && confidence === 'high') confidence = 'medium';
@@ -376,7 +466,7 @@ export function validatePurchaseExtraction(raw: unknown): PurchaseExtractionResu
         supplierName: obj.supplierName ? String(obj.supplierName) : undefined,
         supplierGstin: obj.supplierGstin ? String(obj.supplierGstin).toUpperCase() : undefined,
         supplierInvoiceNumber: obj.supplierInvoiceNumber ? String(obj.supplierInvoiceNumber) : undefined,
-        date: obj.date ? String(obj.date) : undefined,
+        date: normalizedDate,
         items,
         subtotal: finiteOrUndefined(obj.subtotal),
         totalTax: finiteOrUndefined(obj.totalTax),

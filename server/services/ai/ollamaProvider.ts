@@ -116,7 +116,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
 
             // Sending an invoice to a TEXT-only model yields hallucinated
             // bills that look legitimate — hard-fail instead.
-            if (!isVisionCapableModel(models.visionModel)) {
+            if (!isVisionCapableModel(models.visionModel, models.visionModelCapabilities)) {
                 throw new Error(
                     `No vision-capable Ollama model found (selected "${models.visionModel}" cannot read images). ` +
                     'Install one, e.g.: ollama pull llama3.2-vision'

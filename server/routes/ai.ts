@@ -18,8 +18,109 @@ import crypto from 'crypto';
 const EXTRACTION_CACHE_MAX = 20;
 const extractionCache = new Map<string, { result: PurchaseExtractionResult; at: number }>();
 
-function cacheKey(imageBase64: string): string {
-    return crypto.createHash('sha256').update(imageBase64).digest('hex');
+type ExtractionCatalog = {
+    suppliers: { name: string }[];
+    productTypes: { brandName: string; name: string }[];
+};
+
+export function buildCatalogFingerprint(catalog?: ExtractionCatalog): string {
+    if (!catalog) return 'none';
+    const suppliers = [...(catalog.suppliers ?? [])]
+        .map(s => String(s.name ?? '').trim().toLowerCase())
+        .sort();
+    const products = [...(catalog.productTypes ?? [])]
+        .map(p => `${String(p.brandName ?? '').trim().toLowerCase()}|${String(p.name ?? '').trim().toLowerCase()}`)
+        .sort();
+    return crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ suppliers, products }))
+        .digest('hex');
+}
+
+export function buildExtractionCacheKey(params: {
+    imageBase64: string;
+    provider: string;
+    model: string;
+    catalog?: ExtractionCatalog;
+}): string {
+    const imageHash = crypto.createHash('sha256').update(params.imageBase64).digest('hex');
+    const catalogHash = buildCatalogFingerprint(params.catalog);
+    return crypto
+        .createHash('sha256')
+        .update(`${imageHash}:${params.provider}:${params.model}:${catalogHash}`)
+        .digest('hex');
+}
+
+export function classifyExtractionError(err: unknown): { status: number; error: string } {
+    const name = err instanceof Error ? err.name : '';
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    const lower = message.toLowerCase();
+
+    // 504: Upstream model or network timeout
+    if (
+        name === 'TimeoutError' ||
+        name === 'AbortError' ||
+        lower.includes('timed out') ||
+        lower.includes('timeout') ||
+        lower.includes('aborted')
+    ) {
+        return {
+            status: 504,
+            error: 'Invoice extraction timed out while waiting for the AI model. Try again or use a faster vision model.',
+        };
+    }
+
+    // 400: Invalid request / AI configuration / missing vision model
+    if (
+        lower.includes('ai settings are required') ||
+        lower.includes('disabled in settings') ||
+        lower.includes('api key is not configured') ||
+        lower.includes('no vision-capable ollama model') ||
+        lower.includes('no ollama models found') ||
+        lower.includes('no ollama models installed')
+    ) {
+        return {
+            status: 400,
+            error: message || 'Invalid AI configuration for invoice extraction.',
+        };
+    }
+
+    // 422: Model returned unparseable or invalid extraction payload
+    if (
+        lower.includes('did not contain valid json') ||
+        lower.includes('invalid extraction response') ||
+        lower.includes('empty response from ollama') ||
+        lower.includes('empty response from gemini') ||
+        /^item \d+:/i.test(message) ||
+        lower.includes('invalid item at index')
+    ) {
+        return {
+            status: 422,
+            error: message || 'AI returned an unreadable invoice extraction. Try re-extracting or enter items manually.',
+        };
+    }
+
+    // 502: Upstream AI provider HTTP or connectivity failure
+    if (
+        lower.includes('ollama error') ||
+        lower.includes('ollama tags error') ||
+        lower.includes('fetch failed') ||
+        lower.includes('econnrefused') ||
+        lower.includes('enotfound') ||
+        lower.includes('econnreset') ||
+        lower.includes('googlegenerativeai') ||
+        lower.includes('gemini')
+    ) {
+        return {
+            status: 502,
+            error: message || 'Upstream AI provider failed to process the invoice.',
+        };
+    }
+
+    return {
+        status: 500,
+        error: 'Invoice extraction failed. Check AI settings and connectivity.',
+    };
 }
 
 function getCachedExtraction(key: string): PurchaseExtractionResult | undefined {
@@ -72,10 +173,11 @@ function assertAiEnabled(resolved: ReturnType<typeof resolveAiSettings>, res: Re
 
 export async function extractPurchaseInvoiceHandler(req: Request, res: Response): Promise<void> {
     try {
-        const { image, catalog } = req.body as {
+        const { image, catalog, bypassCache } = req.body as {
             image?: string;
             aiSettings?: AiSettings;
-            catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] };
+            catalog?: ExtractionCatalog;
+            bypassCache?: boolean;
         };
 
         if (!image || typeof image !== 'string') {
@@ -86,11 +188,31 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         const resolved = resolveSettingsSecure(req.body);
         if (!assertAiEnabled(resolved, res)) return;
 
-        const key = cacheKey(image);
-        const cached = getCachedExtraction(key);
-        if (cached) {
-            res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
-            return;
+        let resolvedModel = resolved.geminiModel;
+        if (resolved.provider === 'ollama') {
+            if (bypassCache) {
+                clearOllamaModelCache(resolved.ollamaBaseUrl);
+            }
+            const ollamaModels = await resolveOllamaModels({
+                baseUrl: resolved.ollamaBaseUrl,
+                visionModel: resolved.ollamaVisionModel,
+                textModel: resolved.ollamaTextModel,
+            });
+            resolvedModel = ollamaModels.visionModel;
+        }
+
+        const key = buildExtractionCacheKey({
+            imageBase64: image,
+            provider: resolved.provider,
+            model: resolvedModel,
+            catalog,
+        });
+        if (!bypassCache) {
+            const cached = getCachedExtraction(key);
+            if (cached) {
+                res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
+                return;
+            }
         }
 
         const provider = createAiProvider(resolved);
@@ -100,7 +222,8 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         res.json(result);
     } catch (err) {
         console.error('AI extract-purchase-invoice error:', err);
-        res.status(500).json({ error: 'Invoice extraction failed. Check AI settings and connectivity.' });
+        const { status, error } = classifyExtractionError(err);
+        res.status(status).json({ error });
     }
 }
 
