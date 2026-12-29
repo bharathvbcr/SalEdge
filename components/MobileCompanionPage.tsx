@@ -624,7 +624,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         return { subtotal, total, taxAmount, taxRegime };
     }, [inventory, productTypes, activeFirm]);
 
-    const executeQuickSale = useCallback(() => {
+    const executeQuickSale = useCallback(async () => {
         const queue = getSaleQueue();
         if (queue.length === 0) {
             addToast('Scan items first', 'warning');
@@ -681,7 +681,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         const { taxAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
         const splits = splitTaxAmount(taxAmount, false);
 
-        addTransaction({
+        const created = await addTransaction({
             firmId,
             type: 'Sale',
             date: new Date().toISOString(),
@@ -701,6 +701,12 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             status: 'Paid',
             notes: 'Mobile quick sale',
         });
+
+        if (!created) {
+            hapticError();
+            playScanErrorBeep();
+            return;
+        }
 
         clearSaleQueue();
         setSaleQueue([]);

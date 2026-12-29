@@ -1,4 +1,14 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type {
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiInsightsResult,
+    AiSettings,
+    Purchase,
+    PurchaseExtractionResult,
+    Transaction,
+} from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -201,6 +211,46 @@ export const api = {
         });
     },
 
+    createTransaction(payload: Omit<Transaction, 'id'>): Promise<TransactionMutationResponse> {
+        return request('/api/transactions', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
+    updateTransaction(id: string, payload: Omit<Transaction, 'id'>): Promise<TransactionMutationResponse> {
+        return request(`/api/transactions/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+        });
+    },
+
+    deleteTransaction(id: string): Promise<DeleteMutationResponse> {
+        return request(`/api/transactions/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    createPurchase(payload: Omit<Purchase, 'id'>): Promise<PurchaseMutationResponse> {
+        return request('/api/purchases', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
+    updatePurchase(id: string, payload: Omit<Purchase, 'id'>): Promise<PurchaseMutationResponse> {
+        return request(`/api/purchases/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+        });
+    },
+
+    deletePurchase(id: string): Promise<DeleteMutationResponse> {
+        return request(`/api/purchases/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
     importData(data: Record<string, unknown>): Promise<void> {
         return request('/api/data/import', {
             method: 'POST',
@@ -263,6 +313,35 @@ export const api = {
         });
     },
 };
+
+export interface DomainCollectionEnvelope<T = unknown> {
+    data: T;
+    version: number;
+}
+
+export type DomainCollectionsResponse = Partial<Record<
+    'inventory' | 'inventoryLogs' | 'warrantyLogs' | 'scrapInventory' | 'transactions' | 'purchases',
+    DomainCollectionEnvelope
+>>;
+
+export interface TransactionMutationResponse {
+    transaction: Transaction;
+    collections: DomainCollectionsResponse;
+    versions: Record<string, number>;
+}
+
+export interface PurchaseMutationResponse {
+    purchase: Purchase;
+    collections: DomainCollectionsResponse;
+    versions: Record<string, number>;
+}
+
+export interface DeleteMutationResponse {
+    ok: boolean;
+    deletedId: string;
+    collections: DomainCollectionsResponse;
+    versions: Record<string, number>;
+}
 
 export interface AuditLogEntry {
     id: string;

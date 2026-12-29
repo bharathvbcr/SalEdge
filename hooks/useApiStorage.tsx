@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
 import { api, ApiError } from '../utils/api.ts';
+import { subscribeDataVersionEvents } from '../utils/dataEvents.ts';
 
 type ConflictHandler = (message: string) => void;
 type SaveErrorHandler = (message: string, key: string) => void;
@@ -78,7 +79,9 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
-function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean] {
+export type AdoptServerValue<T> = (data: T, version: number) => void;
+
+function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean, AdoptServerValue<T>] {
     const [storedValue, setStoredValue] = useState<T>(initialValue);
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
@@ -104,10 +107,16 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
     /** Replace local state from the server without triggering an echo-write. */
     const adoptServerValue = useCallback((data: T, version: number) => {
+        clearTimers();
+        attemptRef.current = 0;
         suppressNextSave.current = true;
         versionRef.current = version;
         setStoredValue(data);
-    }, []);
+        markHydrationRecovered(key);
+
+        const channel = getSyncChannel();
+        channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
+    }, [clearTimers, key]);
 
     const handleConflict = useCallback(async () => {
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
@@ -267,10 +276,19 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             unsubscribe = () => channel.removeEventListener('message', onMessage);
         }
 
+        const unsubscribeSse = subscribeDataVersionEvents(versions => {
+            const remoteVersion = versions[key];
+            if (typeof remoteVersion !== 'number') return;
+            if (versionRef.current === undefined || remoteVersion > versionRef.current) {
+                void refreshIfStale();
+            }
+        });
+
         return () => {
             window.removeEventListener('focus', onFocus);
             document.removeEventListener('visibilitychange', onFocus);
             unsubscribe?.();
+            unsubscribeSse();
         };
     }, [refreshIfStale, key]);
 
@@ -279,7 +297,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return () => api.invalidateHydration();
     }, []);
 
-    return [storedValue, setStoredValue, isLoading];
+    return [storedValue, setStoredValue, isLoading, adoptServerValue];
 }
 
 export default useApiStorage;

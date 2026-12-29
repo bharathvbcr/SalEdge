@@ -69,15 +69,17 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
         reader.readAsText(file);
     };
 
-    const handleImport = () => {
+    const handleImport = async () => {
         if (importable.length === 0) {
             addToast(skipDuplicates && duplicates.length > 0
                 ? 'All bills are duplicates of existing purchases.'
                 : 'No valid purchases to import.', 'warning');
             return;
         }
-        importPurchases(importable);
-        onClose();
+        const count = await importPurchases(importable);
+        if (count > 0) {
+            onClose();
+        }
     };
 
     const downloadTemplate = () => {

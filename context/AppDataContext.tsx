@@ -2,17 +2,17 @@
 
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
-import { api } from '../utils/api.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
+import { api, DomainCollectionsResponse } from '../utils/api.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { useToast } from './ToastContext.tsx';
 import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
 import { useAuth } from './AuthContext.tsx';
-import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
+import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
-import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import { getTransactionDeleteWarnings as computeTransactionDeleteWarnings, normalizeInventoryRecords as normalizeInventoryRecordsShared } from '../utils/domainMutations.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
@@ -37,9 +37,9 @@ interface AppDataContextType {
     addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
     updateServiceJob: (updatedJob: ServiceJob) => void;
     transactions: Transaction[];
-    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
-    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => void;
-    deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
+    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Promise<Transaction | null>;
+    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => Promise<boolean>;
+    deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => Promise<boolean>;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
     warrantyLogs: WarrantyLog[];
@@ -49,10 +49,10 @@ interface AppDataContextType {
     deleteExpense: (expenseId: string) => void;
     inventoryLogs: InventoryLog[];
     purchases: Purchase[];
-    addPurchase: (newPurchase: Omit<Purchase, 'id'>) => void;
-    importPurchases: (drafts: Omit<Purchase, 'id'>[]) => number;
-    updatePurchase: (updatedPurchase: Purchase) => void;
-    deletePurchase: (purchaseId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
+    addPurchase: (newPurchase: Omit<Purchase, 'id'>) => Promise<Purchase | null>;
+    importPurchases: (drafts: Omit<Purchase, 'id'>[]) => Promise<number>;
+    updatePurchase: (updatedPurchase: Purchase) => Promise<boolean>;
+    deletePurchase: (purchaseId: string, userRole: UserRole, skipConfirm?: boolean) => Promise<boolean>;
     purchaseInvoiceQueue: PurchaseInvoiceUpload[];
     addPurchaseInvoiceUpload: (upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => string;
     removePurchaseInvoiceUpload: (uploadId: string) => void;
@@ -79,14 +79,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const { config } = useConfig();
     const { userRole } = useAuth();
 
-    const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
-    const [scrapInventory, setScrapInventory, scrapLoading] = useApiStorage<ScrapItem[]>('scrapInventory', []);
+    const [inventory, setInventory, invLoading, adoptInventory] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
+    const [scrapInventory, setScrapInventory, scrapLoading, adoptScrapInventory] = useApiStorage<ScrapItem[]>('scrapInventory', []);
     const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS);
-    const [transactions, setTransactions, txLoading] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
-    const [warrantyLogs, setWarrantyLogs, wtyLoading] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
+    const [transactions, setTransactions, txLoading, adoptTransactions] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
+    const [warrantyLogs, setWarrantyLogs, wtyLoading, adoptWarrantyLogs] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
     const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', INITIAL_EXPENSES);
-    const [inventoryLogs, setInventoryLogs, logsLoading] = useApiStorage<InventoryLog[]>('inventoryLogs', []);
-    const [purchases, setPurchases, purLoading] = useApiStorage<Purchase[]>('purchases', []);
+    const [inventoryLogs, setInventoryLogs, logsLoading, adoptInventoryLogs] = useApiStorage<InventoryLog[]>('inventoryLogs', []);
+    const [purchases, setPurchases, purLoading, adoptPurchases] = useApiStorage<Purchase[]>('purchases', []);
     const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', []);
     const [paymentVouchers, setPaymentVouchers, vchLoading] = useApiStorage<PaymentVoucher[]>('paymentVouchers', []);
     const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', []);
@@ -163,10 +163,46 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return product ? `${product.brandName} ${product.name}` : 'Unknown Product';
     }, [productTypes]);
 
+    const refreshAuditLogs = useCallback(() => {
+        if (userRole !== 'admin') return;
+        api.getAuditLogs(MAX_AUDIT_LOGS_DISPLAYED)
+            .then(({ entries }) => {
+                setAuditLogs(entries.map(e => ({
+                    id: e.id,
+                    date: e.date,
+                    action: e.action as AuditLog['action'],
+                    entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
+                    entityId: e.entityId || '',
+                    userRole: (e.userRole || 'staff') as AuditLog['userRole'],
+                    details: e.details || '',
+                })));
+            })
+            .catch(() => { /* viewer falls back to "no entries" */ });
+    }, [userRole]);
+
+    const adoptDomainCollections = useCallback((collections: DomainCollectionsResponse) => {
+        if (collections.inventory) {
+            adoptInventory(collections.inventory.data as InventoryItem[], collections.inventory.version);
+        }
+        if (collections.inventoryLogs) {
+            adoptInventoryLogs(collections.inventoryLogs.data as InventoryLog[], collections.inventoryLogs.version);
+        }
+        if (collections.warrantyLogs) {
+            adoptWarrantyLogs(collections.warrantyLogs.data as WarrantyLog[], collections.warrantyLogs.version);
+        }
+        if (collections.scrapInventory) {
+            adoptScrapInventory(collections.scrapInventory.data as ScrapItem[], collections.scrapInventory.version);
+        }
+        if (collections.transactions) {
+            adoptTransactions(collections.transactions.data as Transaction[], collections.transactions.version);
+        }
+        if (collections.purchases) {
+            adoptPurchases(collections.purchases.data as Purchase[], collections.purchases.version);
+        }
+    }, [adoptInventory, adoptInventoryLogs, adoptWarrantyLogs, adoptScrapInventory, adoptTransactions, adoptPurchases]);
+
     const normalizeInventoryRecords = useCallback((items: InventoryItem[]): InventoryItem[] =>
-        items
-            .map(item => isSerialTrackedItem(item) ? { ...item, stock: clampSerialStock(item.stock) } : item)
-            .filter(item => item.stock > 0 || isSerialTrackedItem(item)), []);
+        normalizeInventoryRecordsShared(items), []);
 
     /**
      * Side-effect-free logging helper: appends through a functional update only
@@ -394,208 +430,46 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         addToast(`Job ${updatedJob.id} updated!`, 'info');
     }, [setServiceJobs, addToast]);
 
-    const manageWarrantyLogs = useCallback((transaction: Transaction) => {
-        const newLogs: Omit<WarrantyLog, 'id'>[] = [];
-        transaction.items.forEach(item => {
-            if (item.serialNumbers && (item.guaranteePeriodMonths || item.warrantyPeriodMonths)) {
-                const serials = item.serialNumbers.split(',').map(s => s.trim()).filter(Boolean);
-                serials.forEach(serial => {
-                    // Month-end clamped math: Jan 31 + 1mo ends Feb 28/29,
-                    // not Mar 3 (raw setMonth overflow).
-                    const { guaranteeEndDate, warrantyEndDate } = computeWarrantyEnds(
-                        transaction.date,
-                        item.guaranteePeriodMonths || 0,
-                        item.warrantyPeriodMonths || 0
-                    );
-
-                    newLogs.push({
-                        transactionId: transaction.id, inventoryId: item.id, productName: item.name,
-                        serialNumber: serial, customerName: transaction.customerName, customerPhone: transaction.customerPhone || '',
-                        saleDate: transaction.date,
-                        saleCategory: transaction.saleCategory,
-                        vehicleNumber: transaction.vehicleNumber,
-                        vehicleModel: transaction.vehicleModel,
-                        guaranteePeriodMonths: item.guaranteePeriodMonths || 0, guaranteeEndDate,
-                        warrantyPeriodMonths: item.warrantyPeriodMonths || 0, warrantyEndDate,
-                    });
-                });
-            }
-        });
-        if (newLogs.length > 0) {
-            setWarrantyLogs(prev => [...prev, ...newLogs.map((log, i) => ({ ...log, id: `WTY-${Date.now()}-${i}` }))]);
-        }
-    }, [setWarrantyLogs]);
-
-    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction => {
-        const newTransaction: Transaction = { ...newTransactionData, id: `TRN${Date.now()}` };
-        const isReturn = newTransaction.type === 'Return';
-
-        if (newTransaction.status !== 'Quotation') {
-            // Compute stock changes from the current array OUTSIDE setState so
-            // the accompanying inventory logs are emitted exactly once.
-            const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
-            const updatedInventory = normalizeInventoryRecords(inventory.map(invItem => {
-                const itemInSale = newTransaction.items.find(i => i.id === invItem.id && !i.isCustom && !i.isBuyback);
-                if (itemInSale) {
-                    const quantityChange = isReturn ? itemInSale.quantity : -itemInSale.quantity;
-                    const newStock = isSerialTrackedItem(invItem)
-                        ? clampSerialStock(invItem.stock + quantityChange)
-                        : invItem.stock + quantityChange;
-                    pendingLogs.push({
-                        inventoryItemId: invItem.id,
-                        productName: getProductName(invItem.productTypeId),
-                        change: newStock - invItem.stock,
-                        newQuantity: newStock,
-                        reason: isReturn ? 'Sales Return' : 'Sale',
-                        referenceId: newTransaction.id,
-                    });
-                    return { ...invItem, stock: newStock };
-                }
-                return invItem;
-            }));
-            if (pendingLogs.length > 0) {
-                setInventory(updatedInventory);
-                pendingLogs.forEach(addInventoryLog);
-            }
-
-            if (isReturn && newTransaction.originalTransactionId) {
-                const returnedSerials = new Set(
-                    newTransaction.items.flatMap(item => parseTransactionSerials(item.serialNumbers))
+    const addTransaction = useCallback(async (newTransactionData: Omit<Transaction, 'id'>): Promise<Transaction | null> => {
+        try {
+            const result = await api.createTransaction(newTransactionData);
+            adoptDomainCollections(result.collections);
+            if (result.transaction.status === 'Quotation') {
+                addToast('Quotation saved successfully!', 'success');
+            } else {
+                addToast(
+                    result.transaction.type === 'Return' ? 'Return processed successfully!' : 'Sale recorded successfully!',
+                    'success',
                 );
-                if (returnedSerials.size > 0) {
-                    setWarrantyLogs(prev => prev.filter(log =>
-                        !(log.transactionId === newTransaction.originalTransactionId &&
-                            returnedSerials.has(log.serialNumber))
-                    ));
-                }
             }
-
-            newTransaction.items.forEach(item => {
-                if (item.isBuyback) {
-                    addScrapItem({
-                        date: newTransaction.date,
-                        sourceTransactionId: newTransaction.id,
-                        productName: `${item.buybackBrand || 'Unknown'} ${item.buybackCapacity || ''} ${item.buybackSerialNumber ? `(SN: ${item.buybackSerialNumber})` : ''}`.trim(),
-                        category: item.buybackCapacity?.includes('Ah') ? 'Battery' : 'Other',
-                        quantity: item.quantity,
-                        purchasePrice: Math.abs(item.price),
-                        status: 'In Stock',
-                        notes: `Buyback from ${newTransaction.customerName}`
-                    });
-                }
-            });
-
-            if (!isReturn) manageWarrantyLogs(newTransaction);
-            addToast(isReturn ? 'Return processed successfully!' : 'Sale recorded successfully!', 'success');
-        } else {
-            addToast('Quotation saved successfully!', 'success');
+            return result.transaction;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to save transaction.';
+            addToast(message, 'error');
+            return null;
         }
-        setTransactions(prev => [newTransaction, ...prev]);
-        return newTransaction;
-    }, [inventory, setInventory, setTransactions, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [adoptDomainCollections, addToast]);
 
-    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>) => {
-        const wasQuotation = originalTransaction.status === 'Quotation';
-        const isNowSale = updatedTransactionData.status === 'Paid' || updatedTransactionData.status === 'Due';
-
-        const stockAdjustments = new Map<string, number>();
-        const originalQuantities = new Map(originalTransaction.items.filter(i => !i.isCustom && !i.isBuyback).map(i => [i.id, i.quantity]));
-        const updatedQuantities = new Map(updatedTransactionData.items.filter(i => !i.isCustom && !i.isBuyback).map(i => [i.id, i.quantity]));
-        const allItemIds = new Set([...originalQuantities.keys(), ...updatedQuantities.keys()]);
-
-        allItemIds.forEach(itemId => {
-            const originalQty = wasQuotation ? 0 : (originalQuantities.get(itemId) || 0);
-            const updatedQty = isNowSale ? (updatedQuantities.get(itemId) || 0) : 0;
-            const adjustment = originalQty - updatedQty;
-            if (adjustment !== 0) stockAdjustments.set(itemId, adjustment);
-        });
-
-        if (stockAdjustments.size > 0) {
-            const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
-            const updatedInventory = normalizeInventoryRecords(inventory.map(invItem => {
-                if (stockAdjustments.has(invItem.id)) {
-                    const change = stockAdjustments.get(invItem.id) ?? 0;
-                    const newStock = isSerialTrackedItem(invItem)
-                        ? clampSerialStock(invItem.stock + change)
-                        : invItem.stock + change;
-                    pendingLogs.push({
-                        inventoryItemId: invItem.id,
-                        productName: getProductName(invItem.productTypeId),
-                        change: -change,
-                        newQuantity: newStock,
-                        reason: wasQuotation ? 'Sale from Quotation' : 'Sale Updated',
-                        referenceId: originalTransaction.id,
-                    });
-                    return { ...invItem, stock: newStock };
-                }
-                return invItem;
-            }));
-            setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
+    const updateTransaction = useCallback(async (originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>): Promise<boolean> => {
+        try {
+            const result = await api.updateTransaction(originalTransaction.id, updatedTransactionData);
+            adoptDomainCollections(result.collections);
+            addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
+            return true;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to update transaction.';
+            addToast(message, 'error');
+            return false;
         }
-
-        const updatedTransaction: Transaction = { ...updatedTransactionData, id: originalTransaction.id };
-        setTransactions(prev => prev.map(t => t.id === originalTransaction.id ? updatedTransaction : t));
-
-        setWarrantyLogs(prev => prev.filter(log => log.transactionId !== originalTransaction.id));
-        if (isNowSale && updatedTransaction.type !== 'Return') manageWarrantyLogs(updatedTransaction);
-
-        addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, manageWarrantyLogs, getProductName, addToast]);
-
-    const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
-        const warnings: string[] = [];
-        if (transaction.status === 'Quotation') return { ok: true, warnings };
-
-        const isReturn = transaction.type === 'Return';
-        for (const item of transaction.items) {
-            if (item.isCustom || item.isBuyback) continue;
-            const invItem = inventory.find(i => i.id === item.id);
-            if (!invItem) continue;
-            const stockChange = isReturn ? -item.quantity : item.quantity;
-            if (invItem.stock + stockChange < 0) {
-                warnings.push(`${item.name}: would result in negative stock (${invItem.stock} available, need ${item.quantity})`);
-            }
-        }
-        return { ok: warnings.length === 0, warnings };
-    }, [inventory]);
-
-    const reverseTransactionStock = useCallback((transaction: Transaction) => {
-        if (transaction.status === 'Quotation') return;
-        const isReturn = transaction.type === 'Return';
-
-        const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
-        const updatedInventory = normalizeInventoryRecords(inventory.map(invItem => {
-            const itemInTx = transaction.items.find(i => i.id === invItem.id && !i.isCustom && !i.isBuyback);
-            if (!itemInTx) return invItem;
-            const quantityChange = isReturn ? -itemInTx.quantity : itemInTx.quantity;
-            const newStock = isSerialTrackedItem(invItem)
-                ? clampSerialStock(invItem.stock + quantityChange)
-                : invItem.stock + quantityChange;
-            pendingLogs.push({
-                inventoryItemId: invItem.id,
-                productName: getProductName(invItem.productTypeId),
-                change: newStock - invItem.stock,
-                newQuantity: newStock,
-                reason: `Delete reversal: ${transaction.id}`,
-                referenceId: transaction.id,
-            });
-            return { ...invItem, stock: newStock };
-        }));
-
-        if (pendingLogs.length > 0) {
-            setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
-        }
-    }, [inventory, setInventory, addInventoryLog, getProductName]);
+    }, [adoptDomainCollections, addToast]);
 
     const getTransactionDeleteWarnings = useCallback((transactionId: string): { ok: boolean; warnings: string[] } | null => {
         const transaction = transactions.find(t => t.id === transactionId);
         if (!transaction) return null;
-        return checkStockReversalForDelete(transaction);
-    }, [transactions, checkStockReversalForDelete]);
+        return computeTransactionDeleteWarnings(transaction, inventory);
+    }, [transactions, inventory]);
 
-    const deleteTransaction = useCallback((transactionId: string, userRole: UserRole, skipConfirm = false): boolean => {
+    const deleteTransaction = useCallback(async (transactionId: string, _userRole: UserRole, skipConfirm = false): Promise<boolean> => {
         const transaction = transactions.find(t => t.id === transactionId);
         if (!transaction) {
             addToast('Transaction not found.', 'error');
@@ -604,22 +478,18 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         if (!skipConfirm) return false;
 
-        reverseTransactionStock(transaction);
-        setWarrantyLogs(prev => prev.filter(log => log.transactionId !== transactionId));
-        setTransactions(prev => prev.filter(t => t.id !== transactionId));
-
-        addAuditLog({
-            action: 'DELETE',
-            entityType: 'Transaction',
-            entityId: transactionId,
-            userRole,
-            details: `Deleted ${transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}`,
-            snapshot: JSON.stringify(transaction),
-        });
-
-        addToast('Transaction deleted.', 'warning');
-        return true;
-    }, [transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+        try {
+            const result = await api.deleteTransaction(transactionId);
+            adoptDomainCollections(result.collections);
+            refreshAuditLogs();
+            addToast('Transaction deleted.', 'warning');
+            return true;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to delete transaction.';
+            addToast(message, 'error');
+            return false;
+        }
+    }, [transactions, adoptDomainCollections, refreshAuditLogs, addToast]);
 
     const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
         setTransactions(prev => prev.map(t =>
@@ -643,158 +513,42 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         addToast('Expense deleted!', 'warning');
     }, [setExpenses, addToast]);
 
-    const findBatchesForPurchaseItem = (purchase: Purchase, item: PurchaseItem, currentInventory: InventoryItem[]): InventoryItem[] => {
-        if (item.serialNumbers && item.serialNumbers.length > 0) {
-            return currentInventory.filter(inv =>
-                item.serialNumbers!.includes(inv.serialNumber)
-            );
+    const addPurchase = useCallback(async (newPurchase: Omit<Purchase, 'id'>): Promise<Purchase | null> => {
+        try {
+            const result = await api.createPurchase(newPurchase);
+            adoptDomainCollections(result.collections);
+            addToast('Purchase invoice recorded and stock added!', 'success');
+            return result.purchase;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to save purchase.';
+            addToast(message, 'error');
+            return null;
         }
-        return currentInventory.filter(inv =>
-            inv.productTypeId === item.productTypeId &&
-            inv.purchaseDate === purchase.date &&
-            inv.purchasePrice === item.unitPrice &&
-            inv.mrp === item.mrp &&
-            inv.type === item.type &&
-            (inv.batchNumber?.toLowerCase() || '') === (item.batchNumber?.toLowerCase() || '') &&
-            inv.supplierId === purchase.supplierId &&
-            !inv.serialNumber
-        );
-    };
+    }, [adoptDomainCollections, addToast]);
 
-    const applyPurchaseStock = useCallback((purchase: Purchase) => {
-        if (purchase.status !== 'Received') return;
-
-        purchase.items.forEach(item => {
-            const stockOptions = { referenceId: purchase.id, reason: `Purchase ${purchase.supplierInvoiceNumber || purchase.id}` };
-
-            const serials = (item.serialNumbers ?? []).map(normalizeSerial).filter(Boolean);
-            serials.forEach(sn => {
-                addStock({
-                    firmId: sharedInventoryFirmId(),
-                    productTypeId: item.productTypeId,
-                    type: item.type,
-                    serialNumber: sn,
-                    batchNumber: item.batchNumber,
-                    purchaseDate: purchase.date,
-                    purchasePrice: item.unitPrice,
-                    mrp: item.mrp,
-                    supplierId: purchase.supplierId,
-                    stock: 1,
-                }, stockOptions);
-            });
-        });
-    }, [addStock]);
-
-    const revertPurchaseStock = useCallback((purchase: Purchase): boolean => {
-        if (purchase.status !== 'Received') return true;
-
-        const purchaseLogs = inventoryLogs.filter(l => l.referenceId === purchase.id);
-
-        if (purchaseLogs.length > 0) {
-            for (const log of purchaseLogs) {
-                const invItem = inventory.find(i => i.id === log.inventoryItemId);
-                if (!invItem || invItem.stock < log.change) {
-                    addToast('Cannot update purchase: stock from this bill has been partially sold or transferred.', 'error');
-                    return false;
-                }
-            }
-
-            const working = [...inventory];
-            const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
-            for (const log of purchaseLogs) {
-                const idx = working.findIndex(i => i.id === log.inventoryItemId);
-                if (idx >= 0) {
-                    const newStock = working[idx].stock - log.change;
-                    pendingLogs.push({
-                        inventoryItemId: log.inventoryItemId,
-                        productName: log.productName,
-                        change: -log.change,
-                        newQuantity: newStock,
-                        reason: `Purchase reversal ${purchase.supplierInvoiceNumber || purchase.id}`,
-                        referenceId: purchase.id,
-                    });
-                    if (newStock <= 0 && working[idx].serialNumber) {
-                        working.splice(idx, 1);
-                    } else {
-                        working[idx] = { ...working[idx], stock: Math.max(0, newStock) };
-                    }
-                }
-            }
-            setInventory(working.filter(i => i.stock > 0 || !i.serialNumber));
-            pendingLogs.forEach(addInventoryLog);
-            return true;
-        }
-
-        for (const item of purchase.items) {
-            const batches = findBatchesForPurchaseItem(purchase, item, inventory);
-            const qtyToRevert = item.serialNumbers?.length || item.quantity;
-            const available = batches.reduce((sum, b) => sum + b.stock, 0);
-            if (available < qtyToRevert) {
-                addToast('Cannot update purchase: matching stock is no longer available.', 'error');
-                return false;
-            }
-        }
-
-        const working = [...inventory];
-        const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
-        purchase.items.forEach(item => {
-            const batches = findBatchesForPurchaseItem(purchase, item, working);
-            let remaining = item.serialNumbers?.length || item.quantity;
-            for (const batch of batches) {
-                if (remaining <= 0) break;
-                const idx = working.findIndex(i => i.id === batch.id);
-                if (idx < 0) continue;
-                const reduction = Math.min(remaining, working[idx].stock);
-                const newStock = working[idx].stock - reduction;
-                pendingLogs.push({
-                    inventoryItemId: batch.id,
-                    productName: getProductName(batch.productTypeId),
-                    change: -reduction,
-                    newQuantity: newStock,
-                    reason: `Purchase reversal ${purchase.supplierInvoiceNumber || purchase.id}`,
-                    referenceId: purchase.id,
-                });
-                if (newStock <= 0 && working[idx].serialNumber) {
-                    working.splice(idx, 1);
-                } else {
-                    working[idx] = { ...working[idx], stock: newStock };
-                }
-                remaining -= reduction;
-            }
-        });
-        setInventory(working.filter(i => i.stock > 0 || !i.serialNumber));
-        pendingLogs.forEach(addInventoryLog);
-        return true;
-    }, [inventory, inventoryLogs, setInventory, addInventoryLog, getProductName, addToast]);
-
-    const purchaseItemsEqual = (a: PurchaseItem[], b: PurchaseItem[]) => JSON.stringify(a) === JSON.stringify(b);
-
-    const isStockAffectingPurchaseChange = (original: Purchase, updated: Purchase) =>
-        original.status !== updated.status ||
-        original.date !== updated.date ||
-        !purchaseItemsEqual(original.items, updated.items);
-
-    const addPurchase = useCallback((newPurchase: Omit<Purchase, 'id'>) => {
-        const purchase: Purchase = { ...newPurchase, id: `PUR${Date.now()}` };
-        setPurchases(prev => [purchase, ...prev]);
-
-        if (purchase.status === 'Received') {
-            applyPurchaseStock(purchase);
-        }
-        addToast('Purchase invoice recorded and stock added!', 'success');
-    }, [setPurchases, applyPurchaseStock, addToast]);
-
-    const importPurchases = useCallback((drafts: Omit<Purchase, 'id'>[]) => {
+    const importPurchases = useCallback(async (drafts: Omit<Purchase, 'id'>[]): Promise<number> => {
         if (drafts.length === 0) return 0;
-        const imported: Purchase[] = drafts.map((draft, idx) => ({
-            ...draft,
-            id: `PUR${Date.now()}-${idx}`,
-        }));
-        setPurchases(prev => [...imported, ...prev]);
-        imported.filter(p => p.status === 'Received').forEach(applyPurchaseStock);
-        addToast(`Imported ${imported.length} purchase bill${imported.length === 1 ? '' : 's'}.`, 'success');
-        return imported.length;
-    }, [setPurchases, applyPurchaseStock, addToast]);
+        let importedCount = 0;
+        let firstError: string | null = null;
+        for (const draft of drafts) {
+            try {
+                const result = await api.createPurchase(draft);
+                adoptDomainCollections(result.collections);
+                importedCount += 1;
+            } catch (err) {
+                if (!firstError) {
+                    firstError = err instanceof Error ? err.message : 'Failed to import purchase.';
+                }
+            }
+        }
+        if (importedCount > 0) {
+            addToast(`Imported ${importedCount} purchase bill${importedCount === 1 ? '' : 's'}.`, 'success');
+        }
+        if (firstError) {
+            addToast(firstError, 'error');
+        }
+        return importedCount;
+    }, [adoptDomainCollections, addToast]);
 
     const addPurchaseInvoiceUpload = useCallback((upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => {
         const entry: PurchaseInvoiceUpload = {
@@ -811,58 +565,41 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setPurchaseInvoiceQueue(prev => prev.filter(item => item.id !== uploadId));
     }, [setPurchaseInvoiceQueue]);
 
-    const updatePurchase = useCallback((updatedPurchase: Purchase) => {
-        const original = purchases.find(p => p.id === updatedPurchase.id);
-        if (!original) {
-            addToast('Purchase not found.', 'error');
-            return;
+    const updatePurchase = useCallback(async (updatedPurchase: Purchase): Promise<boolean> => {
+        const { id, ...payload } = updatedPurchase;
+        try {
+            const result = await api.updatePurchase(id, payload);
+            adoptDomainCollections(result.collections);
+            addToast('Purchase details updated', 'info');
+            return true;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to update purchase.';
+            addToast(message, 'error');
+            return false;
         }
+    }, [adoptDomainCollections, addToast]);
 
-        const stockAffecting = isStockAffectingPurchaseChange(original, updatedPurchase);
-
-        if (original.status === 'Received' && stockAffecting) {
-            if (!revertPurchaseStock(original)) return;
-        }
-
-        setPurchases(prev => prev.map(p => p.id === updatedPurchase.id ? updatedPurchase : p));
-
-        if (updatedPurchase.status === 'Received' && (stockAffecting || original.status !== 'Received')) {
-            applyPurchaseStock(updatedPurchase);
-        }
-
-        addToast('Purchase details updated', 'info');
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
-
-    const deletePurchase = useCallback((purchaseId: string, userRole: UserRole, skipConfirm = false): boolean => {
+    const deletePurchase = useCallback(async (purchaseId: string, _userRole: UserRole, skipConfirm = false): Promise<boolean> => {
         const purchase = purchases.find(p => p.id === purchaseId);
         if (!purchase) {
             addToast('Purchase not found.', 'error');
             return false;
         }
 
-        if (purchase.status === 'Received') {
-            if (!revertPurchaseStock(purchase)) return false;
-        }
+        if (!skipConfirm) return false;
 
-        if (!skipConfirm) {
-            if (purchase.status === 'Received') {
-                applyPurchaseStock(purchase);
-            }
+        try {
+            const result = await api.deletePurchase(purchaseId);
+            adoptDomainCollections(result.collections);
+            refreshAuditLogs();
+            addToast('Purchase deleted.', 'warning');
+            return true;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to delete purchase.';
+            addToast(message, 'error');
             return false;
         }
-
-        setPurchases(prev => prev.filter(p => p.id !== purchaseId));
-        addAuditLog({
-            action: 'DELETE',
-            entityType: 'Purchase',
-            entityId: purchaseId,
-            userRole,
-            details: `Deleted purchase ${purchase.supplierInvoiceNumber || purchaseId}`,
-            snapshot: JSON.stringify(purchase),
-        });
-        addToast('Purchase deleted.', 'warning');
-        return true;
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
+    }, [purchases, adoptDomainCollections, refreshAuditLogs, addToast]);
 
     const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>) => {
         const newVoucher: PaymentVoucher = { ...voucher, id: `VCH${Date.now()}` };

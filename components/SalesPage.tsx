@@ -163,8 +163,9 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
-        const created = addTransaction(saleData);
+    const handleAddSale = async (saleData: Omit<Transaction, 'id'>): Promise<boolean> => {
+        const created = await addTransaction(saleData);
+        if (!created) return false;
         setFormOpen(false);
         setTransactionToReturn(null);
         refreshQueueCount();
@@ -176,10 +177,12 @@ export const SalesPage: React.FC = () => {
             setActiveTab('sales');
             openReceiptForTransaction(created);
         }
+        return true;
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>): Promise<boolean> => {
+        const ok = await updateTransaction(originalTransaction, updatedSaleData);
+        if (!ok) return false;
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
@@ -188,6 +191,7 @@ export const SalesPage: React.FC = () => {
         } else {
             setActiveTab('sales');
         }
+        return true;
     };
 
     const handleEditClick = (transaction: Transaction) => {
@@ -232,9 +236,10 @@ export const SalesPage: React.FC = () => {
         setTransactionToDelete(transaction);
     };
 
-    const confirmDeleteTransaction = () => {
+    const confirmDeleteTransaction = async () => {
         if (!transactionToDelete) return;
-        if (deleteTransaction(transactionToDelete.id, userRole!, true)) {
+        const deleted = await deleteTransaction(transactionToDelete.id, userRole!, true);
+        if (deleted) {
             setSelectedTransaction(null);
         }
         setTransactionToDelete(null);

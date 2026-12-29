@@ -42,8 +42,8 @@ interface SalesFormProps {
     transactionToReturn?: Transaction | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>) => void;
-    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => void;
+    onAddSale: (sale: Omit<Transaction, 'id'>) => Promise<boolean> | boolean | void;
+    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => Promise<boolean> | boolean | void;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
     onStepChange?: (step: WizardStep) => void;
@@ -65,6 +65,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const useWizard = isNewSale && !viewMode;
 
     const [wizardStep, setWizardStep] = useState<WizardStep>(initialWizardStep);
+    const [isSaving, setIsSaving] = useState(false);
 
     useEffect(() => { setViewMode(initialViewMode); }, [initialViewMode]);
     useEffect(() => { onStepChange?.(wizardStep); }, [wizardStep, onStepChange]);
@@ -689,7 +690,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         executeSave(saveAs, finalPayments, finalDue);
     };
 
-    const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
+    const executeSave = async (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
+        if (isSaving) return;
+        setIsSaving(true);
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
         const saleData = {
@@ -731,12 +734,19 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
-        clearSaleDraft();
-        if (finalPayments.length > 0) {
-            saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+        try {
+            const ok = transactionToEdit
+                ? await onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
+                : await onAddSale(saleData as Omit<Transaction, 'id'>);
+            if (ok !== false) {
+                clearSaleDraft();
+                if (finalPayments.length > 0) {
+                    saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+                }
+            }
+        } finally {
+            setIsSaving(false);
         }
-        if (transactionToEdit) onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
-        else onAddSale(saleData as Omit<Transaction, 'id'>);
     };
 
     const handleConfirmSave = () => {

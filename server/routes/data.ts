@@ -11,6 +11,7 @@ import {
     backupDatabase,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
+import { broadcastDataVersions } from './events.js';
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -74,6 +75,7 @@ export function putDataHandler(req: Request, res: Response): void {
             });
             return;
         }
+        broadcastDataVersions({ [key]: result.version });
         res.json({ ok: true, version: result.version });
         return;
     }
@@ -89,6 +91,7 @@ export function putDataHandler(req: Request, res: Response): void {
         return;
     }
 
+    broadcastDataVersions({ [key]: result.version });
     res.json({ ok: true, version: result.version });
 }
 
@@ -115,6 +118,7 @@ export function bulkImportHandler(req: Request, res: Response): void {
     const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
     setBulkData(filtered);
+    broadcastDataVersions(getAllDataVersions());
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
@@ -137,6 +141,7 @@ export function resetDataHandler(req: Request, res: Response): void {
 
     const snapshotKey = createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
     clearAllData();
+    broadcastDataVersions(getAllDataVersions());
 
     appendAuditLog({
         userId: req.user?.userId,
