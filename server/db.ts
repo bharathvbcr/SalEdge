@@ -166,29 +166,66 @@ export function clearMustChangePasswordFlag(id: number): void {
     db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(id);
 }
 
+export type UserUpdateErrorCode = 'INVALID_PASSWORD' | 'LAST_ACTIVE_ADMIN';
+
+export class UserUpdateError extends Error {
+    readonly code: UserUpdateErrorCode;
+    constructor(code: UserUpdateErrorCode, message: string) {
+        super(message);
+        this.name = 'UserUpdateError';
+        this.code = code;
+    }
+}
+
 export function updateUser(
     id: number,
     updates: { displayName?: string; role?: 'admin' | 'staff'; isActive?: boolean; password?: string }
 ): DbUser | undefined {
-    const user = getUserById(id);
-    if (!user) return undefined;
-
-    const displayName = updates.displayName ?? user.display_name;
-    const role = updates.role ?? user.role;
-    const isActive = updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : user.is_active;
-
-    if (updates.password) {
-        // Admin-set passwords force a change on next login.
-        db.prepare(`
-            UPDATE users SET display_name = ?, role = ?, is_active = ?, password_hash = ?, must_change_password = 1 WHERE id = ?
-        `).run(displayName, role, isActive, hashPassword(updates.password), id);
-    } else {
-        db.prepare(`
-            UPDATE users SET display_name = ?, role = ?, is_active = ? WHERE id = ?
-        `).run(displayName, role, isActive, id);
+    let passwordHash: string | undefined;
+    if (updates.password !== undefined) {
+        if (typeof updates.password !== 'string' || updates.password.length < 6) {
+            throw new UserUpdateError('INVALID_PASSWORD', 'Password must be at least 6 characters');
+        }
+        passwordHash = hashPassword(updates.password);
     }
 
-    return getUserById(id);
+    const applyUpdate = db.transaction((): DbUser | undefined => {
+        const user = getUserById(id);
+        if (!user) return undefined;
+
+        const displayName = updates.displayName ?? user.display_name;
+        const role = updates.role ?? user.role;
+        const isActive = updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : user.is_active;
+
+        const removesActiveAdmin =
+            user.role === 'admin' && user.is_active === 1 && (role !== 'admin' || isActive !== 1);
+        if (removesActiveAdmin) {
+            const row = db
+                .prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND is_active = 1`)
+                .get() as { c: number };
+            if (row.c <= 1) {
+                throw new UserUpdateError(
+                    'LAST_ACTIVE_ADMIN',
+                    'Cannot demote or deactivate the last active admin'
+                );
+            }
+        }
+
+        if (passwordHash !== undefined) {
+            // Admin-set passwords force a change on next login.
+            db.prepare(`
+                UPDATE users SET display_name = ?, role = ?, is_active = ?, password_hash = ?, must_change_password = 1 WHERE id = ?
+            `).run(displayName, role, isActive, passwordHash, id);
+        } else {
+            db.prepare(`
+                UPDATE users SET display_name = ?, role = ?, is_active = ? WHERE id = ?
+            `).run(displayName, role, isActive, id);
+        }
+
+        return getUserById(id);
+    });
+
+    return applyUpdate.immediate();
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { listUsers, createUser, updateUser, getUserById } from '../db.js';
+import { listUsers, createUser, updateUser, UserUpdateError } from '../db.js';
 
 export function listUsersHandler(_req: Request, res: Response): void {
     const users = listUsers().map(u => ({
@@ -54,19 +54,44 @@ export function updateUserHandler(req: Request, res: Response): void {
         return;
     }
 
-    const { displayName, role, isActive, password } = req.body as {
+    const { displayName, role, isActive, password } = (req.body ?? {}) as {
         displayName?: string;
         role?: 'admin' | 'staff';
         isActive?: boolean;
         password?: string;
     };
 
+    if (role !== undefined && role !== 'admin' && role !== 'staff') {
+        res.status(400).json({ error: 'Invalid role' });
+        return;
+    }
+
+    if (password !== undefined && (typeof password !== 'string' || password.length < 6)) {
+        res.status(400).json({ error: 'Password must be at least 6 characters' });
+        return;
+    }
+
     if (req.user?.userId === id && isActive === false) {
         res.status(400).json({ error: 'You cannot deactivate your own account' });
         return;
     }
 
-    const user = updateUser(id, { displayName, role, isActive, password });
+    if (req.user?.userId === id && role === 'staff') {
+        res.status(400).json({ error: 'You cannot demote your own account' });
+        return;
+    }
+
+    let user;
+    try {
+        user = updateUser(id, { displayName, role, isActive, password });
+    } catch (err) {
+        if (err instanceof UserUpdateError) {
+            res.status(400).json({ error: err.message });
+            return;
+        }
+        throw err;
+    }
+
     if (!user) {
         res.status(404).json({ error: 'User not found' });
         return;

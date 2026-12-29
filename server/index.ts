@@ -46,7 +46,21 @@ import { getDevFrontendPort, writeDevRuntime } from './devRuntime.js';
 initDb();
 seedUsersIfEmpty();
 
+function parseTrustProxy(raw: string | undefined): boolean | number | string | undefined {
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    return trimmed;
+}
+
 const app = express();
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+if (trustProxy !== undefined) {
+    app.set('trust proxy', trustProxy);
+}
 
 const distPath = path.resolve(process.cwd(), 'dist');
 const isDevMode = process.env.BSMS_DEV === 'true';
@@ -126,6 +140,22 @@ app.use(express.json({ limit: '10mb' }));
 // Brute-force protection for credential endpoints (per-IP fixed window).
 const authRateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
 
+// Key authenticated route limiters by userId with client IP fallback.
+const userOrIpKey = (req: express.Request): string =>
+    req.user?.userId !== undefined ? `user:${req.user.userId}` : `ip:${req.ip ?? 'unknown'}`;
+
+const changePasswordRateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyExtractor: userOrIpKey });
+const auditReadRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 60, keyExtractor: userOrIpKey });
+const auditWriteRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 200, keyExtractor: userOrIpKey });
+const backupCreateRateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyExtractor: userOrIpKey });
+const backupListRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, keyExtractor: userOrIpKey });
+const aiExtractRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, keyExtractor: userOrIpKey });
+const aiInsightsRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, keyExtractor: userOrIpKey });
+const aiTestConnectionRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, keyExtractor: userOrIpKey });
+const aiOllamaModelsRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, keyExtractor: userOrIpKey });
+const aiSemanticStatusRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 60, keyExtractor: userOrIpKey });
+const aiChatRateLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, keyExtractor: userOrIpKey });
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -148,7 +178,7 @@ app.get('/api/network-info', authMiddleware, (_req, res) => {
 
 app.post('/api/auth/login', authRateLimiter, loginHandler);
 app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }), registerHandler);
-app.post('/api/auth/change-password', authMiddleware, changePasswordHandler);
+app.post('/api/auth/change-password', authMiddleware, changePasswordRateLimiter, changePasswordHandler);
 app.get('/api/auth/me', authMiddleware, meHandler);
 
 app.get('/api/users', authMiddleware, adminMiddleware, listUsersHandler);
@@ -161,8 +191,8 @@ app.put('/api/data/:key', authMiddleware, putDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
 
-app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
-app.post('/api/audit', authMiddleware, createAuditHandler);
+app.get('/api/audit', authMiddleware, adminMiddleware, auditReadRateLimiter, listAuditHandler);
+app.post('/api/audit', authMiddleware, auditWriteRateLimiter, createAuditHandler);
 
 app.get('/api/secrets', authMiddleware, adminMiddleware, listSecretsHandler);
 app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler);
@@ -170,15 +200,15 @@ app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler)
 app.post('/api/einvoice/generate', authMiddleware, generateEInvoiceHandler);
 app.post('/api/einvoice/ewaybill', authMiddleware, generateEWayBillHandler);
 
-app.post('/api/backup', authMiddleware, adminMiddleware, createBackupHandler);
-app.get('/api/backup', authMiddleware, adminMiddleware, listBackupsHandler);
+app.post('/api/backup', authMiddleware, adminMiddleware, backupCreateRateLimiter, createBackupHandler);
+app.get('/api/backup', authMiddleware, adminMiddleware, backupListRateLimiter, listBackupsHandler);
 
-app.post('/api/ai/extract-purchase-invoice', authMiddleware, adminMiddleware, extractPurchaseInvoiceHandler);
-app.post('/api/ai/insights', authMiddleware, adminMiddleware, insightsHandler);
-app.post('/api/ai/test-connection', authMiddleware, adminMiddleware, testConnectionHandler);
-app.post('/api/ai/ollama-models', authMiddleware, adminMiddleware, ollamaModelsHandler);
-app.post('/api/ai/semantic-status', authMiddleware, adminMiddleware, semanticStatusHandler);
-app.post('/api/ai/chat', authMiddleware, adminMiddleware, chatHandler);
+app.post('/api/ai/extract-purchase-invoice', authMiddleware, adminMiddleware, aiExtractRateLimiter, extractPurchaseInvoiceHandler);
+app.post('/api/ai/insights', authMiddleware, adminMiddleware, aiInsightsRateLimiter, insightsHandler);
+app.post('/api/ai/test-connection', authMiddleware, adminMiddleware, aiTestConnectionRateLimiter, testConnectionHandler);
+app.post('/api/ai/ollama-models', authMiddleware, adminMiddleware, aiOllamaModelsRateLimiter, ollamaModelsHandler);
+app.post('/api/ai/semantic-status', authMiddleware, adminMiddleware, aiSemanticStatusRateLimiter, semanticStatusHandler);
+app.post('/api/ai/chat', authMiddleware, adminMiddleware, aiChatRateLimiter, chatHandler);
 
 if (fs.existsSync(distPath)) {
     app.use(express.static(distPath));
