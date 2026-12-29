@@ -37,7 +37,6 @@ const WarrantyPage = React.lazy(() => import('./components/WarrantyPage.tsx').th
 const ReportsPage = React.lazy(() => import('./components/ReportsPage.tsx').then(module => ({ default: module.ReportsPage })));
 const SettingsPage = React.lazy(() => import('./components/SettingsPage.tsx').then(module => ({ default: module.SettingsPage })));
 const MobileCompanionPage = React.lazy(() => import('./components/MobileCompanionPage.tsx').then(module => ({ default: module.MobileCompanionPage })));
-const MobileCompanionDesktopHint = React.lazy(() => import('./components/MobileCompanionPage.tsx').then(module => ({ default: module.MobileCompanionDesktopHint })));
 
 const DataLoadingGate: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { isLoading: configLoading } = useConfig();
@@ -115,12 +114,7 @@ const MainLayout: React.FC = () => {
             case 'Warranty': return <WarrantyPage />;
             case 'Reports': return <ReportsPage />;
             case 'Settings': return <SettingsPage />;
-            case 'Mobile': return (
-                <>
-                    <MobileCompanionPage onNavigate={setActivePage} />
-                    <MobileCompanionDesktopHint />
-                </>
-            );
+            case 'Mobile': return <MobileCompanionPage onNavigate={setActivePage} />;
             default: return <DashboardPage onNavigate={setActivePage} />;
         }
     };
