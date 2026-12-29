@@ -1,6 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
-import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
+import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, buildInvoiceVerificationPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import type { AiProvider, ResolvedAiSettings } from './types.js';
 
@@ -48,8 +48,10 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
             }
         },
 
-        async extractPurchaseInvoice(imageBase64, mimeType, catalog) {
-            const prompt = buildInvoiceExtractionPrompt(catalog);
+        async extractPurchaseInvoice(imageBase64, mimeType, verification) {
+            const prompt = verification
+                ? buildInvoiceVerificationPrompt(verification)
+                : buildInvoiceExtractionPrompt();
             const text = await generateText(prompt, { data: imageBase64, mimeType });
             return validatePurchaseExtraction(parseJsonFromText(text));
         },

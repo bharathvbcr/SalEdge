@@ -30,12 +30,90 @@ function tokenize(normalized: string): string[] {
 /** Battery-domain discriminative attributes: capacity, voltage, tech, use-case. */
 const ATTRIBUTE_PATTERN = /\b(\d+\s?ah|\d+\s?v|c\d{1,2}|lithium|ion|tubular|flat|plate|smf|gel|solar|inverter)\b/g;
 
+interface StructuredBatteryAttrs {
+    capacities: Set<string>;
+    voltages: Set<string>;
+    cRatings: Set<string>;
+    technologies: Set<string>;
+}
+
+const CAPACITY_RE = /\b(\d+)\s?ah\b/g;
+const VOLTAGE_RE = /\b(\d+)\s?v\b/g;
+const CRATING_RE = /\b(c\d{1,2})\b/g;
+const TECH_RE = /\b(lithium|tubular|flat\s+plate|flat|smf|gel)\b/g;
+
 function extractAttributes(normalized: string): Set<string> {
     const attrs = new Set<string>();
     for (const m of normalized.matchAll(ATTRIBUTE_PATTERN)) {
         attrs.add(m[0].replace(/\s+/g, ''));
     }
     return attrs;
+}
+
+function extractStructuredAttrs(normalized: string): StructuredBatteryAttrs {
+    const capacities = new Set<string>();
+    const voltages = new Set<string>();
+    const cRatings = new Set<string>();
+    const technologies = new Set<string>();
+
+    for (const m of normalized.matchAll(CAPACITY_RE)) capacities.add(`${m[1]}ah`);
+    for (const m of normalized.matchAll(VOLTAGE_RE)) voltages.add(`${m[1]}v`);
+    for (const m of normalized.matchAll(CRATING_RE)) cRatings.add(m[1]);
+    for (const m of normalized.matchAll(TECH_RE)) {
+        const raw = m[1].replace(/\s+/g, ' ');
+        technologies.add(raw === 'flat plate' ? 'flat' : raw);
+    }
+
+    return { capacities, voltages, cRatings, technologies };
+}
+
+function hasDisjointConflict(a: Set<string>, b: Set<string>): boolean {
+    if (a.size === 0 || b.size === 0) return false;
+    for (const v of a) {
+        if (b.has(v)) return false;
+    }
+    return true;
+}
+
+export function normalizeGstin(gstin?: string): string {
+    return (gstin ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+function normalizeHsn(hsn?: string): string {
+    return (hsn ?? '').replace(/[^0-9]/g, '');
+}
+
+function hsnAdjustment(needleHsn?: string, candidateHsn?: string): number {
+    const n = normalizeHsn(needleHsn);
+    const c = normalizeHsn(candidateHsn);
+    if (n.length < 4 || c.length < 4) return 0;
+    if (n === c || n.startsWith(c) || c.startsWith(n)) return 0.08;
+    if (n.slice(0, 4) === c.slice(0, 4)) return 0.04;
+    return -0.2;
+}
+
+/**
+ * Builds the canonical searchable text for a ProductType, incorporating
+ * `specifications` (capacity, voltage, technology, cRating) that may not be
+ * repeated verbatim in `name`.
+ */
+export function buildProductMatchText(product: ProductType): string {
+    const base = `${product.brandName ?? ''} ${product.name ?? ''}`.trim();
+    const baseNorm = normalizeName(base);
+    const specs = product.specifications;
+    if (!specs || typeof specs !== 'object') return base;
+
+    const extras: string[] = [];
+    for (const val of [specs.capacity, specs.voltage, specs.technology, specs.cRating]) {
+        if (!val || typeof val !== 'string') continue;
+        const trimmed = val.trim();
+        if (!trimmed || trimmed.toUpperCase() === 'N/A') continue;
+        const valNorm = normalizeName(trimmed);
+        if (valNorm && !baseNorm.includes(valNorm)) {
+            extras.push(trimmed);
+        }
+    }
+    return extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
 }
 
 function levenshtein(a: string, b: string): number {
@@ -67,7 +145,8 @@ export interface PairScore { score: number }
 /**
  * Similarity in [0,1]: token overlap + edit-distance blend, with bonuses for
  * meaningful containment and shared battery attributes (150Ah / 12V / C10 /
- * tubular / lithium…) — the tokens that actually discriminate SKUs.
+ * tubular / lithium…) and strong penalties when both strings specify
+ * conflicting battery specs (e.g. 150Ah vs 100Ah, 12V vs 24V, Tubular vs Lithium).
  */
 export function scorePair(needle: string, candidate: string): number {
     const n = normalizeName(needle);
@@ -95,23 +174,40 @@ export function scorePair(needle: string, candidate: string): number {
     const cAttrs = extractAttributes(c);
     let sharedAttrs = 0;
     for (const a of nAttrs) if (cAttrs.has(a)) sharedAttrs++;
-    score += Math.min(0.3, sharedAttrs * 0.15);
+    score = Math.min(0.98, score + Math.min(0.3, sharedAttrs * 0.15));
 
-    return Math.min(1, score);
+    // Penalize explicit battery attribute conflicts so e.g. 150Ah never matches 100Ah
+    // and 24V never matches 12V.
+    const nStruct = extractStructuredAttrs(n);
+    const cStruct = extractStructuredAttrs(c);
+    let conflictPenalty = 0;
+    const hardSpecConflict =
+        hasDisjointConflict(nStruct.capacities, cStruct.capacities) ||
+        hasDisjointConflict(nStruct.voltages, cStruct.voltages);
+    if (hasDisjointConflict(nStruct.capacities, cStruct.capacities)) conflictPenalty += 0.5;
+    if (hasDisjointConflict(nStruct.voltages, cStruct.voltages)) conflictPenalty += 0.5;
+    if (hasDisjointConflict(nStruct.technologies, cStruct.technologies)) conflictPenalty += 0.45;
+    if (hasDisjointConflict(nStruct.cRatings, cStruct.cRatings)) conflictPenalty += 0.25;
+    score -= conflictPenalty;
+    if (hardSpecConflict) {
+        score = Math.min(score, 0.45);
+    }
+
+    return Math.max(0, Math.min(0.98, score));
 }
 
-interface ScoredCandidate<T> {
+export interface ScoredCandidate<T> {
     item: T;
     score: number;
 }
 
-function bestMatches<T>(needle: string, candidates: T[], textOf: (item: T) => string): ScoredCandidate<T>[] {
+function bestMatches<T>(needle: string, candidates: T[], scoreOf: (item: T) => number): ScoredCandidate<T>[] {
     return candidates
-        .map(item => ({ item, score: scorePair(needle, textOf(item)) }))
+        .map(item => ({ item, score: scoreOf(item) }))
         .sort((a, b) => b.score - a.score);
 }
 
-function acceptBest<T>(needle: string, ranked: ScoredCandidate<T>[]): T | undefined {
+function acceptBest<T>(ranked: ScoredCandidate<T>[]): T | undefined {
     const best = ranked[0];
     if (!best) return undefined;
 
@@ -126,16 +222,59 @@ function acceptBest<T>(needle: string, ranked: ScoredCandidate<T>[]): T | undefi
     return best.score - runnerUp.score >= MARGIN ? best.item : undefined;
 }
 
-function rankAndPick<T>(candidates: T[], needle: string, textOf: (item: T) => string): T | undefined {
-    const trimmed = needle.trim().toLowerCase();
-    if (!trimmed) return undefined;
-    return acceptBest(needle, bestMatches(needle, candidates, textOf));
+export function rankSupplierCandidates(
+    suppliers: Supplier[],
+    name: string,
+    gstin?: string,
+    limit = 5,
+): { match?: Supplier; matchedByGstin: boolean; candidates: ScoredCandidate<Supplier>[] } {
+    const normGstin = normalizeGstin(gstin);
+    if (normGstin.length >= 15) {
+        const byGstin = suppliers.find(s => normalizeGstin(s.gstin) === normGstin);
+        if (byGstin) {
+            return { match: byGstin, matchedByGstin: true, candidates: [{ item: byGstin, score: 1 }] };
+        }
+    }
+
+    const trimmed = (name ?? '').trim();
+    if (!trimmed) return { matchedByGstin: false, candidates: [] };
+
+    const ranked = bestMatches(trimmed, suppliers, s => scorePair(trimmed, s.name));
+    const match = acceptBest(ranked);
+    return {
+        match,
+        matchedByGstin: false,
+        candidates: ranked.filter(c => c.score >= 0.3).slice(0, limit),
+    };
 }
 
-export function findSupplier(suppliers: Supplier[], name: string): Supplier | undefined {
-    return rankAndPick(suppliers, name, s => s.name);
+export function rankProductCandidates(
+    productTypes: ProductType[],
+    name: string,
+    hsnCode?: string,
+    limit = 5,
+): { match?: ProductType; candidates: ScoredCandidate<ProductType>[] } {
+    const trimmed = (name ?? '').trim();
+    if (!trimmed) return { candidates: [] };
+
+    const ranked = bestMatches(trimmed, productTypes, p => {
+        const base = scorePair(trimmed, buildProductMatchText(p));
+        if (base <= 0) return 0;
+        if (base >= 1) return 1;
+        const adj = hsnAdjustment(hsnCode, p.hsnCode);
+        return Math.max(0, Math.min(0.99, base + adj));
+    });
+    const match = acceptBest(ranked);
+    return {
+        match,
+        candidates: ranked.filter(c => c.score >= 0.3).slice(0, limit),
+    };
 }
 
-export function findProduct(productTypes: ProductType[], name: string): ProductType | undefined {
-    return rankAndPick(productTypes, name, p => `${p.brandName} ${p.name}`);
+export function findSupplier(suppliers: Supplier[], name: string, gstin?: string): Supplier | undefined {
+    return rankSupplierCandidates(suppliers, name, gstin, 2).match;
+}
+
+export function findProduct(productTypes: ProductType[], name: string, hsnCode?: string): ProductType | undefined {
+    return rankProductCandidates(productTypes, name, hsnCode, 2).match;
 }

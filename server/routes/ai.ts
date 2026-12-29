@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
-import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, PurchaseExtractionResult } from '../../types.ts';
+import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, ProductType, PurchaseExtractionResult, Supplier } from '../../types.ts';
+import { getData } from '../db.js';
 import {
     clearOllamaModelCache,
     createAiProvider,
@@ -8,19 +9,23 @@ import {
     resolveAiSettings,
     resolveOllamaModels,
 } from '../services/ai/index.js';
+import { INVOICE_EXTRACTION_PROMPT_VERSION } from '../services/ai/prompts.js';
+import {
+    computeCatalogFingerprint,
+    computeExtractionCacheKey,
+    runTwoPassPurchaseExtraction,
+    type PurchaseOcrServerCatalog,
+} from '../services/ai/purchaseOcrPipeline.js';
 import { checkSemanticLayerHealth } from '../services/ai/semanticLayerClient.js';
 import { getActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
 import { getSecret } from './secrets.js';
-import crypto from 'crypto';
 
 // Vision extraction is expensive; identical re-scans ("Re-extract", repeat
 // uploads) replay the cached result instead of repaying full token cost.
+// Keys incorporate prompt version + grounded catalog fingerprint so catalog
+// edits or prompt updates automatically invalidate stale matches.
 const EXTRACTION_CACHE_MAX = 20;
 const extractionCache = new Map<string, { result: PurchaseExtractionResult; at: number }>();
-
-function cacheKey(imageBase64: string): string {
-    return crypto.createHash('sha256').update(imageBase64).digest('hex');
-}
 
 function getCachedExtraction(key: string): PurchaseExtractionResult | undefined {
     const hit = extractionCache.get(key);
@@ -37,6 +42,51 @@ function storeCachedExtraction(key: string, result: PurchaseExtractionResult): v
         if (oldest !== undefined) extractionCache.delete(oldest);
     }
     extractionCache.set(key, { result, at: Date.now() });
+}
+
+export function clearExtractionCache(): void {
+    extractionCache.clear();
+}
+
+function loadAuthoritativeCatalog(
+    fallback?: { suppliers?: Partial<Supplier>[]; productTypes?: Partial<ProductType>[] },
+): PurchaseOcrServerCatalog {
+    let suppliers: Supplier[] = [];
+    let productTypes: ProductType[] = [];
+    try {
+        const dbSuppliers = getData<Supplier[]>('suppliers')?.value;
+        const dbProducts = getData<ProductType[]>('productTypes')?.value;
+        if (Array.isArray(dbSuppliers)) suppliers = dbSuppliers;
+        if (Array.isArray(dbProducts)) productTypes = dbProducts;
+    } catch {
+        // DB may not be initialized in isolated unit tests; fall back safely.
+    }
+
+    if (suppliers.length === 0 && Array.isArray(fallback?.suppliers)) {
+        suppliers = fallback.suppliers
+            .filter(s => s && typeof s.name === 'string')
+            .map((s, idx) => ({
+                id: s.id ?? `fallback-supplier-${idx}`,
+                name: s.name!,
+                contactPerson: '',
+                phone: '',
+                gstin: s.gstin,
+            }));
+    }
+    if (productTypes.length === 0 && Array.isArray(fallback?.productTypes)) {
+        productTypes = fallback.productTypes
+            .filter(p => p && typeof p.name === 'string')
+            .map((p, idx) => ({
+                id: p.id ?? `fallback-product-${idx}`,
+                brandName: p.brandName ?? '',
+                name: p.name!,
+                category: p.category ?? '',
+                hsnCode: p.hsnCode,
+                specifications: p.specifications ?? { capacity: '', voltage: '' },
+            }));
+    }
+
+    return { suppliers, productTypes };
 }
 
 function getAiSettings(body: { aiSettings?: AiSettings }): AiSettings {
@@ -75,7 +125,7 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         const { image, catalog } = req.body as {
             image?: string;
             aiSettings?: AiSettings;
-            catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] };
+            catalog?: { suppliers?: Partial<Supplier>[]; productTypes?: Partial<ProductType>[] };
         };
 
         if (!image || typeof image !== 'string') {
@@ -86,7 +136,9 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         const resolved = resolveSettingsSecure(req.body);
         if (!assertAiEnabled(resolved, res)) return;
 
-        const key = cacheKey(image);
+        const authoritativeCatalog = loadAuthoritativeCatalog(catalog);
+        const fingerprint = computeCatalogFingerprint(authoritativeCatalog);
+        const key = computeExtractionCacheKey(image, INVOICE_EXTRACTION_PROMPT_VERSION, fingerprint);
         const cached = getCachedExtraction(key);
         if (cached) {
             res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
@@ -95,7 +147,7 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
 
         const provider = createAiProvider(resolved);
         const mimeType = detectMimeType(image);
-        const result = await provider.extractPurchaseInvoice(image, mimeType, catalog);
+        const result = await runTwoPassPurchaseExtraction(provider, image, mimeType, authoritativeCatalog);
         storeCachedExtraction(key, result);
         res.json(result);
     } catch (err) {

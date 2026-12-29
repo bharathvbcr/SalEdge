@@ -1,5 +1,5 @@
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
-import { CHAT_SYSTEM, INSIGHTS_SYSTEM, buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
+import { CHAT_SYSTEM, INSIGHTS_SYSTEM, buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, buildInvoiceVerificationPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import { buildChatRagChunks, buildInsightsRagChunks } from './ragChunks.js';
 import { checkSemanticLayerHealth, semanticLayerQuery } from './semanticLayerClient.js';
@@ -110,7 +110,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
             }
         },
 
-        async extractPurchaseInvoice(imageBase64, mimeType, catalog): Promise<PurchaseExtractionResult> {
+        async extractPurchaseInvoice(imageBase64, mimeType, verification): Promise<PurchaseExtractionResult> {
             void mimeType;
             const models = await resolveModels(settings);
 
@@ -123,7 +123,9 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
                 );
             }
 
-            const prompt = buildInvoiceExtractionPrompt(catalog);
+            const prompt = verification
+                ? buildInvoiceVerificationPrompt(verification)
+                : buildInvoiceExtractionPrompt();
             const text = await ollamaChat(baseUrl, models.visionModel, [
                 { role: 'user', content: prompt, images: [imageBase64] },
             ], { jsonFormat: true });

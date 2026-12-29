@@ -291,7 +291,7 @@ function aiRequest<T>(path: string, body: unknown): Promise<T> {
 export async function aiExtractPurchaseInvoice(body: {
     image: string;
     aiSettings: AiSettings;
-    catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] };
+    catalog?: { suppliers?: { id?: string; name: string; gstin?: string }[]; productTypes?: { id?: string; brandName: string; name: string; hsnCode?: string }[] };
 }): Promise<PurchaseExtractionResult> {
     return aiRequest('/api/ai/extract-purchase-invoice', body);
 }

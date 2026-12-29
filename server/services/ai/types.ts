@@ -1,4 +1,5 @@
 import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
+import type { InvoiceVerificationContext } from './prompts.js';
 
 export interface ResolvedAiSettings {
     enabled: boolean;
@@ -17,7 +18,7 @@ export interface AiProvider {
     extractPurchaseInvoice(
         imageBase64: string,
         mimeType: string,
-        catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] },
+        verification?: InvoiceVerificationContext,
     ): Promise<PurchaseExtractionResult>;
     generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string): Promise<AiInsightsResult>;
     chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext): Promise<AiChatResult>;
