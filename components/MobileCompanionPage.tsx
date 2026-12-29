@@ -28,7 +28,8 @@ import { MobileConnectPanel } from './MobileConnectPanel.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
 import { DEFAULT_SALE_CATEGORIES } from '../constants.ts';
 import { extractGstFromFinalMulti } from '../utils/salePricing.ts';
-import { getGstRateForHsn, splitTaxAmount } from '../indianGST.ts';
+import { getGstRateForHsn, INDIAN_STATES, resolveGstMetadata, splitTaxAmount } from '../indianGST.ts';
+import { computeQuickSaleTaxAndMetadata } from '../utils/posGstMetadata.ts';
 
 type MobileMode = 'scan' | 'sale' | 'add' | 'count' | 'inventory' | 'warranty' | 'purchase';
 
@@ -296,7 +297,13 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     const [showSettings, setShowSettings] = useState(false);
     const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
     const [countConfirm, setCountConfirm] = useState<{ count: number; onConfirm: () => void } | null>(null);
-    const [quickSaleConfirm, setQuickSaleConfirm] = useState<{ count: number; total: number } | null>(null);
+    const [quickSaleConfirm, setQuickSaleConfirm] = useState<{
+        count: number;
+        total: number;
+        taxAmount: number;
+        taxRegime: 'Regular' | 'Composition';
+        placeOfSupply: string;
+    } | null>(null);
     const [lastSaleScan, setLastSaleScan] = useState<{ serial: string; label: string } | null>(null);
 
     const [addProductId, setAddProductId] = useState('');
@@ -624,7 +631,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         return { subtotal, total, taxAmount, taxRegime };
     }, [inventory, productTypes, activeFirm]);
 
-    const executeQuickSale = useCallback(() => {
+    const executeQuickSale = useCallback((selectedPlaceOfSupply?: string) => {
         const queue = getSaleQueue();
         if (queue.length === 0) {
             addToast('Scan items first', 'warning');
@@ -669,17 +676,24 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             return;
         }
 
-        const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
         const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
-        const total = subtotal;
-        // Per-item HSN rates + reconciled component split (matches desktop POS).
-        const buckets = items.map(item => ({
-            rate: item.gstRate ?? gstRate,
-            net: item.price * item.quantity,
-        }));
-        const { taxAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
-        const splits = splitTaxAmount(taxAmount, false);
+        const {
+            subtotal,
+            total,
+            taxAmount,
+            placeOfSupply,
+            isInterstate,
+            totalCgst,
+            totalSgst,
+            totalIgst,
+        } = computeQuickSaleTaxAndMetadata({
+            items,
+            taxRegime,
+            fallbackGstRate: gstRate,
+            placeOfSupply: selectedPlaceOfSupply,
+            sellerGstin: activeFirm?.shopDetails.gstin,
+        });
 
         addTransaction({
             firmId,
@@ -693,9 +707,11 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             taxRegime,
             taxAmount,
             total,
-            totalCgst: splits.cgst,
-            totalSgst: splits.sgst,
-            totalIgst: 0,
+            placeOfSupply,
+            isInterstate,
+            totalCgst,
+            totalSgst,
+            totalIgst,
             priceIncludesTax: true,
             payments: [{ method: 'Cash', amount: total }],
             status: 'Paid',
@@ -730,9 +746,18 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             return;
         }
 
-        const { total } = computeQuickSaleTotals(queue);
-        setQuickSaleConfirm({ count: inStockCount, total });
-    }, [inventory, addToast, isOnline, computeQuickSaleTotals]);
+        const { total, taxAmount, taxRegime } = computeQuickSaleTotals(queue);
+        const defaultPlaceOfSupply = resolveGstMetadata({
+            sellerGstin: activeFirm?.shopDetails.gstin,
+        }).placeOfSupply ?? '';
+        setQuickSaleConfirm({
+            count: inStockCount,
+            total,
+            taxAmount,
+            taxRegime,
+            placeOfSupply: defaultPlaceOfSupply,
+        });
+    }, [inventory, addToast, isOnline, computeQuickSaleTotals, activeFirm]);
 
     const processCode = useCallback((code: string) => {
         const trimmed = code.trim();
@@ -1403,17 +1428,52 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 />
             )}
 
-            {quickSaleConfirm && (
-                <ConfirmationModal
-                    title="Confirm Quick Sale"
-                    message={`Sell ${quickSaleConfirm.count} battery(ies) to Walk-in for ${currencySymbol}${quickSaleConfirm.total.toLocaleString()} (cash)? Inventory will be deducted.`}
-                    confirmText="Complete Sale"
-                    cancelText="Cancel"
-                    variant="default"
-                    onConfirm={() => { setQuickSaleConfirm(null); executeQuickSale(); }}
-                    onCancel={() => setQuickSaleConfirm(null)}
-                />
-            )}
+            {quickSaleConfirm && (() => {
+                const confirmGst = resolveGstMetadata({
+                    placeOfSupply: quickSaleConfirm.placeOfSupply,
+                    sellerGstin: activeFirm?.shopDetails.gstin,
+                });
+                const confirmSplit = splitTaxAmount(quickSaleConfirm.taxAmount, confirmGst.isInterstate);
+                return (
+                    <ConfirmationModal
+                        title="Confirm Quick Sale"
+                        message={`Sell ${quickSaleConfirm.count} battery(ies) to Walk-in for ${currencySymbol}${quickSaleConfirm.total.toLocaleString()} (cash)? Inventory will be deducted.`}
+                        confirmText="Complete Sale"
+                        cancelText="Cancel"
+                        variant="default"
+                        onConfirm={() => {
+                            const selectedPos = quickSaleConfirm.placeOfSupply;
+                            setQuickSaleConfirm(null);
+                            executeQuickSale(selectedPos);
+                        }}
+                        onCancel={() => setQuickSaleConfirm(null)}
+                    >
+                        <div className="space-y-2">
+                            <label htmlFor="quick-sale-place-of-supply" className="block text-xs font-semibold text-text-secondary">
+                                Place of Supply
+                            </label>
+                            <select
+                                id="quick-sale-place-of-supply"
+                                value={quickSaleConfirm.placeOfSupply}
+                                onChange={e => setQuickSaleConfirm(prev => prev ? { ...prev, placeOfSupply: e.target.value } : prev)}
+                                className="form-input text-sm"
+                            >
+                                <option value="">Firm State (Default)</option>
+                                {INDIAN_STATES.map(state => (
+                                    <option key={state.code} value={state.code}>{state.code} - {state.name}</option>
+                                ))}
+                            </select>
+                            {quickSaleConfirm.taxRegime === 'Regular' && quickSaleConfirm.taxAmount > 0 && (
+                                <p className="text-xs text-text-muted">
+                                    {confirmGst.isInterstate
+                                        ? `IGST: ${currencySymbol}${confirmSplit.igst.toFixed(2)}`
+                                        : `CGST: ${currencySymbol}${confirmSplit.cgst.toFixed(2)} + SGST: ${currencySymbol}${confirmSplit.sgst.toFixed(2)}`}
+                                </p>
+                            )}
+                        </div>
+                    </ConfirmationModal>
+                );
+            })()}
 
             {showModelPicker && pendingAddSerial && (
                 <MobileModelPickerSheet

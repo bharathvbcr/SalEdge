@@ -9,11 +9,12 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, wouldExceedCreditLimit, makeCustomerId } from '../utils/customerPricing.ts';
 import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
-import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
+import { isSerialTrackedItem, validateUniqueCartSerials } from '../utils/serialNumbers.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { saveSaleDraft, loadValidatedSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
 import { computeSaleTotals, computeBaseBeforeOverallDiscount, deriveOverallDiscountFromFinal } from '../utils/salePricing.ts';
-import { getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction } from '../indianGST.ts';
+import { getGstRateForHsn, resolveGstMetadata } from '../indianGST.ts';
+import { restoreCartItemsFromTransaction } from '../utils/posGstMetadata.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { consumeSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
@@ -137,6 +138,13 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             setCustomerPhone(sourceTransaction.customerPhone || '');
             setCustomerSearchQuery(sourceTransaction.customerName);
             setCustomerGst(sourceTransaction.customerGst || '');
+            const sourceFirm = config.firms.find(f => f.id === sourceTransaction.firmId) ?? defaultFirm ?? config.firms[0];
+            const hydratedGst = resolveGstMetadata({
+                placeOfSupply: sourceTransaction.placeOfSupply,
+                customerGst: sourceTransaction.customerGst,
+                sellerGstin: sourceFirm?.shopDetails.gstin,
+            });
+            setPlaceOfSupply(hydratedGst.placeOfSupply || '');
             setBillingAddress(sourceTransaction.billingAddress || '');
             setVehicleNumber(sourceTransaction.vehicleNumber || '');
             setVehicleModel(sourceTransaction.vehicleModel || '');
@@ -164,35 +172,11 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setPointsToRedeem(0);
             }
 
-            const restoredCart = sourceTransaction.items.flatMap(item => {
-                if (transactionToReturn && (item.isBuyback || item.isCustom)) return [];
-                const invItem = inventory.find(i => i.id === item.id);
-                const serials = parseTransactionSerials(item.serialNumbers);
-                const serialUnit = invItem ? isSerialTrackedItem(invItem) : serials.length === 1;
-
-                if (transactionToReturn) {
-                    return [{
-                        itemId: item.id, name: item.name, quantity: 1, price: item.price,
-                        purchasePrice: item.purchasePrice, serialNumbers: serials.length > 0 ? serials : [''],
-                        isBuyback: item.isBuyback, buybackBrand: item.buybackBrand, buybackCapacity: item.buybackCapacity,
-                        buybackSerialNumber: item.buybackSerialNumber, isCustom: item.isCustom,
-                        guaranteePeriodMonths: item.guaranteePeriodMonths, warrantyPeriodMonths: item.warrantyPeriodMonths,
-                        maxStock: serials.length || item.quantity, isSerialUnit: serialUnit,
-                        discount: item.discount || { type: 'fixed', value: 0 },
-                        specifications: item.specifications || {}, notes: item.notes || '',
-                    }];
-                }
-                const maxStock = invItem ? invItem.stock + item.quantity : undefined;
-                return [{
-                    itemId: item.id, name: item.name, quantity: item.quantity, price: item.price,
-                    purchasePrice: item.purchasePrice, serialNumbers: serials.length > 0 ? serials : serialsForQuantity(item.quantity),
-                    isBuyback: item.isBuyback, buybackBrand: item.buybackBrand, buybackCapacity: item.buybackCapacity,
-                    buybackSerialNumber: item.buybackSerialNumber, isCustom: item.isCustom,
-                    guaranteePeriodMonths: item.guaranteePeriodMonths, warrantyPeriodMonths: item.warrantyPeriodMonths,
-                    maxStock, isSerialUnit: serialUnit && item.quantity === 1,
-                    discount: item.discount || { type: 'fixed', value: 0 },
-                    specifications: item.specifications || {}, notes: item.notes || '',
-                }];
+            const restoredCart = restoreCartItemsFromTransaction({
+                sourceTransaction,
+                isReturnMode: !!transactionToReturn,
+                inventory,
+                productTypes,
             });
             setCart(restoredCart);
         } else if (!draftLoaded.current) {
@@ -240,7 +224,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setPayments([{ id: Date.now(), method: lastMethod, amount: 0 }]);
             }
         }
-    }, [transactionToEdit, transactionToReturn, inventory]);
+    }, [transactionToEdit, transactionToReturn, inventory, productTypes, config.firms, defaultFirm]);
 
     useEffect(() => {
         if (isReturnMode) {
@@ -255,13 +239,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const pointsRedemptionValue = loyaltySettings.enabled ? loyaltySettings.redemptionValue : 0;
 
-    // Place of supply: derived from buyer vs seller GSTIN state codes when
-    // both are known — drives CGST+SGST vs IGST everywhere downstream.
-    const interstateSale = useMemo(() => {
-        const buyerState = getStateCodeFromGSTIN(customerGst || '');
-        const sellerState = getStateCodeFromGSTIN(activeFirm?.shopDetails.gstin || '');
-        return !!(buyerState && sellerState && isInterstateTransaction(sellerState, buyerState));
-    }, [customerGst, activeFirm]);
+    // Effective Place of Supply and interstate status resolved via shared helper
+    // (explicit placeOfSupply > customerGst prefix > seller firm GSTIN state).
+    const gstMetadata = useMemo(() => resolveGstMetadata({
+        placeOfSupply,
+        customerGst,
+        sellerGstin: activeFirm?.shopDetails.gstin,
+    }), [placeOfSupply, customerGst, activeFirm]);
+    const interstateSale = gstMetadata.isInterstate;
 
     const totals: SaleTotals = useMemo(() => computeSaleTotals({
         cart,
@@ -417,6 +402,12 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         setCustomerPhone(customer.phone);
         setCustomerSearchQuery(customer.phone ? `${customer.name} (${customer.phone})` : customer.name);
         if (customer.gst) setCustomerGst(customer.gst);
+        const resolvedCustomerPos = resolveGstMetadata({
+            placeOfSupply: customer.placeOfSupply,
+            customerGst: customer.gst,
+            sellerGstin: activeFirm?.shopDetails.gstin,
+        }).placeOfSupply;
+        if (resolvedCustomerPos) setPlaceOfSupply(resolvedCustomerPos);
         if (customer.address) setBillingAddress(customer.address);
         if (customer.vehicleNo) setVehicleNumber(customer.vehicleNo);
         if (customer.vehicleModel) setVehicleModel(customer.vehicleModel);
@@ -724,8 +715,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxAmount: isReturn ? Math.abs(totals.taxAmount) : totals.taxAmount,
             total: isReturn ? Math.abs(total) : total,
             payments: finalPayments, status: finalStatus, notes,
-            placeOfSupply: interstateSale ? getStateCodeFromGSTIN(customerGst || '') || undefined : getStateCodeFromGSTIN(activeFirm.shopDetails.gstin || '') || undefined,
-            isInterstate: interstateSale,
+            placeOfSupply: gstMetadata.placeOfSupply,
+            isInterstate: gstMetadata.isInterstate,
             totalCgst: isReturn && totals.totalCgst != null ? Math.abs(totals.totalCgst) : totals.totalCgst,
             totalSgst: isReturn && totals.totalSgst != null ? Math.abs(totals.totalSgst) : totals.totalSgst,
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
@@ -799,6 +790,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             vehicleModel={vehicleModel} setVehicleModel={setVehicleModel}
             customerGst={customerGst} setCustomerGst={setCustomerGst}
             placeOfSupply={placeOfSupply} setPlaceOfSupply={setPlaceOfSupply}
+            isInterstate={interstateSale}
             billingAddress={billingAddress} setBillingAddress={setBillingAddress}
             selectedCustomerData={selectedCustomerData} creditLimitWarning={creditLimitWarning}
             currencySymbol={currencySymbol} isReturnMode={isReturnMode}
@@ -833,6 +825,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             currencySymbol={currencySymbol} viewMode={viewMode} isReturnMode={isReturnMode}
             paymentDueDateError={paymentDueDateError}
             gstRate={activeFirm.financials.gstRate ?? 0}
+            isInterstate={interstateSale}
             pricingMode={pricingMode} finalPriceLocked={finalPriceLocked}
             finalPriceOverride={finalPriceOverride}
             onFinalPriceChange={handleFinalPriceChange}

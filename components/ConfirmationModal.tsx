@@ -11,6 +11,7 @@ interface ConfirmationModalProps {
     variant?: 'danger' | 'default';
     onConfirm: () => void;
     onCancel: () => void;
+    children?: React.ReactNode;
 }
 
 export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
@@ -21,6 +22,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     variant = 'danger',
     onConfirm,
     onCancel,
+    children,
 }) => {
     return (
         <Modal onClose={onCancel} size="sm" ariaLabel={title}>
@@ -29,7 +31,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                     <IconAlertTriangle className="h-6 w-6" />
                 </div>
                 <h2 className="text-lg font-bold text-text-primary mb-2">{title}</h2>
-                <p className="text-text-secondary text-sm leading-relaxed mb-6">{message}</p>
+                <p className={`text-text-secondary text-sm leading-relaxed ${children ? 'mb-4' : 'mb-6'}`}>{message}</p>
+                {children && <div className="mb-6 text-left">{children}</div>}
                 <div className="flex gap-3">
                     <button onClick={onCancel} className="btn-secondary flex-1">
                         {cancelText}
