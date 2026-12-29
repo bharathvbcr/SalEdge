@@ -19,6 +19,7 @@ import { PageHeader } from './PageHeader.tsx';
 import { filterByDateRange, getPreviousPeriodDateRange, getReportDateRange, type ReportPeriod } from '../utils/reportPeriods.ts';
 import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { WeeklySummarySection, AnnualSummarySection } from './MonthlyYearlyCloseSection.tsx';
+import { getExpiringSoonWarranties } from '../utils/warrantyLookup.ts';
 
 type FilterPeriod = ReportPeriod;
 type ActiveTab = 'overview' | 'reports';
@@ -185,14 +186,7 @@ const WarrantyExpiryWidget: React.FC = () => {
     const { warrantyLogs } = useAppData();
     
     const expiringSoon = useMemo(() => {
-        const now = new Date();
-        const next30Days = new Date();
-        next30Days.setDate(now.getDate() + 30);
-        
-        return warrantyLogs.filter(log => {
-            const endDate = new Date(log.warrantyEndDate);
-            return endDate >= now && endDate <= next30Days;
-        }).sort((a,b) => new Date(a.warrantyEndDate).getTime() - new Date(b.warrantyEndDate).getTime()).slice(0, 5);
+        return getExpiringSoonWarranties(warrantyLogs, new Date(), 30, 5);
     }, [warrantyLogs]);
 
     return (
@@ -204,16 +198,36 @@ const WarrantyExpiryWidget: React.FC = () => {
                 {expiringSoon.length === 0 && (
                     <p className="text-text-muted text-center text-sm py-4">No warranties expiring soon.</p>
                 )}
-                {expiringSoon.map((log, i) => (
-                    <div key={i} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
-                        <p className="font-medium text-text-primary text-sm">{log.customerName}</p>
-                        <p className="text-xs text-text-muted">{log.productName}</p>
-                        <div className="flex justify-between items-center mt-1">
-                            <span className="text-xs text-red-600 font-bold">Expires: {new Date(log.warrantyEndDate).toLocaleDateString()}</span>
-                            <button className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded hover:bg-bg-tertiary">Call</button>
+                {expiringSoon.map(log => {
+                    const phone = log.customerPhone?.trim();
+                    return (
+                        <div key={log.id} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
+                            <p className="font-medium text-text-primary text-sm">{log.customerName}</p>
+                            <p className="text-xs text-text-muted">{log.productName}</p>
+                            <div className="flex justify-between items-center mt-1">
+                                <span className="text-xs text-red-600 font-bold">Expires: {new Date(log.warrantyEndDate).toLocaleDateString()}</span>
+                                {phone ? (
+                                    <a
+                                        href={`tel:${phone}`}
+                                        className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded hover:bg-bg-tertiary text-text-primary"
+                                        aria-label={`Call ${log.customerName}`}
+                                    >
+                                        Call
+                                    </a>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        disabled
+                                        className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded opacity-50 cursor-not-allowed"
+                                        title="No phone number on record"
+                                    >
+                                        Call
+                                    </button>
+                                )}
+                            </div>
                         </div>
-                    </div>
-                ))}
+                    );
+                })}
             </div>
         </div>
     );

@@ -13,6 +13,7 @@ import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import { reconcileTransactionWarrantyLogs } from '../utils/warrantyLookup.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
@@ -537,11 +538,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         const updatedTransaction: Transaction = { ...updatedTransactionData, id: originalTransaction.id };
         setTransactions(prev => prev.map(t => t.id === originalTransaction.id ? updatedTransaction : t));
 
-        setWarrantyLogs(prev => prev.filter(log => log.transactionId !== originalTransaction.id));
-        if (isNowSale && updatedTransaction.type !== 'Return') manageWarrantyLogs(updatedTransaction);
+        setWarrantyLogs(prev => reconcileTransactionWarrantyLogs(prev, updatedTransaction));
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, manageWarrantyLogs, getProductName, addToast]);
+    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, getProductName, addToast]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
