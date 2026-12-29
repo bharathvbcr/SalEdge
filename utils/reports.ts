@@ -21,11 +21,11 @@ export function getAgingBucket(daysPast: number): keyof Omit<AgingSummary, 'tota
     return 'over90';
 }
 
-export function computeReceivablesAging(transactions: Transaction[]): {
+export function computeReceivablesAging(transactions: Transaction[], referenceDate: Date = new Date()): {
     aging: AgingSummary;
     topDebtors: { name: string; phone: string; amount: number; oldestDays: number }[];
 } {
-    const now = new Date();
+    const now = referenceDate;
     const aging: AgingSummary = {
         current: { count: 0, amount: 0 },
         days31_60: { count: 0, amount: 0 },
@@ -62,11 +62,15 @@ export function computeReceivablesAging(transactions: Transaction[]): {
     return { aging, topDebtors };
 }
 
-export function computePayablesAging(purchases: Purchase[], suppliers: { id: string; name: string }[]): {
+export function computePayablesAging(
+    purchases: Purchase[],
+    suppliers: { id: string; name: string }[],
+    referenceDate: Date = new Date(),
+): {
     aging: AgingSummary;
     topCreditors: { name: string; amount: number; oldestDays: number }[];
 } {
-    const now = new Date();
+    const now = referenceDate;
     const aging: AgingSummary = {
         current: { count: 0, amount: 0 },
         days31_60: { count: 0, amount: 0 },
@@ -280,9 +284,10 @@ export type SlowMovingRow = {
 export function computeSlowMovingStock(
     transactions: Transaction[],
     inventory: InventoryItem[],
-    productTypes: ProductType[]
+    productTypes: ProductType[],
+    referenceDate: Date = new Date(),
 ): SlowMovingRow[] {
-    const now = new Date();
+    const now = referenceDate;
     const lastSaleByProduct: Record<string, string> = {};
 
     transactions
@@ -328,9 +333,10 @@ export function computeSlowMovingStock(
 export function getUpcomingDues<T extends { paymentDueDate?: string; date: string }>(
     items: T[],
     getDueAmount: (item: T) => number,
-    withinDays = 7
+    withinDays = 7,
+    referenceDate: Date = new Date(),
 ): (T & { dueAmount: number; daysUntilDue: number })[] {
-    const now = new Date();
+    const now = new Date(referenceDate);
     now.setHours(0, 0, 0, 0);
     const cutoff = new Date(now);
     cutoff.setDate(cutoff.getDate() + withinDays);
