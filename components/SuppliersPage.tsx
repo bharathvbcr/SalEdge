@@ -3,55 +3,73 @@
 
 
 import React, { useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { Supplier } from '../types.ts';
 import { IconPlus, IconTrash, IconTruck } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-import { FormField } from './FormField.tsx';
+import { FormField, FormInput, FormTextarea } from './FormField.tsx';
+import { supplierFormSchema, SupplierFormValues } from '../utils/formSchemas.ts';
 
 const SupplierForm: React.FC<{
     supplier?: Supplier | null;
     onSave: (data: Omit<Supplier, 'id'> | Supplier) => void;
     onClose: () => void;
 }> = ({ supplier, onSave, onClose }) => {
-    const [formData, setFormData] = useState({
-        name: supplier?.name || '',
-        contactPerson: supplier?.contactPerson || '',
-        phone: supplier?.phone || '',
-        email: supplier?.email || '',
-        gstin: supplier?.gstin || '',
-        address: supplier?.address || '',
+    const {
+        register,
+        handleSubmit,
+        formState: { errors },
+    } = useForm<SupplierFormValues>({
+        resolver: zodResolver(supplierFormSchema),
+        mode: 'onBlur',
+        defaultValues: {
+            name: supplier?.name || '',
+            contactPerson: supplier?.contactPerson || '',
+            phone: supplier?.phone || '',
+            email: supplier?.email || '',
+            gstin: supplier?.gstin || '',
+            address: supplier?.address || '',
+        },
     });
 
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
-        onSave(supplier ? { ...formData, id: supplier.id } : formData);
+    const onValid = (values: SupplierFormValues) => {
+        const cleaned = {
+            name: values.name.trim(),
+            contactPerson: values.contactPerson.trim(),
+            phone: values.phone.trim(),
+            email: values.email.trim(),
+            gstin: values.gstin.trim().toUpperCase(),
+            address: values.address.trim(),
+        };
+        onSave(supplier ? { ...cleaned, id: supplier.id } : cleaned);
     };
 
     return (
         <Modal onClose={onClose} size="md" ariaLabel={supplier ? 'Edit Supplier' : 'Add New Supplier'}>
             <ModalHeader title={supplier ? 'Edit Supplier' : 'Add New Supplier'} onClose={onClose} />
-                <form onSubmit={handleSubmit} className="p-6 space-y-4">
-                    <FormField label="Company Name">
-                        <input type="text" placeholder="Company Name" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="form-input" required />
+                <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
+                    <FormField label="Company Name" required error={errors.name?.message}>
+                        <FormInput type="text" placeholder="Company Name" {...register('name')} className="form-input" />
                     </FormField>
-                    <FormField label="Contact Person">
-                        <input type="text" placeholder="Contact Person" value={formData.contactPerson} onChange={e => setFormData({...formData, contactPerson: e.target.value})} className="form-input" required />
+                    <FormField label="Contact Person" required error={errors.contactPerson?.message}>
+                        <FormInput type="text" placeholder="Contact Person" {...register('contactPerson')} className="form-input" />
                     </FormField>
                     <div className="grid grid-cols-2 gap-4">
-                        <FormField label="Phone">
-                            <input type="tel" placeholder="Phone" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} className="form-input" required />
+                        <FormField label="Phone" required error={errors.phone?.message}>
+                            <FormInput type="tel" placeholder="10-digit mobile" {...register('phone')} className="form-input" maxLength={10} />
                         </FormField>
-                        <FormField label="Email">
-                            <input type="email" placeholder="Email" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} className="form-input" />
+                        <FormField label="Email" error={errors.email?.message}>
+                            <FormInput type="email" placeholder="Email" {...register('email')} className="form-input" />
                         </FormField>
                     </div>
-                    <FormField label="GSTIN">
-                        <input type="text" placeholder="GSTIN (Optional)" value={formData.gstin} onChange={e => setFormData({...formData, gstin: e.target.value})} className="form-input" />
+                    <FormField label="GSTIN" error={errors.gstin?.message}>
+                        <FormInput type="text" placeholder="GSTIN (Optional)" {...register('gstin')} className="form-input uppercase" maxLength={15} />
                     </FormField>
-                    <FormField label="Address">
-                        <textarea placeholder="Address" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className="form-input" rows={3} />
+                    <FormField label="Address" error={errors.address?.message}>
+                        <FormTextarea placeholder="Address" {...register('address')} className="form-input" rows={3} />
                     </FormField>
 
                     <ModalFooter>

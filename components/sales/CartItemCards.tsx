@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { IconTrash, IconChevronDown, IconAlertTriangle } from '../icons.tsx';
 import { CartItem } from './types.ts';
+import { FormField, FormInput } from '../FormField.tsx';
 
 export const CartItemCard: React.FC<{
     item: CartItem;
@@ -84,39 +85,35 @@ export const CartItemCard: React.FC<{
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-5 gap-4 mt-2">
-                <div className="flex flex-col">
-                    <label className="text-xs font-semibold text-text-muted mb-1">{isReturnMode ? 'Return Qty' : 'Qty'}</label>
-                    <input
+                <FormField label={isReturnMode ? 'Return Qty' : 'Qty'} className="flex flex-col" labelClassName="text-xs font-semibold text-text-muted mb-1">
+                    <FormInput
                         disabled={readOnly || item.isSerialUnit}
                         type="number"
                         value={item.quantity}
                         min="1"
                         max={isReturnMode ? item.maxStock : (item.maxStock || 1000)}
                         onChange={e => onUpdate(item.itemId, 'quantity', parseInt(e.target.value, 10) || 1)}
-                        className="form-input text-center"
+                        className="text-center"
                         title={item.isSerialUnit ? 'One cart line per battery serial' : undefined}
                     />
-                </div>
-                <div className="flex flex-col">
-                    <label className="text-xs font-semibold text-text-muted mb-1">Final Price (Incl. GST)</label>
-                    <input disabled={readOnly || isReturnMode} type="number" value={Math.abs(item.price)} min="0" onChange={e => onUpdate(item.itemId, 'price', parseFloat(e.target.value) || 0)} className="form-input text-right" />
-                </div>
-                <div className="flex flex-col">
-                    <label className="text-xs font-semibold text-text-muted mb-1">Discount</label>
+                </FormField>
+                <FormField label="Final Price (Incl. GST)" className="flex flex-col" labelClassName="text-xs font-semibold text-text-muted mb-1">
+                    <FormInput disabled={readOnly || isReturnMode} type="number" value={Math.abs(item.price)} min="0" onChange={e => onUpdate(item.itemId, 'price', parseFloat(e.target.value) || 0)} className="text-right" />
+                </FormField>
+                <FormField label="Discount" className="flex flex-col" labelClassName="text-xs font-semibold text-text-muted mb-1">
                     <div className="flex">
-                        <input disabled={readOnly || isReturnMode} type="number" value={item.discount.value} onChange={e => onUpdate(item.itemId, 'discount.value', parseFloat(e.target.value) || 0)} className="form-input text-center w-2/3" />
-                        <select disabled={readOnly || isReturnMode} value={item.discount.type} onChange={e => onUpdate(item.itemId, 'discount.type', e.target.value)} className="form-input w-1/3 p-1"><option value="fixed">{currencySymbol}</option><option value="percentage">%</option></select>
+                        <FormInput disabled={readOnly || isReturnMode} type="number" value={item.discount.value} onChange={e => onUpdate(item.itemId, 'discount.value', parseFloat(e.target.value) || 0)} className="text-center w-2/3" />
+                        <select aria-label="Discount type" disabled={readOnly || isReturnMode} value={item.discount.type} onChange={e => onUpdate(item.itemId, 'discount.type', e.target.value)} className="form-input w-1/3 p-1"><option value="fixed">{currencySymbol}</option><option value="percentage">%</option></select>
                     </div>
-                </div>
-                <div className="flex flex-col">
-                    <label className="text-xs font-semibold text-text-muted mb-1">G / W (Months)</label>
+                </FormField>
+                <FormField label="G / W (Months)" className="flex flex-col" labelClassName="text-xs font-semibold text-text-muted mb-1">
                     <div className="flex gap-1">
-                        <input disabled={readOnly || isReturnMode} type="number" title="Guarantee (months)" value={item.guaranteePeriodMonths || ''} onChange={e => onUpdate(item.itemId, 'guaranteePeriodMonths', parseInt(e.target.value, 10))} className="form-input text-center" />
-                        <input disabled={readOnly || isReturnMode} type="number" title="Warranty (months)" value={item.warrantyPeriodMonths || ''} onChange={e => onUpdate(item.itemId, 'warrantyPeriodMonths', parseInt(e.target.value, 10))} className="form-input text-center" />
+                        <FormInput aria-label="Guarantee (months)" disabled={readOnly || isReturnMode} type="number" title="Guarantee (months)" value={item.guaranteePeriodMonths || ''} onChange={e => onUpdate(item.itemId, 'guaranteePeriodMonths', parseInt(e.target.value, 10))} className="text-center" />
+                        <input aria-label="Warranty (months)" disabled={readOnly || isReturnMode} type="number" title="Warranty (months)" value={item.warrantyPeriodMonths || ''} onChange={e => onUpdate(item.itemId, 'warrantyPeriodMonths', parseInt(e.target.value, 10))} className="form-input text-center" />
                     </div>
-                </div>
+                </FormField>
                 <div className="flex flex-col items-end justify-center">
-                    <label className="text-xs font-semibold text-text-muted mb-1">Total</label>
+                    <span className="text-xs font-semibold text-text-muted mb-1">Total</span>
                     <p className={`font-bold text-lg ${isReturnMode ? 'text-negative' : 'text-text-primary'}`}>{currencySymbol}{lineNet.toFixed(2)}</p>
                     {!isReturnMode && profit !== null && (
                         <div className={`text-xs font-bold mt-1 px-1.5 py-0.5 rounded badge ${profit >= 0 ? 'badge-green' : 'badge-red'}`}>
@@ -184,25 +181,26 @@ export const BuybackItemCard: React.FC<{
             )}
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-                <label className="text-xs font-semibold text-text-muted">Old Battery Brand</label>
-                <input disabled={readOnly} type="text" placeholder="Brand" value={item.buybackBrand || ''} onChange={e => onUpdate(item.itemId, 'buybackBrand', e.target.value)} className="form-input text-sm mt-1" />
-            </div>
-            <div>
-                <label className="text-xs font-semibold text-text-muted">Capacity</label>
-                <input disabled={readOnly} type="text" placeholder="e.g., 150Ah" value={item.buybackCapacity || ''} onChange={e => onUpdate(item.itemId, 'buybackCapacity', e.target.value)} className="form-input text-sm mt-1" />
-            </div>
-            <div>
-                <label className="text-xs font-semibold text-text-muted">Serial No.</label>
-                <input disabled={readOnly} type="text" placeholder="Serial No." value={item.buybackSerialNumber || ''} onChange={e => onUpdate(item.itemId, 'buybackSerialNumber', e.target.value)} className="form-input text-sm mt-1" />
-            </div>
+            <FormField label="Old Battery Brand" labelClassName="text-xs font-semibold text-text-muted">
+                <FormInput disabled={readOnly} type="text" placeholder="Brand" value={item.buybackBrand || ''} onChange={e => onUpdate(item.itemId, 'buybackBrand', e.target.value)} className="text-sm mt-1" />
+            </FormField>
+            <FormField label="Capacity" labelClassName="text-xs font-semibold text-text-muted">
+                <FormInput disabled={readOnly} type="text" placeholder="e.g., 150Ah" value={item.buybackCapacity || ''} onChange={e => onUpdate(item.itemId, 'buybackCapacity', e.target.value)} className="text-sm mt-1" />
+            </FormField>
+            <FormField label="Serial No." labelClassName="text-xs font-semibold text-text-muted">
+                <FormInput disabled={readOnly} type="text" placeholder="Serial No." value={item.buybackSerialNumber || ''} onChange={e => onUpdate(item.itemId, 'buybackSerialNumber', e.target.value)} className="text-sm mt-1" />
+            </FormField>
         </div>
-        <div className="mt-4 flex justify-end items-center gap-4">
-            <label className="font-semibold text-text-muted">Buyback Price:</label>
+        <FormField
+            label="Buyback Price:"
+            layout="horizontal"
+            className="mt-4 justify-end gap-4"
+            labelClassName="font-semibold text-text-muted"
+        >
             <div className="w-40 relative">
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">{currencySymbol}</span>
-                <input disabled={readOnly} type="number" value={item.price} onChange={e => onUpdate(item.itemId, 'price', parseFloat(e.target.value) || 0)} className="form-input text-right text-positive font-bold pl-7" />
+                <FormInput disabled={readOnly} type="number" value={item.price} onChange={e => onUpdate(item.itemId, 'price', parseFloat(e.target.value) || 0)} className="text-right text-positive font-bold pl-7" />
             </div>
-        </div>
+        </FormField>
     </div>
 );

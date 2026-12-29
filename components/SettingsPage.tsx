@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
@@ -12,6 +14,8 @@ import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
+import { FormField, FormInput, FormSelect, FormTextarea } from './FormField.tsx';
+import { firmDetailsSchema, FirmDetailsFormValues } from '../utils/formSchemas.ts';
 
 const SettingsSection: React.FC<{ title: string; description: string; children: React.ReactNode }> = ({ title, description, children }) => (
     <div className="card-section-padded">
@@ -20,13 +24,6 @@ const SettingsSection: React.FC<{ title: string; description: string; children: 
         <div className="space-y-4">
             {children}
         </div>
-    </div>
-);
-
-const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-    <div className="grid grid-cols-1 md:grid-cols-3 items-center gap-2">
-        <label className="font-medium text-text-secondary">{label}</label>
-        <div className="md:col-span-2">{children}</div>
     </div>
 );
 
@@ -95,9 +92,39 @@ export const SettingsPage: React.FC = () => {
     };
 
     
+    const firmForm = useForm<FirmDetailsFormValues>({
+        resolver: zodResolver(firmDetailsSchema),
+        mode: 'onBlur',
+        defaultValues: {
+            name: firmData?.shopDetails.name || '',
+            address: firmData?.shopDetails.address || '',
+            phone: firmData?.shopDetails.phone || '',
+            email: firmData?.shopDetails.email || '',
+            gstin: firmData?.shopDetails.gstin || '',
+            invoiceTerms: firmData?.shopDetails.invoiceTerms || '',
+            taxRegime: (firmData?.financials.taxRegime || 'Regular') as 'Regular' | 'Composition',
+            gstRate: String(firmData?.financials.gstRate ?? 28),
+            upiId: firmData?.financials.upiId || '',
+        },
+    });
+
     useEffect(() => {
-        setFirmData(config.firms.find(f => f.id === editingFirmId) || null);
-    }, [editingFirmId, config.firms]);
+        const nextFirm = config.firms.find(f => f.id === editingFirmId) || null;
+        setFirmData(nextFirm);
+        if (nextFirm) {
+            firmForm.reset({
+                name: nextFirm.shopDetails.name || '',
+                address: nextFirm.shopDetails.address || '',
+                phone: nextFirm.shopDetails.phone || '',
+                email: nextFirm.shopDetails.email || '',
+                gstin: nextFirm.shopDetails.gstin || '',
+                invoiceTerms: nextFirm.shopDetails.invoiceTerms || '',
+                taxRegime: (nextFirm.financials.taxRegime || 'Regular') as 'Regular' | 'Composition',
+                gstRate: String(nextFirm.financials.gstRate ?? 28),
+                upiId: nextFirm.financials.upiId || '',
+            });
+        }
+    }, [editingFirmId, config.firms, firmForm.reset]);
 
     useEffect(() => {
         setPreferences(config.preferences);
@@ -140,11 +167,29 @@ export const SettingsPage: React.FC = () => {
         }
     };
 
-    const handleSaveFirm = () => {
-        if (firmData) {
-            updateFirm(firmData);
-            addToast(`${firmData.shopDetails.name} settings saved!`, 'success');
-        }
+    const handleSaveFirm = (values: FirmDetailsFormValues) => {
+        if (!firmData) return;
+        const updatedFirm: Firm = {
+            ...firmData,
+            shopDetails: {
+                ...firmData.shopDetails,
+                name: values.name.trim(),
+                address: values.address.trim(),
+                phone: values.phone.trim(),
+                email: values.email.trim(),
+                gstin: values.gstin.trim().toUpperCase(),
+                invoiceTerms: values.invoiceTerms,
+            },
+            financials: {
+                ...firmData.financials,
+                taxRegime: values.taxRegime,
+                gstRate: Number(values.gstRate),
+                upiId: values.upiId.trim(),
+            },
+        };
+        setFirmData(updatedFirm);
+        updateFirm(updatedFirm);
+        addToast(`${updatedFirm.shopDetails.name} settings saved!`, 'success');
     };
 
     const handleSavePreferences = () => {
@@ -401,28 +446,38 @@ export const SettingsPage: React.FC = () => {
                         </div>
 
                         {firmData && (
-                            <div className="p-4 md:p-6 space-y-6">
+                            <form onSubmit={firmForm.handleSubmit(handleSaveFirm)} className="p-4 md:p-6 space-y-6" noValidate>
                                 <div className="space-y-4">
-                                     <h4 className="font-bold text-text-primary">Shop & Invoice Details</h4>
-                                    <FormField label="Shop Name"><input type="text" value={firmData.shopDetails.name} onChange={e => handleFirmDataChange('shopDetails', 'name', e.target.value)} className="form-input" /></FormField>
-                                    <FormField label="Address"><input type="text" value={firmData.shopDetails.address} onChange={e => handleFirmDataChange('shopDetails', 'address', e.target.value)} className="form-input" /></FormField>
-                                    <FormField label="Phone"><input type="text" value={firmData.shopDetails.phone} onChange={e => handleFirmDataChange('shopDetails', 'phone', e.target.value)} className="form-input" /></FormField>
-                                    <FormField label="Email"><input type="email" value={firmData.shopDetails.email} onChange={e => handleFirmDataChange('shopDetails', 'email', e.target.value)} className="form-input" /></FormField>
-                                    <FormField label="GSTIN"><input type="text" value={firmData.shopDetails.gstin} onChange={e => handleFirmDataChange('shopDetails', 'gstin', e.target.value)} className="form-input" /></FormField>
-                                    <FormField label="Invoice Terms (Footer)">
-                                        <textarea 
-                                            value={firmData.shopDetails.invoiceTerms || ''} 
-                                            onChange={e => handleFirmDataChange('shopDetails', 'invoiceTerms', e.target.value)} 
+                                     <h4 className="font-bold text-text-primary">Shop &amp; Invoice Details</h4>
+                                    <FormField label="Shop Name" layout="horizontal" required error={firmForm.formState.errors.name?.message}>
+                                        <FormInput type="text" {...firmForm.register('name')} className="form-input" />
+                                    </FormField>
+                                    <FormField label="Address" layout="horizontal" error={firmForm.formState.errors.address?.message}>
+                                        <FormInput type="text" {...firmForm.register('address')} className="form-input" />
+                                    </FormField>
+                                    <FormField label="Phone" layout="horizontal" error={firmForm.formState.errors.phone?.message}>
+                                        <FormInput type="tel" {...firmForm.register('phone')} className="form-input" maxLength={10} placeholder="10-digit mobile" />
+                                    </FormField>
+                                    <FormField label="Email" layout="horizontal" error={firmForm.formState.errors.email?.message}>
+                                        <FormInput type="email" {...firmForm.register('email')} className="form-input" />
+                                    </FormField>
+                                    <FormField label="GSTIN" layout="horizontal" error={firmForm.formState.errors.gstin?.message}>
+                                        <FormInput type="text" {...firmForm.register('gstin')} className="form-input uppercase" maxLength={15} placeholder="15-character GSTIN" />
+                                    </FormField>
+                                    <FormField label="Invoice Terms (Footer)" layout="horizontal" error={firmForm.formState.errors.invoiceTerms?.message}>
+                                        <FormTextarea
+                                            {...firmForm.register('invoiceTerms')}
                                             className="form-input h-24"
                                             placeholder="e.g., Goods once sold will not be taken back."
                                         />
                                     </FormField>
-                                    <FormField label="Shop Logo">
+                                    <FormField label="Shop Logo" layout="horizontal">
                                         <div className="flex items-center gap-4">
                                             {firmData.shopDetails.logo && (
                                                 <div className="relative group">
                                                     <img src={firmData.shopDetails.logo} alt="Logo Preview" className="h-16 w-16 object-contain border border-border-color rounded bg-white" />
-                                                    <button 
+                                                    <button
+                                                        type="button"
                                                         onClick={() => handleFirmDataChange('shopDetails', 'logo', undefined)}
                                                         className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"
                                                         title="Remove Logo"
@@ -433,60 +488,64 @@ export const SettingsPage: React.FC = () => {
                                             )}
                                             <label className="cursor-pointer bg-bg-tertiary hover:bg-border-color text-text-secondary px-4 py-2 rounded-lg text-sm font-medium transition">
                                                 <span>Upload Logo</span>
-                                                <input type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
+                                                <FormInput type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
                                             </label>
                                             <span className="text-xs text-text-muted">Max 1MB</span>
                                         </div>
                                     </FormField>
                                 </div>
                                 <div className="space-y-4 pt-6 border-t border-border-color">
-                                    <h4 className="font-bold text-text-primary">Financial & Tax</h4>
-                                    <FormField label="Tax Regime">
-                                        <select value={firmData.financials.taxRegime} onChange={e => handleFirmDataChange('financials', 'taxRegime', e.target.value)} className="form-input">
+                                    <h4 className="font-bold text-text-primary">Financial &amp; Tax</h4>
+                                    <FormField label="Tax Regime" layout="horizontal" error={firmForm.formState.errors.taxRegime?.message}>
+                                        <FormSelect {...firmForm.register('taxRegime')} className="form-input">
                                             <option value="Regular">Regular</option><option value="Composition">Composition</option>
-                                        </select>
+                                        </FormSelect>
                                     </FormField>
-                                    <FormField label="GST Rate (%)">
-                                        <input type="number" value={firmData.financials.gstRate} onChange={e => handleFirmDataChange('financials', 'gstRate', Number(e.target.value))} className="form-input" />
+                                    <FormField label="GST Rate (%)" layout="horizontal" error={firmForm.formState.errors.gstRate?.message}>
+                                        <FormInput type="number" {...firmForm.register('gstRate')} className="form-input" min="0" max="100" step="0.01" />
                                     </FormField>
-                                    <FormField label="UPI ID (VPA) for QR Code">
-                                        <input 
-                                            type="text" 
-                                            value={firmData.financials.upiId || ''} 
-                                            onChange={e => handleFirmDataChange('financials', 'upiId', e.target.value)} 
-                                            className="form-input" 
+                                    <FormField
+                                        label="UPI ID (VPA) for QR Code"
+                                        layout="horizontal"
+                                        hint="Customers can scan a generated QR code on the bill to pay directly to this ID."
+                                        error={firmForm.formState.errors.upiId?.message}
+                                    >
+                                        <FormInput
+                                            type="text"
+                                            {...firmForm.register('upiId')}
+                                            className="form-input"
                                             placeholder="e.g. mobile@upi"
                                         />
-                                        <p className="text-xs text-text-muted mt-1">Customers can scan a generated QR code on the bill to pay directly to this ID.</p>
                                     </FormField>
                                 </div>
-                                <div className="flex justify-end"><button onClick={handleSaveFirm} className="btn-primary btn-sm">Save {firmData.shopDetails.name} Details</button></div>
-                            </div>
+                                <div className="flex justify-end"><button type="submit" className="btn-primary btn-sm">Save {firmData.shopDetails.name} Details</button></div>
+                            </form>
                         )}
                     </div>
                 </div>
 
                 <div className="space-y-6">
                      <SettingsSection title="Appearance" description="Choose how the application looks.">
-                        <FormField label="Theme">
+                        <FormField label="Theme" layout="horizontal">
                              <div className="flex items-center gap-2 p-1 bg-bg-primary rounded-lg border border-border-color">
-                                <button onClick={() => setTheme('light')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'light' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'light'}><IconSun className="h-5 w-5" /> Light</button>
-                                <button onClick={() => setTheme('dark')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'dark' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'dark'}><IconMoon className="h-5 w-5" /> Dark</button>
+                                <button type="button" onClick={() => setTheme('light')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'light' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'light'}><IconSun className="h-5 w-5" /> Light</button>
+                                <button type="button" onClick={() => setTheme('dark')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'dark' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'dark'}><IconMoon className="h-5 w-5" /> Dark</button>
                             </div>
                         </FormField>
                     </SettingsSection>
 
                     <SettingsSection title="Application Preferences" description="Customize your user experience.">
-                        <FormField label="Default Firm for New Sales">
-                            <select value={preferences.defaultFirmId} onChange={e => setPreferences(p => ({...p, defaultFirmId: e.target.value as any}))} className="form-input">
+                        <FormField
+                            label="Default Firm for New Sales"
+                            layout="horizontal"
+                            hint={config.firms.length > 1 ? 'Default invoice firm only — stock is shared across all firms.' : undefined}
+                        >
+                            <FormSelect value={preferences.defaultFirmId} onChange={e => setPreferences(p => ({...p, defaultFirmId: e.target.value as any}))} className="form-input">
                                 {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
-                            </select>
-                            {config.firms.length > 1 && (
-                                <p className="text-xs text-text-muted mt-1">Default invoice firm only — stock is shared across all firms.</p>
-                            )}
+                            </FormSelect>
                         </FormField>
-                        <FormField label="Default Dashboard View">
-                            <select value={preferences.defaultDashboardView} onChange={e => setPreferences(p => ({...p, defaultDashboardView: e.target.value as ReportPeriodPreference}))} className="form-input">
+                        <FormField label="Default Dashboard View" layout="horizontal">
+                            <FormSelect value={preferences.defaultDashboardView} onChange={e => setPreferences(p => ({...p, defaultDashboardView: e.target.value as ReportPeriodPreference}))} className="form-input">
                                 <option value="today">Today</option>
                                 <option value="last7">Last 7 Days</option>
                                 <option value="last30">Last 30 Days</option>
@@ -496,14 +555,14 @@ export const SettingsPage: React.FC = () => {
                                 <option value="prev_month">Last Month</option>
                                 <option value="this_year">This Year</option>
                                 <option value="prev_year">Last Year</option>
-                            </select>
+                            </FormSelect>
                         </FormField>
-                         <FormField label="Default Low Stock Alert">
-                            <input type="number" value={preferences.defaultLowStockAlert} onChange={e => setPreferences(p => ({...p, defaultLowStockAlert: Number(e.target.value)}))} className="form-input" />
+                         <FormField label="Default Low Stock Alert" layout="horizontal">
+                            <FormInput type="number" value={preferences.defaultLowStockAlert} onChange={e => setPreferences(p => ({...p, defaultLowStockAlert: Number(e.target.value)}))} className="form-input" />
                         </FormField>
-                        <FormField label="Browser Due-Date Notifications">
+                        <FormField label="Browser Due-Date Notifications" layout="horizontal">
                             <div className="flex items-center gap-2 pt-2">
-                                <input
+                                <FormInput
                                     type="checkbox"
                                     checked={preferences.browserNotificationsEnabled || false}
                                     onChange={async e => {
@@ -542,9 +601,13 @@ export const SettingsPage: React.FC = () => {
                                 <p className="text-sm text-text-muted">No categories configured. Add one below.</p>
                             )}
                         </div>
-                        <FormField label="Add Category">
+                        <FormField
+                            label="Add Category"
+                            layout="horizontal"
+                            hint="These categories appear in sales, products, and reports."
+                        >
                             <div className="flex gap-2">
-                                <input
+                                <FormInput
                                     type="text"
                                     value={newSaleCategory}
                                     onChange={e => setNewSaleCategory(e.target.value)}
@@ -554,40 +617,39 @@ export const SettingsPage: React.FC = () => {
                                 />
                                 <button type="button" onClick={handleAddSaleCategory} className="btn-secondary btn-sm whitespace-nowrap">Add</button>
                             </div>
-                            <p className="text-xs text-text-muted mt-1">These categories appear in sales, products, and reports.</p>
                         </FormField>
                         <div className="flex justify-end mt-4"><button onClick={handleSavePreferences} className="btn-primary btn-sm">Save Categories</button></div>
                     </SettingsSection>
 
                     {userRole === 'admin' && (
                     <SettingsSection title="AI Assistant" description="Configure Gemini or local Ollama for invoice OCR, dashboard insights, and business Q&A (admin-only).">
-                        <FormField label="Enable AI">
-                            <label className="flex items-center gap-2 pt-2 cursor-pointer">
-                                <input
+                        <FormField label="Enable AI" layout="horizontal">
+                            <div className="flex items-center gap-2 pt-2">
+                                <FormInput
                                     type="checkbox"
                                     checked={aiSettings.enabled}
                                     onChange={e => handleAiEnabledChange(e.target.checked)}
                                     className="h-5 w-5 rounded border-border-color text-brand-red focus:ring-brand-red"
                                 />
                                 <span className="text-sm text-text-secondary">Enable AI features</span>
-                            </label>
+                            </div>
                         </FormField>
                         {aiSettings.enabled && (
                             <>
-                                <FormField label="Provider">
-                                    <select
+                                <FormField label="Provider" layout="horizontal">
+                                    <FormSelect
                                         value={aiSettings.provider}
                                         onChange={e => updateAiSettings({ provider: e.target.value as AiSettings['provider'] })}
                                         className="form-input w-auto"
                                     >
                                         <option value="gemini">Google Gemini</option>
                                         <option value="ollama">Ollama (local)</option>
-                                    </select>
+                                    </FormSelect>
                                 </FormField>
                                 {aiSettings.provider === 'gemini' && (
                                     <>
-                                        <FormField label="Gemini API Key">
-                                            <input
+                                        <FormField label="Gemini API Key" layout="horizontal">
+                                            <FormInput
                                                 type="password"
                                                 value={aiSettings.geminiApiKey || ''}
                                                 onChange={e => updateAiSettings({ geminiApiKey: e.target.value })}
@@ -595,8 +657,8 @@ export const SettingsPage: React.FC = () => {
                                                 placeholder="Or set GEMINI_API_KEY on server"
                                             />
                                         </FormField>
-                                        <FormField label="Gemini Model">
-                                            <input
+                                        <FormField label="Gemini Model" layout="horizontal">
+                                            <FormInput
                                                 type="text"
                                                 value={aiSettings.geminiModel || 'gemini-2.0-flash'}
                                                 onChange={e => updateAiSettings({ geminiModel: e.target.value })}
@@ -608,8 +670,8 @@ export const SettingsPage: React.FC = () => {
                                 )}
                                 {aiSettings.provider === 'ollama' && (
                                     <>
-                                        <FormField label="Ollama Base URL">
-                                            <input
+                                        <FormField label="Ollama Base URL" layout="horizontal">
+                                            <FormInput
                                                 type="url"
                                                 value={aiSettings.ollamaBaseUrl || 'http://127.0.0.1:11434'}
                                                 onChange={e => updateAiSettings({ ollamaBaseUrl: e.target.value })}
@@ -617,8 +679,13 @@ export const SettingsPage: React.FC = () => {
                                                 placeholder="http://127.0.0.1:11434"
                                             />
                                         </FormField>
-                                        <FormField label="Vision Model">
-                                            <select
+                                        <FormField
+                                            label="Vision Model"
+                                            layout="horizontal"
+                                            hint="Used for invoice OCR. Auto picks a vision-capable model if installed, otherwise your smallest model."
+                                            error={ollamaModelsError || undefined}
+                                        >
+                                            <FormSelect
                                                 value={aiSettings.ollamaVisionModel || 'auto'}
                                                 onChange={e => updateAiSettings({ ollamaVisionModel: e.target.value })}
                                                 className="form-input w-auto min-w-[16rem]"
@@ -628,19 +695,17 @@ export const SettingsPage: React.FC = () => {
                                                 {ollamaModels.map(model => (
                                                     <option key={`vision-${model}`} value={model}>{model}</option>
                                                 ))}
-                                            </select>
-                                            <p className="text-xs text-text-muted mt-1">
-                                                Used for invoice OCR. Auto picks a vision-capable model if installed, otherwise your smallest model.
-                                            </p>
+                                            </FormSelect>
                                             {ollamaModelsLoading && (
                                                 <p className="text-xs text-text-muted mt-1">Loading models from Ollama…</p>
                                             )}
-                                            {ollamaModelsError && (
-                                                <p className="text-xs text-red-600 mt-1">{ollamaModelsError}</p>
-                                            )}
                                         </FormField>
-                                        <FormField label="Text Model">
-                                            <select
+                                        <FormField
+                                            label="Text Model"
+                                            layout="horizontal"
+                                            hint="Used for chat and insights when smart caching falls back to direct Ollama. Auto picks the smallest non-vision model."
+                                        >
+                                            <FormSelect
                                                 value={aiSettings.ollamaTextModel || 'auto'}
                                                 onChange={e => updateAiSettings({ ollamaTextModel: e.target.value })}
                                                 className="form-input w-auto min-w-[16rem]"
@@ -650,22 +715,19 @@ export const SettingsPage: React.FC = () => {
                                                 {ollamaModels.map(model => (
                                                     <option key={`text-${model}`} value={model}>{model}</option>
                                                 ))}
-                                            </select>
-                                            <p className="text-xs text-text-muted mt-1">
-                                                Used for chat and insights when smart caching falls back to direct Ollama. Auto picks the smallest non-vision model.
-                                            </p>
+                                            </FormSelect>
                                         </FormField>
-                                        <FormField label="Semantic Layer">
+                                        <FormField label="Semantic Layer" layout="horizontal">
                                             <div className="space-y-2">
-                                                <label className="inline-flex items-center gap-2 text-sm text-text-secondary">
-                                                    <input
+                                                <div className="inline-flex items-center gap-2 text-sm text-text-secondary">
+                                                    <FormInput
                                                         type="checkbox"
                                                         checked={aiSettings.semanticLayerEnabled !== false}
                                                         onChange={e => updateAiSettings({ semanticLayerEnabled: e.target.checked })}
                                                         className="h-4 w-4 rounded border-border-color text-brand-red focus:ring-brand-red"
                                                     />
-                                                    Enable smart cache / RAG
-                                                </label>
+                                                    <span>Enable smart cache / RAG</span>
+                                                </div>
                                                 {semanticStatusLoading ? (
                                                     <p className="text-xs text-text-muted">Checking semantic layer…</p>
                                                 ) : semanticStatus ? (
@@ -697,19 +759,19 @@ export const SettingsPage: React.FC = () => {
                     )}
 
                     <SettingsSection title="E-Invoice / GSP Integration" description="Sandbox mode produces clearly-marked MOCK documents. Live mode files real IRNs through your GSP — credentials are stored server-side only.">
-                        <FormField label="Generation Mode">
-                            <select
+                        <FormField label="Generation Mode" layout="horizontal">
+                            <FormSelect
                                 value={preferences.eInvoiceMode ?? 'mock'}
                                 onChange={e => setPreferences(p => ({ ...p, eInvoiceMode: e.target.value as 'mock' | 'live' }))}
                                 className="form-input"
                             >
                                 <option value="mock">Sandbox / Mock (not filed)</option>
                                 <option value="live">Live GSP (files with IRP)</option>
-                            </select>
+                            </FormSelect>
                         </FormField>
-                        <FormField label="Turnover E-Invoice Mandate">
+                        <FormField label="Turnover E-Invoice Mandate" layout="horizontal">
                             <div className="flex items-center gap-2 pt-1">
-                                <input
+                                <FormInput
                                     type="checkbox"
                                     checked={preferences.eInvoiceMandateApplied ?? false}
                                     onChange={e => setPreferences(p => ({ ...p, eInvoiceMandateApplied: e.target.checked }))}
@@ -718,11 +780,11 @@ export const SettingsPage: React.FC = () => {
                                 <span className="text-sm text-text-secondary">Aggregate turnover crosses ₹5 Cr — B2B invoices require an IRN</span>
                             </div>
                         </FormField>
-                        <FormField label={`GSP Endpoint URL ${secretStatus.eInvoiceGspUrl?.set ? `(saved: ${secretStatus.eInvoiceGspUrl.preview})` : ''}`}>
-                            <input type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
+                        <FormField label={`GSP Endpoint URL ${secretStatus.eInvoiceGspUrl?.set ? `(saved: ${secretStatus.eInvoiceGspUrl.preview})` : ''}`} layout="horizontal">
+                            <FormInput type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
                         </FormField>
-                        <FormField label={`GSP API Key ${secretStatus.eInvoiceApiKey?.set ? `(saved: ${secretStatus.eInvoiceApiKey.preview})` : ''}`}>
-                            <input type="password" value={gspKeyDraft} onChange={e => setGspKeyDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceApiKey?.set ? 'Saved — enter a new key to replace' : 'Required for live generation'} autoComplete="new-password" />
+                        <FormField label={`GSP API Key ${secretStatus.eInvoiceApiKey?.set ? `(saved: ${secretStatus.eInvoiceApiKey.preview})` : ''}`} layout="horizontal">
+                            <FormInput type="password" value={gspKeyDraft} onChange={e => setGspKeyDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceApiKey?.set ? 'Saved — enter a new key to replace' : 'Required for live generation'} autoComplete="new-password" />
                         </FormField>
                         <div className="flex justify-end mt-4">
                             <button onClick={handleSavePreferences} className="btn-secondary btn-sm mr-2">Save Preferences</button>
@@ -754,25 +816,25 @@ export const SettingsPage: React.FC = () => {
                     )}
                     
                     <SettingsSection title="Loyalty Program" description="Configure point system tiers.">
-                        <FormField label="Enable Loyalty Program">
+                        <FormField label="Enable Loyalty Program" layout="horizontal">
                              <div className="flex items-center gap-2 pt-2">
-                                <input type="checkbox" checked={preferences.loyaltyProgram.enabled} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, enabled: e.target.checked}}))} className="h-5 w-5 rounded border-border-color text-brand-red focus:ring-brand-red" />
+                                <FormInput type="checkbox" checked={preferences.loyaltyProgram.enabled} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, enabled: e.target.checked}}))} className="h-5 w-5 rounded border-border-color text-brand-red focus:ring-brand-red" />
                                 <span className="text-sm text-text-secondary">Enable Points</span>
                             </div>
                         </FormField>
                         {preferences.loyaltyProgram.enabled && (
                             <>
-                                <FormField label="Spend to Earn 1 Point">
+                                <FormField label="Spend to Earn 1 Point" layout="horizontal">
                                    <div className="flex items-center gap-2">
                                      <span className="text-sm text-text-muted">Spend</span>
-                                     <input type="number" value={preferences.loyaltyProgram.earnRate} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, earnRate: Number(e.target.value)}}))} className="form-input w-24" />
+                                     <FormInput type="number" value={preferences.loyaltyProgram.earnRate} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, earnRate: Number(e.target.value)}}))} className="form-input w-24" />
                                      <span className="text-sm text-text-muted">to earn 1 Point</span>
                                    </div>
                                 </FormField>
-                                <FormField label="Value of 1 Point">
+                                <FormField label="Value of 1 Point" layout="horizontal">
                                     <div className="flex items-center gap-2">
                                      <span className="text-sm text-text-muted">1 Point =</span>
-                                     <input type="number" value={preferences.loyaltyProgram.redemptionValue} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, redemptionValue: Number(e.target.value)}}))} className="form-input w-24" />
+                                     <FormInput type="number" value={preferences.loyaltyProgram.redemptionValue} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, redemptionValue: Number(e.target.value)}}))} className="form-input w-24" />
                                      <span className="text-sm text-text-muted">Currency Units</span>
                                    </div>
                                 </FormField>
@@ -780,27 +842,27 @@ export const SettingsPage: React.FC = () => {
                                     <h4 className="text-sm font-bold text-text-primary mb-3">Tier Discount Benefits (%)</h4>
                                     <div className="grid grid-cols-3 gap-3">
                                         <FormField label="Silver %">
-                                            <input type="number" value={preferences.loyaltyProgram.tierDiscounts?.silver ?? 0} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tierDiscounts: {...(p.loyaltyProgram.tierDiscounts || { silver: 0, gold: 2, platinum: 5 }), silver: Number(e.target.value)}} }))} className="form-input" />
+                                            <FormInput type="number" value={preferences.loyaltyProgram.tierDiscounts?.silver ?? 0} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tierDiscounts: {...(p.loyaltyProgram.tierDiscounts || { silver: 0, gold: 2, platinum: 5 }), silver: Number(e.target.value)}} }))} className="form-input" />
                                         </FormField>
                                         <FormField label="Gold %">
-                                            <input type="number" value={preferences.loyaltyProgram.tierDiscounts?.gold ?? 2} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tierDiscounts: {...(p.loyaltyProgram.tierDiscounts || { silver: 0, gold: 2, platinum: 5 }), gold: Number(e.target.value)}} }))} className="form-input" />
+                                            <FormInput type="number" value={preferences.loyaltyProgram.tierDiscounts?.gold ?? 2} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tierDiscounts: {...(p.loyaltyProgram.tierDiscounts || { silver: 0, gold: 2, platinum: 5 }), gold: Number(e.target.value)}} }))} className="form-input" />
                                         </FormField>
                                         <FormField label="Platinum %">
-                                            <input type="number" value={preferences.loyaltyProgram.tierDiscounts?.platinum ?? 5} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tierDiscounts: {...(p.loyaltyProgram.tierDiscounts || { silver: 0, gold: 2, platinum: 5 }), platinum: Number(e.target.value)}} }))} className="form-input" />
+                                            <FormInput type="number" value={preferences.loyaltyProgram.tierDiscounts?.platinum ?? 5} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tierDiscounts: {...(p.loyaltyProgram.tierDiscounts || { silver: 0, gold: 2, platinum: 5 }), platinum: Number(e.target.value)}} }))} className="form-input" />
                                         </FormField>
                                     </div>
                                 </div>
                                 <div className="border-t border-border-color pt-4 mt-2">
                                     <h4 className="text-sm font-bold text-text-primary mb-3">Tier Thresholds (Spend Amount)</h4>
                                     <div className="space-y-3">
-                                        <FormField label="Silver Tier Starts At">
-                                            <input type="number" value={preferences.loyaltyProgram.tiers.silver} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tiers: {...p.loyaltyProgram.tiers, silver: Number(e.target.value)}} }))} className="form-input" />
+                                        <FormField label="Silver Tier Starts At" layout="horizontal">
+                                            <FormInput type="number" value={preferences.loyaltyProgram.tiers.silver} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tiers: {...p.loyaltyProgram.tiers, silver: Number(e.target.value)}} }))} className="form-input" />
                                         </FormField>
-                                         <FormField label="Gold Tier Starts At">
-                                            <input type="number" value={preferences.loyaltyProgram.tiers.gold} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tiers: {...p.loyaltyProgram.tiers, gold: Number(e.target.value)}} }))} className="form-input" />
+                                         <FormField label="Gold Tier Starts At" layout="horizontal">
+                                            <FormInput type="number" value={preferences.loyaltyProgram.tiers.gold} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tiers: {...p.loyaltyProgram.tiers, gold: Number(e.target.value)}} }))} className="form-input" />
                                         </FormField>
-                                         <FormField label="Platinum Tier Starts At">
-                                            <input type="number" value={preferences.loyaltyProgram.tiers.platinum} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tiers: {...p.loyaltyProgram.tiers, platinum: Number(e.target.value)}} }))} className="form-input" />
+                                         <FormField label="Platinum Tier Starts At" layout="horizontal">
+                                            <FormInput type="number" value={preferences.loyaltyProgram.tiers.platinum} onChange={e => setPreferences(p => ({...p, loyaltyProgram: {...p.loyaltyProgram, tiers: {...p.loyaltyProgram.tiers, platinum: Number(e.target.value)}} }))} className="form-input" />
                                         </FormField>
                                     </div>
                                 </div>

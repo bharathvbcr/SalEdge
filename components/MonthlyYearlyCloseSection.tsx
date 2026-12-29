@@ -1,7 +1,9 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { FormField } from './FormField.tsx';
+import { FormField, FormTextarea } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
 import { IconLock } from './icons.tsx';
 import { computeMonthlyBreakdownForYear, computePeriodSummary } from '../utils/periodSummary.ts';
@@ -9,6 +11,7 @@ import { filterByDateRange, getReportDateRange } from '../utils/reportPeriods.ts
 import type { ReportPeriod } from '../utils/reportPeriods.ts';
 import type { Transaction, Expense } from '../types.ts';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { periodCloseSchema, PeriodCloseFormValues } from '../utils/formSchemas.ts';
 
 const ReportMetric: React.FC<{ label: string; value: string; subvalue?: string; colorClass?: string }> = ({
     label,
@@ -44,9 +47,14 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
     const [monthYear, setMonthYear] = useState(now.getFullYear());
     const [monthNum, setMonthNum] = useState(now.getMonth() + 1);
     const [yearNum, setYearNum] = useState(now.getFullYear());
-    const [notes, setNotes] = useState('');
     const [showMonthModal, setShowMonthModal] = useState(false);
     const [showYearModal, setShowYearModal] = useState(false);
+
+    const closeForm = useForm<PeriodCloseFormValues>({
+        resolver: zodResolver(periodCloseSchema),
+        mode: 'onBlur',
+        defaultValues: { notes: '' },
+    });
 
     const firmTxns = useMemo(
         () => (firmFilter === 'all' ? transactions : transactions.filter(t => t.firmId === firmFilter)),
@@ -110,26 +118,26 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
         }
     }, [filter]);
 
-    const handleMonthClose = () => {
+    const handleMonthClose = (values: PeriodCloseFormValues) => {
         saveMonthlyClose({
             year: monthYear,
             month: monthNum,
             snapshot: monthSummary,
-            notes: notes.trim() || undefined,
+            notes: values.notes.trim() || undefined,
         });
         setShowMonthModal(false);
-        setNotes('');
+        closeForm.reset({ notes: '' });
     };
 
-    const handleYearClose = () => {
+    const handleYearClose = (values: PeriodCloseFormValues) => {
         saveYearlyClose({
             year: yearNum,
             snapshot: yearSummary,
             monthlyBreakdown: yearBreakdown,
-            notes: notes.trim() || undefined,
+            notes: values.notes.trim() || undefined,
         });
         setShowYearModal(false);
-        setNotes('');
+        closeForm.reset({ notes: '' });
     };
 
     if (!showMonthly && !showYearly) return null;
@@ -169,7 +177,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                             />
                             {existingMonthClose ? (
                                 <>
-                                    <button type="button" onClick={() => { setNotes(existingMonthClose.notes || ''); setShowMonthModal(true); }} className="btn-secondary text-sm">
+                                    <button type="button" onClick={() => { closeForm.reset({ notes: existingMonthClose.notes || '' }); setShowMonthModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
                                     <button type="button" onClick={() => reopenMonthlyClose(monthYear, monthNum)} className="btn-secondary text-sm text-amber-600 border-amber-200">
@@ -177,7 +185,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     </button>
                                 </>
                             ) : (
-                                <button type="button" onClick={() => { setNotes(''); setShowMonthModal(true); }} className="btn-primary text-sm">
+                                <button type="button" onClick={() => { closeForm.reset({ notes: '' }); setShowMonthModal(true); }} className="btn-primary text-sm">
                                     Close Month
                                 </button>
                             )}
@@ -220,7 +228,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                             />
                             {existingYearClose ? (
                                 <>
-                                    <button type="button" onClick={() => { setNotes(existingYearClose.notes || ''); setShowYearModal(true); }} className="btn-secondary text-sm">
+                                    <button type="button" onClick={() => { closeForm.reset({ notes: existingYearClose.notes || '' }); setShowYearModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
                                     <button type="button" onClick={() => reopenYearlyClose(yearNum)} className="btn-secondary text-sm text-amber-600 border-amber-200">
@@ -228,7 +236,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     </button>
                                 </>
                             ) : (
-                                <button type="button" onClick={() => { setNotes(''); setShowYearModal(true); }} className="btn-primary text-sm">
+                                <button type="button" onClick={() => { closeForm.reset({ notes: '' }); setShowYearModal(true); }} className="btn-primary text-sm">
                                     Close Year
                                 </button>
                             )}
@@ -251,7 +259,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
 
             {showMonthModal && (
                 <Modal onClose={() => setShowMonthModal(false)} ariaLabel="Month-end close" size="md">
-                    <div className="p-6">
+                    <form onSubmit={closeForm.handleSubmit(handleMonthClose)} className="p-6" noValidate>
                         <h3 className="text-lg font-bold text-text-primary mb-1">
                             {existingMonthClose ? 'Update Month Close' : 'Close Month'}
                         </h3>
@@ -268,22 +276,22 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                 <p className="font-bold">{currency}{monthSummary.netProfit.toLocaleString('en-IN')}</p>
                             </div>
                         </div>
-                        <FormField label="Notes (optional)" htmlFor="month-close-notes">
-                            <textarea id="month-close-notes" value={notes} onChange={e => setNotes(e.target.value)} className="form-input min-h-[72px]" rows={2} />
+                        <FormField label="Notes (optional)" htmlFor="month-close-notes" error={closeForm.formState.errors.notes?.message}>
+                            <FormTextarea {...closeForm.register('notes')} className="form-input min-h-[72px]" rows={2} />
                         </FormField>
                         <div className="flex justify-end gap-2 mt-6">
                             <button type="button" onClick={() => setShowMonthModal(false)} className="btn-secondary">Cancel</button>
-                            <button type="button" onClick={handleMonthClose} className="btn-primary">
+                            <button type="submit" className="btn-primary">
                                 {existingMonthClose ? 'Update Close' : 'Confirm Close'}
                             </button>
                         </div>
-                    </div>
+                    </form>
                 </Modal>
             )}
 
             {showYearModal && (
                 <Modal onClose={() => setShowYearModal(false)} ariaLabel="Year-end close" size="md">
-                    <div className="p-6">
+                    <form onSubmit={closeForm.handleSubmit(handleYearClose)} className="p-6" noValidate>
                         <h3 className="text-lg font-bold text-text-primary mb-1">
                             {existingYearClose ? 'Update Year Close' : 'Close Year'}
                         </h3>
@@ -298,16 +306,16 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                 <p className="font-bold">{currency}{yearSummary.netProfit.toLocaleString('en-IN')}</p>
                             </div>
                         </div>
-                        <FormField label="Notes (optional)" htmlFor="year-close-notes">
-                            <textarea id="year-close-notes" value={notes} onChange={e => setNotes(e.target.value)} className="form-input min-h-[72px]" rows={2} />
+                        <FormField label="Notes (optional)" htmlFor="year-close-notes" error={closeForm.formState.errors.notes?.message}>
+                            <FormTextarea {...closeForm.register('notes')} className="form-input min-h-[72px]" rows={2} />
                         </FormField>
                         <div className="flex justify-end gap-2 mt-6">
                             <button type="button" onClick={() => setShowYearModal(false)} className="btn-secondary">Cancel</button>
-                            <button type="button" onClick={handleYearClose} className="btn-primary">
+                            <button type="submit" className="btn-primary">
                                 {existingYearClose ? 'Update Close' : 'Confirm Close'}
                             </button>
                         </div>
-                    </div>
+                    </form>
                 </Modal>
             )}
         </>

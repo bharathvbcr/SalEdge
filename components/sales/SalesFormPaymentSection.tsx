@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { IconPlus, IconTrash, IconAlertTriangle } from '../icons.tsx';
 import { Payment, CustomerData, SaleTotals, PricingMode } from './types.ts';
-import { FormField } from '../FormField.tsx';
+import { FormField, FormInput, FormSelect, FormTextarea } from '../FormField.tsx';
 
 interface LoyaltySettings {
     enabled: boolean;
@@ -35,6 +35,8 @@ interface SalesFormPaymentSectionProps {
     viewMode: boolean;
     isReturnMode: boolean;
     paymentDueDateError?: string;
+    focusField?: string | null;
+    onFocusHandled?: () => void;
     gstRate: number;
     pricingMode: PricingMode;
     finalPriceLocked: boolean;
@@ -53,10 +55,23 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     payments, onAddPayment, onRemovePayment, onUpdatePayment, onSetFullPayment,
     paymentDueDate, setPaymentDueDate, amountDue, totalPaid, totals, additionalCharges,
     setAdditionalCharges, currencySymbol, viewMode, isReturnMode, paymentDueDateError,
+    focusField, onFocusHandled,
     gstRate, pricingMode, finalPriceLocked, finalPriceOverride,
     onFinalPriceChange, onRoundFinal, onResetFinal, onEditDiscountManually,
     clubBuybackWithDiscount, setClubBuybackWithDiscount,
 }) => {
+    const paymentDueDateRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        if (focusField === 'paymentDueDate') {
+            const timer = setTimeout(() => {
+                paymentDueDateRef.current?.focus();
+                onFocusHandled?.();
+            }, 0);
+            return () => clearTimeout(timer);
+        }
+    }, [focusField, onFocusHandled]);
+
     const {
         itemsTotal, buybackTotal, totalItemDiscount, subtotal, overallDiscountAmount,
         pointsDiscountValue, taxAmount, total, estimatedProfit, taxableAmount, combinedConcession,
@@ -73,18 +88,23 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     return (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4 pt-4 border-t border-border-color">
             <div className="space-y-4">
-                <div className="grid grid-cols-3 gap-2 items-center">
-                    <label className="font-medium text-text-secondary col-span-1">Overall Discount:</label>
+                <FormField
+                    label="Overall Discount:"
+                    layout="horizontal"
+                    className="!grid grid-cols-3 gap-2 items-center"
+                    labelClassName="font-medium text-text-secondary col-span-1"
+                >
                     <div className="col-span-2 flex gap-2">
-                        <input
+                        <FormInput
                             disabled={isReturnMode || (finalPriceLocked && !viewMode)}
                             type="number"
                             value={overallDiscount.value}
                             min="0"
                             onChange={e => setOverallDiscount(d => ({ ...d, value: parseFloat(e.target.value) || 0 }))}
-                            className="form-input w-2/3"
+                            className="w-2/3"
                         />
                         <select
+                            aria-label="Overall discount type"
                             disabled={isReturnMode || (finalPriceLocked && !viewMode)}
                             value={overallDiscount.type}
                             onChange={e => setOverallDiscount(d => ({ ...d, type: e.target.value as 'percentage' | 'fixed' }))}
@@ -94,7 +114,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                             <option value="fixed">{currencySymbol}</option>
                         </select>
                     </div>
-                </div>
+                </FormField>
                 {finalPriceLocked && !viewMode && (
                     <p className="text-xs text-text-muted">
                         Calculated from Final Price.{' '}
@@ -105,18 +125,22 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                 )}
 
                 {loyaltySettings.enabled && selectedCustomerData && !isReturnMode && (
-                    <div className="grid grid-cols-3 gap-2 items-center">
-                        <label className="font-medium text-text-secondary col-span-1">Redeem Points:</label>
+                    <FormField
+                        label="Redeem Points:"
+                        layout="horizontal"
+                        className="!grid grid-cols-3 gap-2 items-center"
+                        labelClassName="font-medium text-text-secondary col-span-1"
+                    >
                         <div className="col-span-2 flex gap-2 items-center">
                             <div className="relative w-2/3">
-                                <input
+                                <FormInput
                                     type="number"
                                     value={pointsToRedeem}
                                     min="0"
                                     max={selectedCustomerData.loyaltyPoints}
                                     onChange={e => setPointsToRedeem(Math.min(parseInt(e.target.value) || 0, selectedCustomerData.loyaltyPoints))}
                                     disabled={selectedCustomerData.loyaltyPoints === 0 || viewMode}
-                                    className="form-input w-full pr-12"
+                                    className="w-full pr-12"
                                 />
                                 <button
                                     type="button"
@@ -129,27 +153,30 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                             </div>
                             <span className="text-xs text-text-muted w-1/3">Avail: {selectedCustomerData.loyaltyPoints}</span>
                         </div>
-                    </div>
+                    </FormField>
                 )}
 
-                <div className="grid grid-cols-3 gap-2 items-center">
-                    <label className="font-medium text-text-secondary col-span-1">Tax Regime:</label>
-                    <select value={taxRegime} onChange={e => setTaxRegime(e.target.value as 'Regular' | 'Composition')} className="form-input col-span-2" disabled={isReturnMode}>
+                <FormField
+                    label="Tax Regime:"
+                    layout="horizontal"
+                    className="!grid grid-cols-3 gap-2 items-center"
+                    labelClassName="font-medium text-text-secondary col-span-1"
+                >
+                    <FormSelect value={taxRegime} onChange={e => setTaxRegime(e.target.value as 'Regular' | 'Composition')} className="col-span-2" disabled={isReturnMode}>
                         <option value="Regular">Regular GST</option>
                         <option value="Composition">Composition</option>
-                    </select>
-                </div>
+                    </FormSelect>
+                </FormField>
+                <FormField label="Invoice Notes" labelClassName="font-medium text-text-secondary mb-2 block">
+                    <FormTextarea value={notes} onChange={e => setNotes(e.target.value)} rows={2} placeholder="e.g., Delivery required by 5 PM." />
+                </FormField>
                 <div>
-                    <label className="font-medium text-text-secondary mb-2 block">Invoice Notes</label>
-                    <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2} className="form-input" placeholder="e.g., Delivery required by 5 PM." />
-                </div>
-                <div>
-                    <label className="font-medium text-text-secondary mb-2 block">{isReturnMode ? 'Refund Details' : 'Payments'}</label>
+                    <span className="font-medium text-text-secondary mb-2 block">{isReturnMode ? 'Refund Details' : 'Payments'}</span>
                     <div className="space-y-2">
                         {payments.map(payment => (
                             <div key={payment.id} className="grid grid-cols-12 gap-2 items-center">
-                                <select value={payment.method} onChange={e => onUpdatePayment(payment.id, 'method', e.target.value as Payment['method'])} className="form-input col-span-4"><option value="Cash">Cash</option><option value="Card">Card</option><option value="UPI">UPI</option></select>
-                                <input type="number" placeholder="0.00" value={payment.amount} onChange={e => onUpdatePayment(payment.id, 'amount', e.target.value ? parseFloat(e.target.value) : '')} className="form-input col-span-5 text-right" />
+                                <select aria-label="Payment method" value={payment.method} onChange={e => onUpdatePayment(payment.id, 'method', e.target.value as Payment['method'])} className="form-input col-span-4"><option value="Cash">Cash</option><option value="Card">Card</option><option value="UPI">UPI</option></select>
+                                <input aria-label="Payment amount" type="number" placeholder="0.00" value={payment.amount} onChange={e => onUpdatePayment(payment.id, 'amount', e.target.value ? parseFloat(e.target.value) : '')} className="form-input col-span-5 text-right" />
                                 {!viewMode && (
                                     <div className="col-span-3 flex justify-end gap-1">
                                         <button type="button" onClick={() => onSetFullPayment(payment.id)} title="Set Full Amount" className="px-2 py-1 badge badge-green text-xs hover:opacity-80">Full</button>
@@ -166,19 +193,16 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                 {amountDue > 0.01 && !isReturnMode && (
                     <FormField
                         label="Payment Due Date"
-                        htmlFor="payment-due-date"
                         error={paymentDueDateError}
                         required
                     >
                         <div className="flex items-center gap-2">
                             <IconAlertTriangle className="h-4 w-4 text-negative animate-pulse flex-shrink-0" aria-hidden="true" />
-                            <input
-                                id="payment-due-date"
+                            <FormInput
+                                ref={paymentDueDateRef}
                                 type="date"
                                 value={paymentDueDate}
                                 onChange={e => setPaymentDueDate(e.target.value)}
-                                className={`form-input ${paymentDueDateError ? 'has-error' : ''}`}
-                                aria-invalid={!!paymentDueDateError}
                             />
                         </div>
                     </FormField>

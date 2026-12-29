@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { AddStockModal } from './AddStockModal.tsx';
@@ -18,13 +20,14 @@ import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-import { FormField } from './FormField.tsx';
+import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { consumeInventorySearchRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
+import { productFormSchema, ProductFormValues } from '../utils/formSchemas.ts';
 
 // --- Product Form Modal Component ---
 const ProductFormModal: React.FC<{
@@ -36,39 +39,47 @@ const ProductFormModal: React.FC<{
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : ['Inverter', '2-Wheeler', '3-Wheeler', '4-Wheeler', 'Truck', 'Generator', 'Solar', 'E-Rickshaw', 'Other'];
-    const [formData, setFormData] = useState({
-        brandName: product?.brandName || '',
-        name: product?.name || '',
-        category: product?.category || productCategories[0] || 'Inverter',
-        capacity: product?.specifications.capacity || '',
-        voltage: product?.specifications.voltage || '',
-        technology: product?.specifications.technology || 'Tubular',
-        cRating: product?.specifications.cRating || 'C20',
-        lowStockThreshold: product?.lowStockThreshold || config.preferences.defaultLowStockAlert || 0,
-        barcode: product?.barcode || '',
-        hsnCode: product?.hsnCode || DEFAULT_BATTERY_HSN,
-        defaultGuaranteeMonths: product?.defaultGuaranteeMonths || 0,
-        defaultWarrantyMonths: product?.defaultWarrantyMonths || 0,
+
+    const {
+        register,
+        handleSubmit,
+        formState: { errors },
+    } = useForm<ProductFormValues>({
+        resolver: zodResolver(productFormSchema),
+        mode: 'onBlur',
+        defaultValues: {
+            brandName: product?.brandName || '',
+            name: product?.name || '',
+            category: product?.category || productCategories[0] || 'Inverter',
+            capacity: product?.specifications.capacity || '',
+            voltage: product?.specifications.voltage || '',
+            technology: product?.specifications.technology || 'Tubular',
+            cRating: product?.specifications.cRating || 'C20',
+            lowStockThreshold: String(product?.lowStockThreshold ?? config.preferences.defaultLowStockAlert ?? 0),
+            barcode: product?.barcode || '',
+            hsnCode: product?.hsnCode || DEFAULT_BATTERY_HSN,
+            defaultGuaranteeMonths: String(product?.defaultGuaranteeMonths ?? 0),
+            defaultWarrantyMonths: String(product?.defaultWarrantyMonths ?? 0),
+        },
     });
-    
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
+
+    const onValid = (values: ProductFormValues) => {
         const saveData = {
-            brandName: formData.brandName,
-            name: formData.name,
-            category: formData.category,
+            brandName: values.brandName.trim(),
+            name: values.name.trim(),
+            category: values.category,
             specifications: {
-                capacity: formData.capacity,
-                voltage: formData.voltage,
-                technology: formData.technology as any,
-                cRating: formData.cRating as any,
+                capacity: values.capacity.trim(),
+                voltage: values.voltage.trim(),
+                technology: values.technology as ProductType['specifications']['technology'],
+                cRating: values.cRating as ProductType['specifications']['cRating'],
             },
-            lowStockThreshold: Number(formData.lowStockThreshold),
-            barcode: formData.barcode.trim() || undefined,
-            hsnCode: formData.hsnCode.trim() || undefined,
-            defaultGuaranteeMonths: Number(formData.defaultGuaranteeMonths),
-            defaultWarrantyMonths: Number(formData.defaultWarrantyMonths),
-        }
+            lowStockThreshold: Number(values.lowStockThreshold || 0),
+            barcode: values.barcode.trim() || undefined,
+            hsnCode: values.hsnCode.trim() || undefined,
+            defaultGuaranteeMonths: Number(values.defaultGuaranteeMonths || 0),
+            defaultWarrantyMonths: Number(values.defaultWarrantyMonths || 0),
+        };
         onSave(product ? { ...saveData, id: product.id } : saveData);
     };
 
@@ -79,33 +90,31 @@ const ProductFormModal: React.FC<{
     return (
         <Modal onClose={onClose} size="lg" ariaLabel={product ? 'Edit Product Type' : 'Add New Product Type'}>
             <ModalHeader title={product ? 'Edit Product Type' : 'Add New Product Type'} onClose={onClose} />
-                <form onSubmit={handleSubmit} className="p-6 max-h-[70vh] overflow-y-auto">
-                    {/* ... (rest of form) ... */}
+                <form onSubmit={handleSubmit(onValid)} className="p-6 max-h-[70vh] overflow-y-auto" noValidate>
                     <div className="space-y-4">
                         <h4 className="text-base font-semibold text-text-primary">Basic Information</h4>
                         <div className="grid grid-cols-2 gap-4">
-                            <FormField label="Brand Name">
-                                <input type="text" placeholder="e.g., Amaron" value={formData.brandName} onChange={e => setFormData({...formData, brandName: e.target.value})} className="form-input" required />
+                            <FormField label="Brand Name" required error={errors.brandName?.message}>
+                                <FormInput type="text" placeholder="e.g., Amaron" {...register('brandName')} className="form-input" />
                             </FormField>
-                            <FormField label="Category">
-                                <select value={formData.category} onChange={e => setFormData({...formData, category: e.target.value})} className="form-input" required>
+                            <FormField label="Category" required error={errors.category?.message}>
+                                <FormSelect {...register('category')} className="form-input">
                                     {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                                </select>
+                                </FormSelect>
                             </FormField>
                         </div>
-                        <FormField label="Product Name / Model">
-                            <input type="text" placeholder="e.g., 150Ah Solar Battery" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="form-input" required />
+                        <FormField label="Product Name / Model" required error={errors.name?.message}>
+                            <FormInput type="text" placeholder="e.g., 150Ah Solar Battery" {...register('name')} className="form-input" />
                         </FormField>
-                        <FormField label="Barcode / SKU (optional)">
-                            <input type="text" placeholder="Product-level barcode for scanning" value={formData.barcode} onChange={e => setFormData({...formData, barcode: e.target.value})} className="form-input font-mono" />
+                        <FormField label="Barcode / SKU (optional)" error={errors.barcode?.message}>
+                            <FormInput type="text" placeholder="Product-level barcode for scanning" {...register('barcode')} className="form-input font-mono" />
                         </FormField>
-                        <FormField label="HSN Code">
-                            <input
+                        <FormField label="HSN Code" error={errors.hsnCode?.message}>
+                            <FormInput
                                 type="text"
                                 list="common-hsn-codes"
                                 placeholder="e.g. 8507"
-                                value={formData.hsnCode}
-                                onChange={e => setFormData({...formData, hsnCode: e.target.value})}
+                                {...register('hsnCode')}
                                 className="form-input font-mono"
                             />
                             <datalist id="common-hsn-codes">
@@ -119,36 +128,36 @@ const ProductFormModal: React.FC<{
                      <div className="space-y-4 pt-4 mt-4 border-t border-border-color">
                         <h4 className="text-base font-semibold text-text-primary">Technical Specs</h4>
                         <div className="grid grid-cols-2 gap-4">
-                            <FormField label="Technology">
-                                <select value={formData.technology} onChange={e => setFormData({...formData, technology: e.target.value as ProductType['specifications']['technology']})} className="form-input">
+                            <FormField label="Technology" error={errors.technology?.message}>
+                                <FormSelect {...register('technology')} className="form-input">
                                     {technologies.map(t => <option key={t} value={t}>{t}</option>)}
-                                </select>
+                                </FormSelect>
                             </FormField>
-                             <FormField label="C-Rating (Solar)">
-                                <select value={formData.cRating} onChange={e => setFormData({...formData, cRating: e.target.value as ProductType['specifications']['cRating']})} className="form-input">
+                             <FormField label="C-Rating (Solar)" error={errors.cRating?.message}>
+                                <FormSelect {...register('cRating')} className="form-input">
                                     {cRatings.map(r => <option key={r} value={r}>{r}</option>)}
-                                </select>
+                                </FormSelect>
                             </FormField>
-                            <FormField label="Capacity">
-                                <input type="text" placeholder="e.g. 150Ah" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className="form-input" required />
+                            <FormField label="Capacity" required error={errors.capacity?.message}>
+                                <FormInput type="text" placeholder="e.g. 150Ah" {...register('capacity')} className="form-input" />
                             </FormField>
-                            <FormField label="Voltage">
-                                <input type="text" placeholder="e.g. 12V" value={formData.voltage} onChange={e => setFormData({...formData, voltage: e.target.value})} className="form-input" required />
+                            <FormField label="Voltage" required error={errors.voltage?.message}>
+                                <FormInput type="text" placeholder="e.g. 12V" {...register('voltage')} className="form-input" />
                             </FormField>
                         </div>
                     </div>
 
                     <div className="space-y-4 pt-4 mt-4 border-t border-border-color">
                         <h4 className="text-base font-semibold text-text-primary">Stock & Warranty Defaults</h4>
-                         <FormField label="Low Stock Threshold">
-                           <input type="number" placeholder="e.g. 5" value={formData.lowStockThreshold} onChange={e => setFormData({...formData, lowStockThreshold: Number(e.target.value)})} className="form-input" />
+                         <FormField label="Low Stock Threshold" error={errors.lowStockThreshold?.message}>
+                           <FormInput type="number" placeholder="e.g. 5" {...register('lowStockThreshold')} className="form-input" min="0" />
                         </FormField>
                          <div className="grid grid-cols-2 gap-4">
-                            <FormField label="Free Replacement (Months)">
-                                <input type="number" placeholder="0" value={formData.defaultGuaranteeMonths} onChange={e => setFormData({...formData, defaultGuaranteeMonths: Number(e.target.value)})} className="form-input" />
+                            <FormField label="Free Replacement (Months)" error={errors.defaultGuaranteeMonths?.message}>
+                                <FormInput type="number" placeholder="0" {...register('defaultGuaranteeMonths')} className="form-input" min="0" />
                             </FormField>
-                            <FormField label="Pro-rata Warranty (Months)">
-                                <input type="number" placeholder="0" value={formData.defaultWarrantyMonths} onChange={e => setFormData({...formData, defaultWarrantyMonths: Number(e.target.value)})} className="form-input" />
+                            <FormField label="Pro-rata Warranty (Months)" error={errors.defaultWarrantyMonths?.message}>
+                                <FormInput type="number" placeholder="0" {...register('defaultWarrantyMonths')} className="form-input" min="0" />
                             </FormField>
                         </div>
                     </div>

@@ -20,6 +20,7 @@ import { isSerialInInventory, isSerialTrackedItem, findSerialInventoryRecord } f
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { IconPlus, IconMinus, IconAlertTriangle, IconTrash, IconSales, IconSettings, IconUpload } from './icons.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 
 import { readMobileInvoiceImage } from '../utils/imageFile.ts';
 import { requestOpenPurchase } from '../utils/mobilePurchaseQueue.ts';
@@ -1210,25 +1211,23 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                             </button>
                         )}
                         <div className="space-y-3">
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Invoice No. (optional)</label>
-                                <input
+                            <FormField label="Invoice No. (optional)" labelClassName="text-xs font-medium text-text-muted">
+                                <FormInput
                                     type="text"
                                     value={purchaseInvoiceNo}
                                     onChange={e => setPurchaseInvoiceNo(e.target.value)}
                                     className="form-input"
                                     placeholder="Supplier invoice number"
                                 />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Notes (optional)</label>
-                                <textarea
+                            </FormField>
+                            <FormField label="Notes (optional)" labelClassName="text-xs font-medium text-text-muted">
+                                <FormTextarea
                                     value={purchaseNotes}
                                     onChange={e => setPurchaseNotes(e.target.value)}
                                     className="form-input min-h-[72px]"
                                     placeholder="Supplier name, delivery details..."
                                 />
-                            </div>
+                            </FormField>
                         </div>
                         <div className="flex flex-col gap-2">
                             {purchasePreview && (

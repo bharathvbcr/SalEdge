@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { IconAlertTriangle, IconChevronDown } from '../icons.tsx';
 import { INDIAN_STATES, getStateCodeFromGSTIN } from '../../indianGST.ts';
 import { CustomerRecord } from '../../utils/customerLookup.ts';
 import { CustomerData } from './types.ts';
 import { useSuggestionList } from '../../hooks/useSuggestionList.ts';
-import { FormField } from '../FormField.tsx';
+import { FormField, FormInput, FormSelect, FormTextarea } from '../FormField.tsx';
 
 interface SalesFormCustomerSectionProps {
     saleDate: string;
     setSaleDate: (v: string) => void;
+    saleDateError?: string;
     invoiceNumber: string;
     setInvoiceNumber: (v: string) => void;
     customerName: string;
@@ -21,6 +22,9 @@ interface SalesFormCustomerSectionProps {
     setShowSuggestions: (v: boolean) => void;
     phoneError: string;
     customerNameError?: string;
+    customerGstError?: string;
+    focusField?: string | null;
+    onFocusHandled?: () => void;
     saleCategory: string;
     setSaleCategory: (v: string) => void;
     saleCategories: string[];
@@ -44,20 +48,45 @@ interface SalesFormCustomerSectionProps {
 }
 
 export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> = ({
-    saleDate, setSaleDate, invoiceNumber, setInvoiceNumber,
+    saleDate, setSaleDate, saleDateError, invoiceNumber, setInvoiceNumber,
     customerName, customerPhone, customerSearchQuery, onCustomerSearchChange,
     onSelectCustomer, customerSuggestions, showSuggestions, setShowSuggestions,
-    phoneError, customerNameError, saleCategory, setSaleCategory, saleCategories, categoryLabels,
+    phoneError, customerNameError, customerGstError, focusField, onFocusHandled,
+    saleCategory, setSaleCategory, saleCategories, categoryLabels,
     vehicleNumber, setVehicleNumber, vehicleModel, setVehicleModel,
     customerGst, setCustomerGst, placeOfSupply, setPlaceOfSupply,
     billingAddress, setBillingAddress, selectedCustomerData, creditLimitWarning,
     currencySymbol, isReturnMode, onWalkInPreset, compact = false,
 }) => {
-    const [showAdvanced, setShowAdvanced] = useState(false);
+    const [showAdvanced, setShowAdvanced] = useState(!!customerGst || !!customerGstError);
+    const saleDateRef = useRef<HTMLInputElement>(null);
+    const customerSearchRef = useRef<HTMLInputElement>(null);
+    const customerGstRef = useRef<HTMLInputElement>(null);
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
         (c) => { onSelectCustomer(c); resetHighlight(); }
     );
+
+    useEffect(() => {
+        if (customerGstError || focusField === 'customerGst') {
+            setShowAdvanced(true);
+        }
+    }, [customerGstError, focusField]);
+
+    useEffect(() => {
+        if (!focusField) return;
+        const timer = setTimeout(() => {
+            if (focusField === 'saleDate') {
+                saleDateRef.current?.focus();
+            } else if (focusField === 'customerName' || focusField === 'customerPhone') {
+                customerSearchRef.current?.focus();
+            } else if (focusField === 'customerGst') {
+                customerGstRef.current?.focus();
+            }
+            onFocusHandled?.();
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [focusField, showAdvanced, onFocusHandled]);
 
     const showGstFields = showAdvanced;
     const customerError = customerNameError || phoneError || undefined;
@@ -74,28 +103,26 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
                 <div className="space-y-3">
                     <h4 className="text-sm font-bold text-text-primary uppercase tracking-wide">Basic Details</h4>
                     <div className="grid grid-cols-2 gap-2">
-                        <FormField label="Date" htmlFor="sale-date">
-                            <input id="sale-date" type="date" value={saleDate} onChange={e => setSaleDate(e.target.value)} className="form-input" required />
+                        <FormField label="Date" required error={saleDateError}>
+                            <FormInput ref={saleDateRef} type="date" value={saleDate} onChange={e => setSaleDate(e.target.value)} required />
                         </FormField>
-                        <FormField label="Invoice No. (Optional)" htmlFor="invoice-number">
-                            <input id="invoice-number" type="text" placeholder="Auto-generated if empty" value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)} className="form-input" disabled={isReturnMode} />
+                        <FormField label="Invoice No. (Optional)">
+                            <FormInput type="text" placeholder="Auto-generated if empty" value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)} disabled={isReturnMode} />
                         </FormField>
                     </div>
                     <div className="relative" onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}>
-                        <FormField label="Customer (name or phone)" required htmlFor="customer-search" error={customerError}>
-                            <input
-                                id="customer-search"
+                        <FormField label="Customer (name or phone)" required error={customerError}>
+                            <FormInput
+                                ref={customerSearchRef}
                                 type="text"
                                 placeholder="Search name or 10-digit phone..."
                                 value={customerSearchQuery}
                                 onChange={e => onCustomerSearchChange(e.target.value)}
                                 onFocus={() => customerSuggestions.length > 0 && setShowSuggestions(true)}
                                 onKeyDown={handleKeyDown}
-                                className={`form-input ${customerError ? 'has-error' : ''}`}
                                 required
                                 autoComplete="off"
                                 disabled={isReturnMode}
-                                aria-invalid={!!customerError}
                             />
                         </FormField>
                         {showSuggestions && customerSuggestions.length > 0 && (
@@ -124,20 +151,20 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
 
                 <div className="space-y-3">
                     <h4 className="text-sm font-bold text-text-primary uppercase tracking-wide">{categoryLabels.sectionTitle}</h4>
-                    <FormField label="Category" htmlFor="sale-category">
-                        <select id="sale-category" value={saleCategory} onChange={e => setSaleCategory(e.target.value)} className="form-input" disabled={isReturnMode}>
+                    <FormField label="Category">
+                        <FormSelect value={saleCategory} onChange={e => setSaleCategory(e.target.value)} disabled={isReturnMode}>
                             <option value="">Select Category</option>
                             {saleCategories.map(cat => (
                                 <option key={cat} value={cat}>{cat}</option>
                             ))}
-                        </select>
+                        </FormSelect>
                     </FormField>
                     <div className="grid grid-cols-2 gap-2">
-                        <FormField label={categoryLabels.idLabel} htmlFor="vehicle-number">
-                            <input id="vehicle-number" type="text" placeholder={categoryLabels.idPlaceholder} value={vehicleNumber} onChange={e => setVehicleNumber(e.target.value)} className="form-input" disabled={isReturnMode} />
+                        <FormField label={categoryLabels.idLabel}>
+                            <FormInput type="text" placeholder={categoryLabels.idPlaceholder} value={vehicleNumber} onChange={e => setVehicleNumber(e.target.value)} disabled={isReturnMode} />
                         </FormField>
-                        <FormField label={categoryLabels.modelLabel} htmlFor="vehicle-model">
-                            <input id="vehicle-model" type="text" placeholder={categoryLabels.modelPlaceholder} value={vehicleModel} onChange={e => setVehicleModel(e.target.value)} className="form-input" disabled={isReturnMode} />
+                        <FormField label={categoryLabels.modelLabel}>
+                            <FormInput type="text" placeholder={categoryLabels.modelPlaceholder} value={vehicleModel} onChange={e => setVehicleModel(e.target.value)} disabled={isReturnMode} />
                         </FormField>
                     </div>
                 </div>
@@ -146,8 +173,8 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
                     <div className="space-y-3">
                         <h4 className="text-sm font-bold text-text-primary uppercase tracking-wide">B2B / GST Details</h4>
                         <div className="grid grid-cols-2 gap-2">
-                            <FormField label="GSTIN (Optional)" htmlFor="customer-gst">
-                                <input id="customer-gst" type="text" placeholder="For B2B Invoice" value={customerGst} onChange={e => {
+                            <FormField label="GSTIN (Optional)" error={customerGstError}>
+                                <FormInput ref={customerGstRef} type="text" placeholder="For B2B Invoice" value={customerGst} onChange={e => {
                                     const gst = e.target.value.toUpperCase();
                                     setCustomerGst(gst);
                                     if (gst.length >= 2) {
@@ -156,19 +183,19 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
                                             setPlaceOfSupply(stateCode);
                                         }
                                     }
-                                }} className="form-input uppercase" disabled={isReturnMode} maxLength={15} />
+                                }} className="uppercase" disabled={isReturnMode} maxLength={15} />
                             </FormField>
-                            <FormField label="Place of Supply" htmlFor="place-of-supply">
-                                <select id="place-of-supply" value={placeOfSupply} onChange={e => setPlaceOfSupply(e.target.value)} className="form-input" disabled={isReturnMode}>
+                            <FormField label="Place of Supply">
+                                <FormSelect value={placeOfSupply} onChange={e => setPlaceOfSupply(e.target.value)} disabled={isReturnMode}>
                                     <option value="">Select State</option>
                                     {INDIAN_STATES.map(state => (
                                         <option key={state.code} value={state.code}>{state.code} - {state.name}</option>
                                     ))}
-                                </select>
+                                </FormSelect>
                             </FormField>
                         </div>
-                        <FormField label="Billing Address" htmlFor="billing-address">
-                            <textarea id="billing-address" placeholder="Enter billing address..." value={billingAddress} onChange={e => setBillingAddress(e.target.value)} className="form-input h-24 resize-none" rows={3} disabled={isReturnMode} />
+                        <FormField label="Billing Address">
+                            <FormTextarea placeholder="Enter billing address..." value={billingAddress} onChange={e => setBillingAddress(e.target.value)} className="h-24 resize-none" rows={3} disabled={isReturnMode} />
                         </FormField>
                     </div>
                 ) : (
