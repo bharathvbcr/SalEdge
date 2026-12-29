@@ -2,6 +2,7 @@ import React from 'react';
 import { IconPlus, IconTrash, IconAlertTriangle } from '../icons.tsx';
 import { Payment, CustomerData, SaleTotals, PricingMode } from './types.ts';
 import { FormField } from '../FormField.tsx';
+import { useTerminology } from '../../context/TerminologyContext.tsx';
 
 interface LoyaltySettings {
     enabled: boolean;
@@ -57,6 +58,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     onFinalPriceChange, onRoundFinal, onResetFinal, onEditDiscountManually,
     clubBuybackWithDiscount, setClubBuybackWithDiscount,
 }) => {
+    const { t, subtitle } = useTerminology();
     const {
         itemsTotal, buybackTotal, totalItemDiscount, subtotal, overallDiscountAmount,
         pointsDiscountValue, taxAmount, total, estimatedProfit, taxableAmount, combinedConcession,
@@ -132,12 +134,17 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                     </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2 items-center">
-                    <label className="font-medium text-text-secondary col-span-1">Tax Regime:</label>
-                    <select value={taxRegime} onChange={e => setTaxRegime(e.target.value as 'Regular' | 'Composition')} className="form-input col-span-2" disabled={isReturnMode}>
-                        <option value="Regular">Regular GST</option>
-                        <option value="Composition">Composition</option>
-                    </select>
+                <div className="space-y-1">
+                    <div className="grid grid-cols-3 gap-2 items-center">
+                        <label className="font-medium text-text-secondary col-span-1">Tax Regime:</label>
+                        <select value={taxRegime} onChange={e => setTaxRegime(e.target.value as 'Regular' | 'Composition')} className="form-input col-span-2" disabled={isReturnMode}>
+                            <option value="Regular">Regular GST</option>
+                            <option value="Composition">{t('taxRegimeComposition')}</option>
+                        </select>
+                    </div>
+                    {taxRegime === 'Composition' && (
+                        <p className="text-xs text-text-muted md:pl-[33.333%]">{subtitle('taxRegimeComposition')}</p>
+                    )}
                 </div>
                 <div>
                     <label className="font-medium text-text-secondary mb-2 block">Invoice Notes</label>
@@ -186,16 +193,19 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
             </div>
 
             <div className="space-y-2 text-right font-medium text-text-secondary pr-2">
-                <label className="flex items-center justify-end gap-2 text-sm text-text-muted cursor-pointer">
-                    <input
-                        type="checkbox"
-                        checked={clubBuybackWithDiscount}
-                        onChange={e => setClubBuybackWithDiscount(e.target.checked)}
-                        disabled={viewMode}
-                        className="rounded border-border-color"
-                    />
-                    Club buyback &amp; discount
-                </label>
+                <div className="text-right">
+                    <label className="inline-flex items-center justify-end gap-2 text-sm text-text-muted cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={clubBuybackWithDiscount}
+                            onChange={e => setClubBuybackWithDiscount(e.target.checked)}
+                            disabled={viewMode}
+                            className="rounded border-border-color"
+                        />
+                        {t('clubBuybackDiscount')}
+                    </label>
+                    <p className="text-[11px] text-text-muted mt-0.5">{subtitle('clubBuybackDiscount')}</p>
+                </div>
 
                 <div className="flex justify-between items-center">
                     <span className="text-text-muted">Items Total (Incl. GST):</span>
@@ -293,7 +303,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                     )}
                     {taxRegime === 'Composition' && (
                         <div className="flex justify-between items-center text-sm">
-                            <span className="text-text-muted">Tax (Composition):</span>
+                            <span className="text-text-muted">{t('taxCompositionLine')}</span>
                             <span>{currencySymbol}0.00</span>
                         </div>
                     )}
