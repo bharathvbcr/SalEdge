@@ -5,7 +5,11 @@ import {
     calculateGSTSplit,
     roundPaise,
     getGstRateForHsn,
+    resolvePlaceOfSupply,
+    isInterstateTransaction,
+    getReceiptDocumentTitle,
 } from '../indianGST.ts';
+import { buildReceiptGstRows } from '../utils/salePricing.ts';
 
 describe('roundPaise', () => {
     it('rounds half-away-from-zero to two decimals', () => {
@@ -66,5 +70,150 @@ describe('getGstRateForHsn', () => {
         assert.equal(getGstRateForHsn('8541'), 12);
         assert.equal(getGstRateForHsn('unknown'), undefined);
         assert.equal(getGstRateForHsn(undefined), undefined);
+    });
+});
+
+describe('resolvePlaceOfSupply', () => {
+    it('honors manual place of supply for unregistered interstate buyers without GSTIN', () => {
+        const sellerGstin = '29ABCDE1234F1Z5'; // Karnataka (29)
+        const resolved = resolvePlaceOfSupply('27', '', sellerGstin); // Maharashtra (27)
+        assert.equal(resolved, '27');
+        assert.equal(isInterstateTransaction('29', resolved!), true);
+    });
+
+    it('falls back to customerGst state code when manual placeOfSupply is blank', () => {
+        assert.equal(resolvePlaceOfSupply('', '33ABCDE1234F1Z5', '29ABCDE1234F1Z5'), '33');
+    });
+
+    it('falls back to seller state when both placeOfSupply and customerGst are blank', () => {
+        assert.equal(resolvePlaceOfSupply('', '', '29ABCDE1234F1Z5'), '29');
+        assert.equal(resolvePlaceOfSupply(undefined, undefined, '29'), '29');
+    });
+
+    it('returns undefined when no state information is available', () => {
+        assert.equal(resolvePlaceOfSupply('', '', ''), undefined);
+    });
+});
+
+describe('getReceiptDocumentTitle', () => {
+    it('maps all four GST receipt document types accurately', () => {
+        assert.equal(getReceiptDocumentTitle({ status: 'Quotation', type: 'Sale', taxRegime: 'Regular' }), 'Quotation');
+        assert.equal(getReceiptDocumentTitle({ status: 'Quotation', type: 'Sale', taxRegime: 'Composition' }), 'Quotation');
+        assert.equal(getReceiptDocumentTitle({ status: 'Paid', type: 'Return', taxRegime: 'Regular' }), 'Credit Note');
+        assert.equal(getReceiptDocumentTitle({ status: 'Paid', type: 'Return', taxRegime: 'Composition' }), 'Credit Note');
+        assert.equal(getReceiptDocumentTitle({ status: 'Paid', type: 'Sale', taxRegime: 'Composition' }), 'Bill of Supply');
+        assert.equal(getReceiptDocumentTitle({ status: 'Paid', type: 'Sale', taxRegime: 'Regular' }), 'Tax Invoice');
+        assert.equal(getReceiptDocumentTitle({ status: 'Due', type: 'Sale', taxRegime: 'Regular' }), 'Tax Invoice');
+    });
+});
+
+describe('buildReceiptGstRows', () => {
+    it('shows one rate pair for uniform-rate intrastate items and preserves stored splits', () => {
+        const rows = buildReceiptGstRows({
+            items: [{ price: 11800, quantity: 1, hsnCode: '85076000' }], // 18% lithium
+            total: 11800,
+            taxAmount: 1800,
+            taxRegime: 'Regular',
+            fallbackGstRate: 28, // firm default is 28%, but item is 18%
+            isInterstate: false,
+            totalCgst: 900,
+            totalSgst: 900,
+            totalIgst: 0,
+        });
+        assert.deepEqual(rows, [
+            { label: 'CGST (9%)', rate: 9, amount: 900 },
+            { label: 'SGST (9%)', rate: 9, amount: 900 },
+        ]);
+    });
+
+    it('shows one IGST row for uniform-rate interstate items and preserves stored IGST', () => {
+        const rows = buildReceiptGstRows({
+            items: [{ price: 11800, quantity: 1, hsnCode: '85076000' }],
+            total: 11800,
+            taxAmount: 1800,
+            taxRegime: 'Regular',
+            fallbackGstRate: 28,
+            isInterstate: true,
+            totalCgst: 0,
+            totalSgst: 0,
+            totalIgst: 1800,
+        });
+        assert.deepEqual(rows, [
+            { label: 'IGST (18%)', rate: 18, amount: 1800 },
+        ]);
+    });
+
+    it('emits per-rate CGST/SGST rows for mixed-rate intrastate invoices', () => {
+        // 18% lithium (₹11,800 -> ₹1,800 tax) + 28% lead-acid (₹12,800 -> ₹2,800 tax)
+        const rows = buildReceiptGstRows({
+            items: [
+                { price: 12800, quantity: 1, hsnCode: '8507' },
+                { price: 11800, quantity: 1, hsnCode: '85076000' },
+            ],
+            total: 24600,
+            taxAmount: 4600,
+            taxRegime: 'Regular',
+            fallbackGstRate: 28,
+            isInterstate: false,
+            totalCgst: 2300,
+            totalSgst: 2300,
+            totalIgst: 0,
+        });
+        assert.deepEqual(rows, [
+            { label: 'CGST (9%)', rate: 9, amount: 900 },
+            { label: 'SGST (9%)', rate: 9, amount: 900 },
+            { label: 'CGST (14%)', rate: 14, amount: 1400 },
+            { label: 'SGST (14%)', rate: 14, amount: 1400 },
+        ]);
+    });
+
+    it('emits per-rate IGST rows for mixed-rate interstate invoices', () => {
+        const rows = buildReceiptGstRows({
+            items: [
+                { price: 12800, quantity: 1, hsnCode: '8507' },
+                { price: 11800, quantity: 1, hsnCode: '85076000' },
+            ],
+            total: 24600,
+            taxAmount: 4600,
+            taxRegime: 'Regular',
+            fallbackGstRate: 28,
+            isInterstate: true,
+            totalCgst: 0,
+            totalSgst: 0,
+            totalIgst: 4600,
+        });
+        assert.deepEqual(rows, [
+            { label: 'IGST (18%)', rate: 18, amount: 1800 },
+            { label: 'IGST (28%)', rate: 28, amount: 2800 },
+        ]);
+    });
+
+    it('falls back to firm default rate for legacy items without hsnCode or gstRate while keeping stored splits', () => {
+        const rows = buildReceiptGstRows({
+            items: [{ price: 10000, quantity: 1 }],
+            total: 10000,
+            taxAmount: 2187.5,
+            taxRegime: 'Regular',
+            fallbackGstRate: 28,
+            isInterstate: false,
+            totalCgst: 1093.75,
+            totalSgst: 1093.75,
+            totalIgst: 0,
+        });
+        assert.deepEqual(rows, [
+            { label: 'CGST (14%)', rate: 14, amount: 1093.75 },
+            { label: 'SGST (14%)', rate: 14, amount: 1093.75 },
+        ]);
+    });
+
+    it('returns empty rows for Composition regime or zero tax', () => {
+        assert.deepEqual(buildReceiptGstRows({
+            items: [{ price: 10000, quantity: 1, hsnCode: '8507' }],
+            total: 10000,
+            taxAmount: 0,
+            taxRegime: 'Composition',
+            fallbackGstRate: 28,
+            isInterstate: false,
+        }), []);
     });
 });

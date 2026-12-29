@@ -151,6 +151,37 @@ export function getStateCodeFromGSTIN(gstin: string): string | null {
     return gstin.substring(0, 2);
 }
 
+/**
+ * Resolve the effective Place of Supply (2-digit Indian state code).
+ * Priority: explicit manual `placeOfSupply` > buyer `customerGst` prefix > seller GSTIN/state prefix.
+ */
+export function resolvePlaceOfSupply(
+    placeOfSupply?: string,
+    customerGst?: string,
+    sellerGstinOrState?: string,
+): string | undefined {
+    const manual = placeOfSupply?.trim();
+    if (manual) return manual;
+    const fromCustomerGst = getStateCodeFromGSTIN(customerGst?.trim() || '');
+    if (fromCustomerGst) return fromCustomerGst;
+    const fromSeller = getStateCodeFromGSTIN(sellerGstinOrState?.trim() || '');
+    return fromSeller || undefined;
+}
+
+/**
+ * Return the GST-compliant document heading for a transaction receipt.
+ */
+export function getReceiptDocumentTitle(tx: {
+    status?: string;
+    type?: string;
+    taxRegime?: 'Regular' | 'Composition';
+}): 'Quotation' | 'Credit Note' | 'Bill of Supply' | 'Tax Invoice' {
+    if (tx.status === 'Quotation') return 'Quotation';
+    if (tx.type === 'Return') return 'Credit Note';
+    if (tx.taxRegime === 'Composition') return 'Bill of Supply';
+    return 'Tax Invoice';
+}
+
 // Utility: Check if transaction is interstate
 export function isInterstateTransaction(sellerStateCode: string, buyerStateCode: string): boolean {
     return sellerStateCode !== buyerStateCode;

@@ -13,7 +13,7 @@ import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { saveSaleDraft, loadValidatedSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
 import { computeSaleTotals, computeBaseBeforeOverallDiscount, deriveOverallDiscountFromFinal } from '../utils/salePricing.ts';
-import { getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction } from '../indianGST.ts';
+import { getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction, resolvePlaceOfSupply } from '../indianGST.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { consumeSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
@@ -141,6 +141,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             setVehicleNumber(sourceTransaction.vehicleNumber || '');
             setVehicleModel(sourceTransaction.vehicleModel || '');
             setSaleCategory(sourceTransaction.saleCategory || '');
+            setPlaceOfSupply(sourceTransaction.placeOfSupply || getStateCodeFromGSTIN(sourceTransaction.customerGst || '') || '');
             setAdditionalCharges(sourceTransaction.additionalCharges || { description: 'Installation / Service', amount: 0 });
             setTaxRegime(sourceTransaction.taxRegime);
             setOverallDiscount(sourceTransaction.discount || { type: 'percentage', value: 0 });
@@ -255,13 +256,17 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const pointsRedemptionValue = loyaltySettings.enabled ? loyaltySettings.redemptionValue : 0;
 
-    // Place of supply: derived from buyer vs seller GSTIN state codes when
-    // both are known — drives CGST+SGST vs IGST everywhere downstream.
+    // Place of supply: explicit manual selection > buyer GSTIN > seller GSTIN.
+    // Drives CGST+SGST vs IGST everywhere downstream (including unregistered interstate B2C).
+    const resolvedPlaceOfSupply = useMemo(
+        () => resolvePlaceOfSupply(placeOfSupply, customerGst, activeFirm?.shopDetails.gstin),
+        [placeOfSupply, customerGst, activeFirm?.shopDetails.gstin]
+    );
+
     const interstateSale = useMemo(() => {
-        const buyerState = getStateCodeFromGSTIN(customerGst || '');
         const sellerState = getStateCodeFromGSTIN(activeFirm?.shopDetails.gstin || '');
-        return !!(buyerState && sellerState && isInterstateTransaction(sellerState, buyerState));
-    }, [customerGst, activeFirm]);
+        return !!(resolvedPlaceOfSupply && sellerState && isInterstateTransaction(sellerState, resolvedPlaceOfSupply));
+    }, [resolvedPlaceOfSupply, activeFirm?.shopDetails.gstin]);
 
     const totals: SaleTotals = useMemo(() => computeSaleTotals({
         cart,
@@ -724,7 +729,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxAmount: isReturn ? Math.abs(totals.taxAmount) : totals.taxAmount,
             total: isReturn ? Math.abs(total) : total,
             payments: finalPayments, status: finalStatus, notes,
-            placeOfSupply: interstateSale ? getStateCodeFromGSTIN(customerGst || '') || undefined : getStateCodeFromGSTIN(activeFirm.shopDetails.gstin || '') || undefined,
+            placeOfSupply: resolvedPlaceOfSupply,
             isInterstate: interstateSale,
             totalCgst: isReturn && totals.totalCgst != null ? Math.abs(totals.totalCgst) : totals.totalCgst,
             totalSgst: isReturn && totals.totalSgst != null ? Math.abs(totals.totalSgst) : totals.totalSgst,
