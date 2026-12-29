@@ -242,41 +242,52 @@ export function setData(
 
 /**
  * Strict optimistic-concurrency write used by the public API:
- * - With an expectedVersion: conditional update, rejected on mismatch.
- * - Without one: may only CREATE the key. Overwriting an existing key without
- *   its current version is rejected as a conflict.
+ * - expectedVersion === 0: creates an absent key inside a transaction, or
+ *   rejects an existing key with version_conflict.
+ * - expectedVersion > 0: conditional update, rejected on mismatch.
+ * - Missing/invalid expectedVersion: rejected as version_conflict.
  */
 export function putDataStrict(
     key: string,
     value: unknown,
     expectedVersion?: number
 ): { ok: true; version: number } | { ok: false; version: number; error: 'version_conflict' } {
-    if (expectedVersion !== undefined) {
-        const now = new Date().toISOString();
-        const json = JSON.stringify(value);
-        const result = db.prepare(`
-            UPDATE app_data SET value = ?, version = version + 1, updated_at = ?
-            WHERE key = ? AND version = ?
-        `).run(json, now, key, expectedVersion);
+    if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+        const current = db.prepare('SELECT version FROM app_data WHERE key = ?').get(key) as
+            | { version: number }
+            | undefined;
+        return { ok: false, version: current?.version ?? 0, error: 'version_conflict' };
+    }
 
-        if (result.changes === 0) {
-            const current = db.prepare('SELECT version FROM app_data WHERE key = ?').get(key) as
+    const now = new Date().toISOString();
+    const json = JSON.stringify(value);
+
+    if (expectedVersion === 0) {
+        const createIfAbsent = db.transaction(() => {
+            const exists = db.prepare('SELECT version FROM app_data WHERE key = ?').get(key) as
                 | { version: number }
                 | undefined;
-            return { ok: false, version: current?.version ?? 0, error: 'version_conflict' };
-        }
-        return { ok: true, version: expectedVersion + 1 };
+            if (exists) {
+                return { ok: false as const, version: exists.version, error: 'version_conflict' as const };
+            }
+            db.prepare('INSERT INTO app_data (key, value, version, updated_at) VALUES (?, ?, 1, ?)').run(key, json, now);
+            return { ok: true as const, version: 1 };
+        });
+        return createIfAbsent();
     }
 
-    const exists = db.prepare('SELECT version FROM app_data WHERE key = ?').get(key) as
-        | { version: number }
-        | undefined;
-    if (exists) {
-        return { ok: false, version: exists.version, error: 'version_conflict' };
-    }
+    const result = db.prepare(`
+        UPDATE app_data SET value = ?, version = version + 1, updated_at = ?
+        WHERE key = ? AND version = ?
+    `).run(json, now, key, expectedVersion);
 
-    const created = setData(key, value);
-    return created;
+    if (result.changes === 0) {
+        const current = db.prepare('SELECT version FROM app_data WHERE key = ?').get(key) as
+            | { version: number }
+            | undefined;
+        return { ok: false, version: current?.version ?? 0, error: 'version_conflict' };
+    }
+    return { ok: true, version: expectedVersion + 1 };
 }
 
 export function getAllData(): Record<string, unknown> {
@@ -307,6 +318,47 @@ export function setBulkData(data: Record<string, unknown>): void {
         }
     });
     insert(Object.entries(data));
+}
+
+export interface BulkVersionConflict {
+    key: string;
+    expected: number | undefined;
+    actual: number;
+}
+
+export function setBulkDataStrict(
+    data: Record<string, unknown>,
+    expectedVersions: Record<string, number>
+): { ok: true; versions: Record<string, number> } | { ok: false; error: 'version_conflict'; conflicts: BulkVersionConflict[] } {
+    const run = db.transaction((entries: [string, unknown][]) => {
+        const conflicts: BulkVersionConflict[] = [];
+        const selectVersion = db.prepare('SELECT version FROM app_data WHERE key = ?');
+
+        for (const [key] of entries) {
+            const row = selectVersion.get(key) as { version: number } | undefined;
+            const actual = row?.version ?? 0;
+            const expected = Object.prototype.hasOwnProperty.call(expectedVersions, key)
+                ? expectedVersions[key]
+                : undefined;
+
+            if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 0 || expected !== actual) {
+                conflicts.push({ key, expected, actual });
+            }
+        }
+
+        if (conflicts.length > 0) {
+            return { ok: false as const, error: 'version_conflict' as const, conflicts };
+        }
+
+        const versions: Record<string, number> = {};
+        for (const [key, value] of entries) {
+            const res = setData(key, value);
+            versions[key] = res.version;
+        }
+        return { ok: true as const, versions };
+    });
+
+    return run(Object.entries(data));
 }
 
 export function clearAllData(): void {

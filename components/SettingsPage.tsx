@@ -45,6 +45,7 @@ export const SettingsPage: React.FC = () => {
     const [newSaleCategory, setNewSaleCategory] = useState('');
     const [isResetModalOpen, setResetModalOpen] = useState(false);
     const [showImportConfirm, setShowImportConfirm] = useState(false);
+    const [legacyImportVersions, setLegacyImportVersions] = useState<Record<string, number>>({});
     const [aiTesting, setAiTesting] = useState(false);
 
     // E-invoice GSP credentials are held server-side; the browser only ever
@@ -301,7 +302,17 @@ export const SettingsPage: React.FC = () => {
             addToast('No legacy browser data found.', 'warning');
             return;
         }
-        setShowImportConfirm(true);
+        try {
+            const serverVersions = await api.getAllDataVersions();
+            const expectedVersions: Record<string, number> = {};
+            for (const key of Object.keys(data)) {
+                expectedVersions[key] = serverVersions[key] ?? 0;
+            }
+            setLegacyImportVersions(expectedVersions);
+            setShowImportConfirm(true);
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to fetch current server versions.', 'error');
+        }
     };
 
     const confirmImportLegacy = async () => {
@@ -309,7 +320,11 @@ export const SettingsPage: React.FC = () => {
         setShowImportConfirm(false);
         if (Object.keys(data).length === 0) return;
         try {
-            await api.importData(data);
+            const expectedVersions: Record<string, number> = {};
+            for (const key of Object.keys(data)) {
+                expectedVersions[key] = legacyImportVersions[key] ?? 0;
+            }
+            await api.importData(data, expectedVersions);
             clearLegacyLocalStorage();
             setLegacyKeys([]);
             addToast('Legacy data imported! Reload the page.', 'success');
@@ -348,7 +363,13 @@ export const SettingsPage: React.FC = () => {
                     throw new Error("Invalid backup file format.");
                 }
 
-                await api.importData(data);
+                const serverVersions = await api.getAllDataVersions();
+                const expectedVersions: Record<string, number> = {};
+                for (const key of Object.keys(data)) {
+                    expectedVersions[key] = serverVersions[key] ?? 0;
+                }
+
+                await api.importData(data, expectedVersions);
                 addToast('Data imported successfully! App will now reload.', 'success');
                 setTimeout(() => window.location.reload(), 2000);
             } catch (error) {
@@ -861,7 +882,7 @@ export const SettingsPage: React.FC = () => {
             {showImportConfirm && (
                 <ConfirmationModal
                     title="Import Legacy Data"
-                    message={`Import ${legacyKeys.length || Object.keys(readLegacyLocalStorageData()).length} dataset(s) from this browser's old localStorage? This merges into the server.`}
+                    message={`Import ${legacyKeys.length || Object.keys(readLegacyLocalStorageData()).length} dataset(s) from this browser's old localStorage? Importing replaces matching server collections after saving a snapshot.`}
                     variant="default"
                     confirmText="Import"
                     onConfirm={confirmImportLegacy}

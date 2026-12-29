@@ -126,8 +126,19 @@ describe('stress: auth surface', () => {
 });
 
 describe('stress: optimistic concurrency race', () => {
+    it('versionless PUT is rejected with 409 even for an absent key', async () => {
+        const res = await req('/api/data/expenses', {
+            method: 'PUT',
+            body: JSON.stringify({ value: [] }),
+        });
+        assert.equal(res.status, 409);
+        const body = await res.json() as { version: number };
+        assert.equal(body.version, 0);
+    });
+
     it('16 parallel same-version PUTs → exactly ONE winner, rest 409, version +1', async () => {
-        await req('/api/data/expenses', { method: 'PUT', body: JSON.stringify({ value: [], version: undefined }) });
+        const createRes = await req('/api/data/expenses', { method: 'PUT', body: JSON.stringify({ value: [], version: 0 }) });
+        assert.equal(createRes.status, 200);
 
         // Everyone reads version 1, everyone writes at once.
         const attempts = await Promise.all(Array.from({ length: 16 }, (_, i) =>
@@ -181,15 +192,49 @@ describe('stress: adversarial payloads', () => {
 
     it('unicode / control chars / quotes round-trip byte-exact', async () => {
         const nasty = ['🚀 battery ₹₹₹', 'line\r\nbreaks', 'quotes "and \'apostrophes', 'back\\slash', '\u0000-ish\u0001ctrl', '中文 العربية'];
-        await req('/api/data/suppliers', { method: 'PUT', body: JSON.stringify({ value: nasty }) });
+        const putRes = await req('/api/data/suppliers', { method: 'PUT', body: JSON.stringify({ value: nasty, version: 0 }) });
+        assert.equal(putRes.status, 200);
         const back = await req('/api/data/suppliers').then(r => r.json());
         assert.deepEqual(back.data, nasty);
     });
 
+    it('bulk import rejects missing or stale expectedVersions with 409 and no partial writes', async () => {
+        const missingRes = await req('/api/data/import', {
+            method: 'POST',
+            body: JSON.stringify({ expenses: [{ overwritten: true }] }),
+        });
+        assert.equal(missingRes.status, 409);
+
+        const currentExpenses = await req('/api/data/expenses').then(r => r.json()) as { version: number; data: unknown };
+        const staleRes = await req('/api/data/import', {
+            method: 'POST',
+            body: JSON.stringify({
+                expenses: [{ overwritten: true }],
+                inventory: [{ shouldNotExist: true }],
+                expectedVersions: { expenses: currentExpenses.version - 1, inventory: 0 },
+            }),
+        });
+        assert.equal(staleRes.status, 409);
+        const staleBody = await staleRes.json() as { conflicts: { key: string; expected: number; actual: number }[] };
+        assert.deepEqual(staleBody.conflicts, [{ key: 'expenses', expected: currentExpenses.version - 1, actual: currentExpenses.version }]);
+
+        // Verify zero partial writes: inventory still absent, expenses unchanged
+        const invRes = await req('/api/data/inventory');
+        assert.equal(invRes.status, 404);
+        const expAfter = await req('/api/data/expenses').then(r => r.json()) as { version: number };
+        assert.equal(expAfter.version, currentExpenses.version);
+    });
+
     it('prototype-pollution keys in import payload are filtered, not merged', async () => {
+        const currentExpenses = await req('/api/data/expenses').then(r => r.json()) as { version: number };
         const res = await req('/api/data/import', {
             method: 'POST',
-            body: JSON.stringify({ __proto__: { polluted: true }, constructor: { x: 1 }, expenses: [] }),
+            body: JSON.stringify({
+                __proto__: { polluted: true },
+                constructor: { x: 1 },
+                expenses: [],
+                expectedVersions: { expenses: currentExpenses.version },
+            }),
         });
         assert.equal((res as Response).status, 200); // expenses imported; dangerous keys dropped
         assert.equal(({} as Record<string, unknown>).polluted, undefined);
@@ -235,10 +280,10 @@ describe('stress: durability under concurrent load', () => {
         const payload = Array.from({ length: 30 }, (_, i) => ({ gen: i, pad: 'y'.repeat(50_000) }));
 
         const writes = keys.map(key => {
-            const version = versions[key];
+            const version = versions[key] ?? 0;
             return req(`/api/data/${key}`, {
                 method: 'PUT',
-                body: JSON.stringify({ value: payload, ...(version !== undefined ? { version } : {}) }),
+                body: JSON.stringify({ value: payload, version }),
             }).then(r => r.status);
         });
         // Churn: rewrite half the keys AFTER that key's first write resolved

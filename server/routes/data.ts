@@ -3,7 +3,7 @@ import {
     getData,
     getAllData,
     getAllDataVersions,
-    setBulkData,
+    setBulkDataStrict,
     clearAllData,
     putDataStrict,
     createDataSnapshot,
@@ -62,19 +62,12 @@ export function putDataHandler(req: Request, res: Response): void {
     const value = body.value !== undefined ? body.value : body;
 
     if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
-        // Optimistic concurrency is mandatory: a write without the current
-        // version may only create a brand-new key.
-        const result = putDataStrict(key, value);
-        if (!result.ok) {
-            const current = getData(key);
-            res.status(409).json({
-                error: 'Version required to modify existing data. Refetch and retry.',
-                version: result.version,
-                data: current?.value,
-            });
-            return;
-        }
-        res.json({ ok: true, version: result.version });
+        const current = getData(key);
+        res.status(409).json({
+            error: 'Version required to save data. Refetch and retry.',
+            version: current?.version ?? 0,
+            data: current?.value,
+        });
         return;
     }
 
@@ -111,10 +104,59 @@ export function bulkImportHandler(req: Request, res: Response): void {
         return;
     }
 
+    const expectedVersionsRaw = data.expectedVersions;
+    if (!expectedVersionsRaw || typeof expectedVersionsRaw !== 'object' || Array.isArray(expectedVersionsRaw)) {
+        const currentVersions = getAllDataVersions();
+        const conflicts = Object.keys(filtered).map(key => ({
+            key,
+            expected: undefined,
+            actual: currentVersions[key] ?? 0,
+        }));
+        res.status(409).json({
+            error: 'Expected versions are required for bulk import. Please refresh and retry.',
+            conflicts,
+            versions: currentVersions,
+        });
+        return;
+    }
+
+    const expectedVersions = expectedVersionsRaw as Record<string, number>;
+    const currentVersions = getAllDataVersions();
+    const preConflicts = Object.keys(filtered)
+        .map(key => {
+            const actual = currentVersions[key] ?? 0;
+            const expected = Object.prototype.hasOwnProperty.call(expectedVersions, key)
+                ? expectedVersions[key]
+                : undefined;
+            if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 0 || expected !== actual) {
+                return { key, expected, actual };
+            }
+            return null;
+        })
+        .filter((c): c is { key: string; expected: number | undefined; actual: number } => c !== null);
+
+    if (preConflicts.length > 0) {
+        res.status(409).json({
+            error: 'Data was modified by another user. Please refresh and retry the import.',
+            conflicts: preConflicts,
+            versions: currentVersions,
+        });
+        return;
+    }
+
     // Safety net: snapshot current books before overwriting anything.
     const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
-    setBulkData(filtered);
+    const result = setBulkDataStrict(filtered, expectedVersions);
+    if (result.ok === false) {
+        res.status(409).json({
+            error: 'Data was modified by another user. Please refresh and retry the import.',
+            conflicts: result.conflicts,
+            versions: getAllDataVersions(),
+        });
+        return;
+    }
+
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
@@ -125,7 +167,7 @@ export function bulkImportHandler(req: Request, res: Response): void {
         details: `Imported ${Object.keys(filtered).length} collection(s); prior state saved to ${snapshotKey}`,
     });
 
-    res.json({ ok: true, imported: Object.keys(filtered), snapshotKey });
+    res.json({ ok: true, imported: Object.keys(filtered), versions: result.versions, snapshotKey });
 }
 
 export function resetDataHandler(req: Request, res: Response): void {
