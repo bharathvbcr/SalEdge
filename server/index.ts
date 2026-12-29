@@ -28,6 +28,7 @@ import {
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
+import { checkoutHandler } from './routes/checkout.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
 import {
     extractPurchaseInvoiceHandler,
@@ -160,6 +161,8 @@ app.get('/api/data/:key', authMiddleware, getDataHandler);
 app.put('/api/data/:key', authMiddleware, putDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
+
+app.post('/api/checkout', authMiddleware, checkoutHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);

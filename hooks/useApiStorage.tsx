@@ -78,7 +78,10 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
-function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean] {
+function useApiStorage<T>(
+    key: string,
+    initialValue: T
+): [T, Dispatch<SetStateAction<T>>, boolean, (data: T, version: number, options?: { broadcast?: boolean }) => void] {
     const [storedValue, setStoredValue] = useState<T>(initialValue);
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
@@ -103,11 +106,17 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     useEffect(() => clearTimers, [clearTimers]);
 
     /** Replace local state from the server without triggering an echo-write. */
-    const adoptServerValue = useCallback((data: T, version: number) => {
+    const adoptServerValue = useCallback((data: T, version: number, options?: { broadcast?: boolean }) => {
+        clearTimers();
         suppressNextSave.current = true;
         versionRef.current = version;
         setStoredValue(data);
-    }, []);
+        markHydrationRecovered(key);
+        if (options?.broadcast) {
+            const channel = getSyncChannel();
+            channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
+        }
+    }, [clearTimers, key]);
 
     const handleConflict = useCallback(async () => {
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
@@ -279,7 +288,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return () => api.invalidateHydration();
     }, []);
 
-    return [storedValue, setStoredValue, isLoading];
+    return [storedValue, setStoredValue, isLoading, adoptServerValue];
 }
 
 export default useApiStorage;

@@ -10,6 +10,7 @@ import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, woul
 import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
 import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
+import { validateInvoiceNumber } from '../utils/invoiceNumbering.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { saveSaleDraft, loadValidatedSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
 import { computeSaleTotals, computeBaseBeforeOverallDiscount, deriveOverallDiscountFromFinal } from '../utils/salePricing.ts';
@@ -42,8 +43,8 @@ interface SalesFormProps {
     transactionToReturn?: Transaction | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>) => void;
-    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => void;
+    onAddSale: (sale: Omit<Transaction, 'id'>) => Promise<void> | void;
+    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => Promise<void> | void;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
     onStepChange?: (step: WizardStep) => void;
@@ -101,6 +102,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     }, [customerName, customerPhone, getCustomerProfile]);
     const [phoneError, setPhoneError] = useState('');
     const [showValidation, setShowValidation] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
     const [taxRegime, setTaxRegime] = useState<'Regular' | 'Composition'>(activeFirm?.financials.taxRegime ?? 'Regular');
     const [overallDiscount, setOverallDiscount] = useState({ type: 'percentage' as 'percentage' | 'fixed', value: 0 });
     const [finalPriceOverride, setFinalPriceOverride] = useState<number | null>(null);
@@ -660,10 +662,21 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     };
 
     const handleSave = (saveAs: 'sale' | 'quotation') => {
+        if (isSaving) return;
         setShowValidation(true);
         if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setPhoneError('Phone number must be 10 digits.'); return; }
         setPhoneError('');
         if (cart.length === 0 || !customerName) { addToast('Please add items to the cart and enter a customer name.', 'warning'); return; }
+
+        const trimmedInvoiceNo = invoiceNumber.trim();
+        const isQuotationConversion = transactionToEdit?.status === 'Quotation' && saveAs !== 'quotation';
+        if (trimmedInvoiceNo && !(isQuotationConversion && trimmedInvoiceNo === transactionToEdit?.invoiceNumber)) {
+            const invErr = validateInvoiceNumber(trimmedInvoiceNo);
+            if (invErr) {
+                addToast(invErr, 'warning');
+                return;
+            }
+        }
 
         if (saveAs !== 'quotation' && !isReturnMode) {
             const invalidItems = cart.filter(item => !item.isCustom && !item.isBuyback && item.serialNumbers.some(s => !s.trim()));
@@ -689,13 +702,23 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         executeSave(saveAs, finalPayments, finalDue);
     };
 
-    const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
+    const executeSave = async (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
+        if (isSaving) return;
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
+        const isQuotationConversion = transactionToEdit?.status === 'Quotation' && finalStatus !== 'Quotation';
+        const trimmedManual = invoiceNumber.trim();
+        const effectiveInvoiceNumber =
+            isQuotationConversion && trimmedManual === transactionToEdit?.invoiceNumber
+                ? undefined
+                : (trimmedManual || undefined);
+
         const saleData = {
-            firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
+            firmId: selectedFirmId,
+            invoiceNumber: effectiveInvoiceNumber,
             type: isReturn ? 'Return' as const : 'Sale' as const,
             originalTransactionId: transactionToReturn?.id,
+            originalInvoiceNumber: transactionToReturn?.invoiceNumber,
             customerName, customerPhone, customerGst, billingAddress, vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {
@@ -731,12 +754,23 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
-        clearSaleDraft();
-        if (finalPayments.length > 0) {
-            saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+
+        setIsSaving(true);
+        try {
+            if (transactionToEdit) {
+                await onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
+            } else {
+                await onAddSale(saleData as Omit<Transaction, 'id'>);
+            }
+            clearSaleDraft();
+            if (finalPayments.length > 0) {
+                saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+            }
+        } catch {
+            // Error toast is surfaced by AppDataContext; keep form & draft open for correction.
+        } finally {
+            setIsSaving(false);
         }
-        if (transactionToEdit) onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
-        else onAddSale(saleData as Omit<Transaction, 'id'>);
     };
 
     const handleConfirmSave = () => {

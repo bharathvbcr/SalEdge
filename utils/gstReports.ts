@@ -1,4 +1,4 @@
-import { Transaction, Purchase } from '../types.ts';
+import { Transaction, Purchase, Firm } from '../types.ts';
 import { roundPaise, splitTaxAmount } from '../indianGST.ts';
 
 export type Gstr3bSummary = {
@@ -87,6 +87,61 @@ export function computeGstr3b(
         exemptSupplies: 0,
         nilRatedSupplies: 0,
     };
+}
+
+export function buildGstr1B2bRows(
+    salesTransactions: Transaction[],
+    firms: Firm[],
+): Record<string, string | number>[] {
+    return salesTransactions
+        .filter(t => t.customerGst)
+        .map(t => {
+            const firm = firms.find(f => f.id === t.firmId);
+            const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
+            const buyerStateCode = t.placeOfSupply || t.customerGst?.substring(0, 2) || sellerStateCode;
+            return {
+                'GSTIN of Recipient': t.customerGst || '',
+                'Receiver Name': t.customerName,
+                'Invoice Number': t.invoiceNumber || t.id,
+                'Invoice Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
+                'Invoice Value': t.total.toFixed(2),
+                'Place of Supply': buyerStateCode,
+                'Reverse Charge': 'N',
+                'Applicable % of Tax Rate': '',
+                'Invoice Type': 'Regular',
+                'E-Commerce GSTIN': '',
+                'Rate': firm?.financials.gstRate || 0,
+                'Taxable Value': (t.total - t.taxAmount).toFixed(2),
+                'Cess Amount': '0',
+            };
+        });
+}
+
+export function buildGstr1CdnrRows(
+    creditNotes: Transaction[],
+    allTransactions: Transaction[],
+    firms: Firm[],
+): Record<string, string | number>[] {
+    const byId = new Map(allTransactions.map(tx => [tx.id, tx]));
+    return creditNotes.map(t => {
+        const firm = firms.find(f => f.id === t.firmId);
+        const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
+        const buyerStateCode = t.placeOfSupply || sellerStateCode;
+        const originalTx = t.originalTransactionId ? byId.get(t.originalTransactionId) : undefined;
+        const originalInvoiceNo = t.originalInvoiceNumber || originalTx?.invoiceNumber || t.originalTransactionId || '';
+        return {
+            'GSTIN of Recipient': t.customerGst || '',
+            'Receiver Name': t.customerName,
+            'Note Number': t.invoiceNumber || t.id,
+            'Note Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
+            'Place of Supply': buyerStateCode,
+            'Note Type': 'Credit Note',
+            'Original Invoice No.': originalInvoiceNo,
+            'Rate': firm?.financials.gstRate || 0,
+            'Taxable Value': (-(t.total - t.taxAmount)).toFixed(2),
+            'Cess Amount': '0',
+        };
+    });
 }
 
 export function downloadCSV(data: Record<string, unknown>[], filename: string): void {

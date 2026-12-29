@@ -39,6 +39,7 @@ export function initDb(): void {
     db = new Database(DB_PATH);
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
 
     db.exec(`
         CREATE TABLE IF NOT EXISTS users (
@@ -67,6 +68,23 @@ export function initDb(): void {
             entity_id TEXT,
             details TEXT,
             snapshot TEXT
+        );
+        CREATE TABLE IF NOT EXISTS invoice_sequences (
+            firm_id TEXT NOT NULL,
+            financial_year TEXT NOT NULL,
+            doc_type TEXT NOT NULL,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (firm_id, financial_year, doc_type)
+        );
+        CREATE TABLE IF NOT EXISTS issued_invoice_numbers (
+            firm_id TEXT NOT NULL,
+            financial_year TEXT NOT NULL,
+            invoice_number TEXT NOT NULL,
+            transaction_id TEXT NOT NULL,
+            doc_type TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (firm_id, financial_year, invoice_number)
         );
     `);
 
@@ -310,7 +328,24 @@ export function setBulkData(data: Record<string, unknown>): void {
 }
 
 export function clearAllData(): void {
-    db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
+    const clear = db.transaction(() => {
+        db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
+        db.prepare('DELETE FROM invoice_sequences').run();
+        db.prepare('DELETE FROM issued_invoice_numbers').run();
+    });
+    clear();
+}
+
+export function getDb(): Database.Database {
+    return db;
+}
+
+/**
+ * Executes a synchronous callback inside a SQLite BEGIN IMMEDIATE transaction,
+ * serializing concurrent writers cleanly and rolling back all mutations on throw.
+ */
+export function runImmediateTransaction<T>(fn: () => T): T {
+    return db.transaction(fn).immediate();
 }
 
 // ---------------------------------------------------------------------------

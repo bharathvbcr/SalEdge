@@ -624,7 +624,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         return { subtotal, total, taxAmount, taxRegime };
     }, [inventory, productTypes, activeFirm]);
 
-    const executeQuickSale = useCallback(() => {
+    const executeQuickSale = useCallback(async () => {
         const queue = getSaleQueue();
         if (queue.length === 0) {
             addToast('Scan items first', 'warning');
@@ -681,32 +681,40 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         const { taxAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
         const splits = splitTaxAmount(taxAmount, false);
 
-        addTransaction({
-            firmId,
-            type: 'Sale',
-            date: new Date().toISOString(),
-            customerName: 'Walk-in',
-            customerPhone: '',
-            items,
-            subtotal,
-            discount: { type: 'percentage', value: 0 },
-            taxRegime,
-            taxAmount,
-            total,
-            totalCgst: splits.cgst,
-            totalSgst: splits.sgst,
-            totalIgst: 0,
-            priceIncludesTax: true,
-            payments: [{ method: 'Cash', amount: total }],
-            status: 'Paid',
-            notes: 'Mobile quick sale',
-        });
+        try {
+            const committed = await addTransaction({
+                firmId,
+                type: 'Sale',
+                date: new Date().toISOString(),
+                customerName: 'Walk-in',
+                customerPhone: '',
+                items,
+                subtotal,
+                discount: { type: 'percentage', value: 0 },
+                taxRegime,
+                taxAmount,
+                total,
+                totalCgst: splits.cgst,
+                totalSgst: splits.sgst,
+                totalIgst: 0,
+                priceIncludesTax: true,
+                payments: [{ method: 'Cash', amount: total }],
+                status: 'Paid',
+                notes: 'Mobile quick sale',
+            });
 
-        clearSaleQueue();
-        setSaleQueue([]);
-        setLastSaleScan(null);
-        feedbackSuccess();
-        addToast(`Sold ${items.length} battery(ies) for ${currencySymbol}${total.toLocaleString()}.`, 'success');
+            clearSaleQueue();
+            setSaleQueue([]);
+            setLastSaleScan(null);
+            feedbackSuccess();
+            addToast(
+                `Sold ${items.length} battery(ies) (${committed.invoiceNumber || committed.id}) for ${currencySymbol}${total.toLocaleString()}.`,
+                'success',
+            );
+        } catch {
+            hapticError();
+            playScanErrorBeep();
+        }
     }, [inventory, productTypes, firmId, activeFirm, addTransaction, addToast, currencySymbol, feedbackSuccess]);
 
     const handleQuickSale = useCallback(() => {

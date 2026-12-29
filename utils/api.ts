@@ -1,4 +1,17 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type {
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiInsightsResult,
+    AiSettings,
+    InventoryItem,
+    InventoryLog,
+    PurchaseExtractionResult,
+    ScrapItem,
+    Transaction,
+    WarrantyLog,
+} from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -201,6 +214,16 @@ export const api = {
         });
     },
 
+    checkout(payload: {
+        transaction: Omit<Transaction, 'id'>;
+        existingTransactionId?: string;
+    }): Promise<CheckoutResponse> {
+        return request<CheckoutResponse>('/api/checkout', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
     importData(data: Record<string, unknown>): Promise<void> {
         return request('/api/data/import', {
             method: 'POST',
@@ -263,6 +286,18 @@ export const api = {
         });
     },
 };
+
+export interface CheckoutResponse {
+    transaction: Transaction;
+    versions: Record<string, number>;
+    collections: {
+        transactions: Transaction[];
+        inventory?: InventoryItem[];
+        inventoryLogs?: InventoryLog[];
+        scrapInventory?: ScrapItem[];
+        warrantyLogs?: WarrantyLog[];
+    };
+}
 
 export interface AuditLogEntry {
     id: string;

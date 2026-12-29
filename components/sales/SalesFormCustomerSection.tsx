@@ -78,7 +78,7 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
                             <input id="sale-date" type="date" value={saleDate} onChange={e => setSaleDate(e.target.value)} className="form-input" required />
                         </FormField>
                         <FormField label="Invoice No. (Optional)" htmlFor="invoice-number">
-                            <input id="invoice-number" type="text" placeholder="Auto-generated if empty" value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)} className="form-input" disabled={isReturnMode} />
+                            <input id="invoice-number" type="text" placeholder="Auto-generated if empty" value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)} className="form-input" disabled={isReturnMode} maxLength={16} />
                         </FormField>
                     </div>
                     <div className="relative" onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}>

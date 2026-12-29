@@ -11,6 +11,8 @@ import {
     backupDatabase,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
+import type { AppConfig, Firm } from '../../types.ts';
+import { mergeInvoiceNumbering, validateInvoiceNumberingSettings } from '../../utils/invoiceNumbering.ts';
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -61,6 +63,42 @@ export function putDataHandler(req: Request, res: Response): void {
     const body = req.body as { value?: unknown; version?: number; data?: unknown };
     const value = body.value !== undefined ? body.value : body;
 
+    // Validate GST Rule 46 invoice numbering whenever config is persisted, and
+    // record an immutable audit trail entry for any firm numbering changes.
+    let changedNumberingFirms: Array<{ firmId: string; firmName: string; summary: string }> = [];
+    if (key === 'config' && value && typeof value === 'object') {
+        const nextConfig = value as Partial<AppConfig>;
+        const prevConfig = getData<AppConfig>('config')?.value;
+        const nextFirms: Firm[] = Array.isArray(nextConfig.firms) ? nextConfig.firms : [];
+
+        for (const firm of nextFirms) {
+            if (!firm?.financials?.invoiceNumbering) continue;
+            const validation = validateInvoiceNumberingSettings(firm.financials.invoiceNumbering);
+            if (!validation.valid) {
+                res.status(400).json({
+                    error: `Invalid invoice numbering for ${firm.shopDetails?.name || firm.id}: ${validation.errors[0]}`,
+                    details: validation.errors,
+                });
+                return;
+            }
+
+            const prevFirm = prevConfig?.firms?.find(f => f.id === firm.id);
+            const prevMerged = mergeInvoiceNumbering(prevFirm?.financials?.invoiceNumbering, firm.id);
+            const nextMerged = mergeInvoiceNumbering(firm.financials.invoiceNumbering, firm.id);
+            if (JSON.stringify(prevMerged) !== JSON.stringify(nextMerged)) {
+                if (req.user?.role !== 'admin') {
+                    res.status(403).json({ error: 'Only admins can modify firm invoice numbering settings.' });
+                    return;
+                }
+                changedNumberingFirms.push({
+                    firmId: firm.id,
+                    firmName: firm.shopDetails?.name || firm.id,
+                    summary: `FY=${nextMerged.fyFormat}, sep="${nextMerged.separator}", TI=${validation.previews.taxInvoice}, BOS=${validation.previews.billOfSupply}, CN=${validation.previews.creditNote}, QTN=${validation.previews.quotation}`,
+                });
+            }
+        }
+    }
+
     if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
         // Optimistic concurrency is mandatory: a write without the current
         // version may only create a brand-new key.
@@ -73,6 +111,17 @@ export function putDataHandler(req: Request, res: Response): void {
                 data: current?.value,
             });
             return;
+        }
+        for (const change of changedNumberingFirms) {
+            appendAuditLog({
+                userId: req.user?.userId,
+                username: req.user?.username ?? 'unknown',
+                role: req.user?.role ?? 'admin',
+                action: 'UPDATE',
+                entityType: 'Config',
+                entityId: change.firmId,
+                details: `Updated invoice numbering for ${change.firmName}: ${change.summary}`,
+            });
         }
         res.json({ ok: true, version: result.version });
         return;
@@ -87,6 +136,18 @@ export function putDataHandler(req: Request, res: Response): void {
             data: current?.value,
         });
         return;
+    }
+
+    for (const change of changedNumberingFirms) {
+        appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'admin',
+            action: 'UPDATE',
+            entityType: 'Config',
+            entityId: change.firmId,
+            details: `Updated invoice numbering for ${change.firmName}: ${change.summary}`,
+        });
     }
 
     res.json({ ok: true, version: result.version });

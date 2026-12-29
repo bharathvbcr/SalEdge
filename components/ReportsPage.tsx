@@ -26,7 +26,7 @@ import { computeDayBook } from '../utils/periodSummary.ts';
 import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { DailyCloseSection } from './DailyCloseSection.tsx';
 import { WeeklySummarySection, AnnualSummarySection, MonthlyYearlyCloseSection } from './MonthlyYearlyCloseSection.tsx';
-import { computeGstr3b, exportProfitLossCsv, exportAgingCsv, exportGstr3bCsv } from '../utils/gstReports.ts';
+import { computeGstr3b, exportProfitLossCsv, exportAgingCsv, exportGstr3bCsv, buildGstr1B2bRows, buildGstr1CdnrRows } from '../utils/gstReports.ts';
 import {
     computeMonthlySales,
     computeSeasonalYoY,
@@ -317,26 +317,7 @@ export const ReportsPage: React.FC = () => {
         }
 
         // B2B - Invoices with customer GSTIN
-        const b2bData = salesTransactions.filter(t => t.customerGst).map(t => {
-            const firm = config.firms.find(f => f.id === t.firmId);
-            const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
-            const buyerStateCode = t.placeOfSupply || t.customerGst?.substring(0, 2) || sellerStateCode;
-            return {
-                'GSTIN of Recipient': t.customerGst,
-                'Receiver Name': t.customerName,
-                'Invoice Number': t.invoiceNumber || t.id,
-                'Invoice Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
-                'Invoice Value': t.total.toFixed(2),
-                'Place of Supply': buyerStateCode,
-                'Reverse Charge': 'N',
-                'Applicable % of Tax Rate': '',
-                'Invoice Type': 'Regular',
-                'E-Commerce GSTIN': '',
-                'Rate': firm?.financials.gstRate || 0,
-                'Taxable Value': (t.total - t.taxAmount).toFixed(2),
-                'Cess Amount': '0',
-            };
-        });
+        const b2bData = buildGstr1B2bRows(salesTransactions, config.firms);
 
         // B2CS - B2C Small (without GSTIN, typically local sales < 2.5L per customer)
         const b2csData = salesTransactions.filter(t => !t.customerGst).map(t => {
@@ -404,23 +385,7 @@ export const ReportsPage: React.FC = () => {
 
         // CDNR — credit note rows carry NEGATIVE values so the filed totals
         // net against the B2B/B2CS invoices they reverse.
-        const cdnrData = creditNotes.map(t => {
-            const firm = config.firms.find(f => f.id === t.firmId);
-            const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
-            const buyerStateCode = t.placeOfSupply || sellerStateCode;
-            return {
-                'GSTIN of Recipient': t.customerGst || '',
-                'Receiver Name': t.customerName,
-                'Note Number': t.invoiceNumber || t.id,
-                'Note Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
-                'Place of Supply': buyerStateCode,
-                'Note Type': 'Credit Note',
-                'Original Invoice No.': t.originalTransactionId || '',
-                'Rate': firm?.financials.gstRate || 0,
-                'Taxable Value': (-(t.total - t.taxAmount)).toFixed(2),
-                'Cess Amount': '0',
-            };
-        });
+        const cdnrData = buildGstr1CdnrRows(creditNotes, transactions, config.firms);
 
         // Download all three as separate files
         if (b2bData.length > 0) {

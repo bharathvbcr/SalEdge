@@ -8,7 +8,14 @@ import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
 import { IconSun, IconMoon, IconX } from './icons.tsx';
 import { api, aiTestConnection, aiOllamaModels, aiSemanticStatus } from '../utils/api.ts';
-import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
+import { Firm, AiSettings, ReportPeriodPreference, InvoiceDocumentType, FinancialYearFormat, InvoiceSeparator, InvoiceSeriesRule } from '../types.ts';
+import {
+    GST_INVOICE_MAX_LENGTH,
+    INVOICE_DOCUMENT_LABELS,
+    INVOICE_DOCUMENT_TYPES,
+    mergeInvoiceNumbering,
+    validateInvoiceNumberingSettings,
+} from '../utils/invoiceNumbering.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
@@ -117,6 +124,42 @@ export const SettingsPage: React.FC = () => {
             }
         });
     };
+
+    const firmInvoiceNumbering = firmData
+        ? mergeInvoiceNumbering(firmData.financials.invoiceNumbering, firmData.id)
+        : null;
+    const invoiceNumberingValidation = firmInvoiceNumbering
+        ? validateInvoiceNumberingSettings(firmInvoiceNumbering)
+        : null;
+
+    const handleInvoiceNumberingMetaChange = (
+        key: 'fyFormat' | 'separator',
+        value: FinancialYearFormat | InvoiceSeparator,
+    ) => {
+        if (!firmData || !firmInvoiceNumbering) return;
+        handleFirmDataChange('financials', 'invoiceNumbering', {
+            ...firmInvoiceNumbering,
+            [key]: value,
+        });
+    };
+
+    const handleInvoiceSeriesChange = (
+        docType: InvoiceDocumentType,
+        field: keyof InvoiceSeriesRule,
+        value: string | number,
+    ) => {
+        if (!firmData || !firmInvoiceNumbering) return;
+        handleFirmDataChange('financials', 'invoiceNumbering', {
+            ...firmInvoiceNumbering,
+            series: {
+                ...firmInvoiceNumbering.series,
+                [docType]: {
+                    ...firmInvoiceNumbering.series[docType],
+                    [field]: value,
+                },
+            },
+        });
+    };
     
     const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -141,10 +184,21 @@ export const SettingsPage: React.FC = () => {
     };
 
     const handleSaveFirm = () => {
-        if (firmData) {
-            updateFirm(firmData);
-            addToast(`${firmData.shopDetails.name} settings saved!`, 'success');
+        if (!firmData) return;
+        const normalizedNumbering = mergeInvoiceNumbering(firmData.financials.invoiceNumbering, firmData.id);
+        const validation = validateInvoiceNumberingSettings(normalizedNumbering);
+        if (!validation.valid) {
+            addToast(validation.errors[0], 'error');
+            return;
         }
+        updateFirm({
+            ...firmData,
+            financials: {
+                ...firmData.financials,
+                invoiceNumbering: normalizedNumbering,
+            },
+        });
+        addToast(`${firmData.shopDetails.name} settings saved!`, 'success');
     };
 
     const handleSavePreferences = () => {
@@ -454,12 +508,120 @@ export const SettingsPage: React.FC = () => {
                                             type="text" 
                                             value={firmData.financials.upiId || ''} 
                                             onChange={e => handleFirmDataChange('financials', 'upiId', e.target.value)} 
-                                            className="form-input" 
+                                            className="form-input"
                                             placeholder="e.g. mobile@upi"
                                         />
                                         <p className="text-xs text-text-muted mt-1">Customers can scan a generated QR code on the bill to pay directly to this ID.</p>
                                     </FormField>
                                 </div>
+                                {firmInvoiceNumbering && invoiceNumberingValidation && (
+                                    <div className="space-y-4 pt-6 border-t border-border-color">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div>
+                                                <h4 className="font-bold text-text-primary">Invoice Numbering (GST Rule 46)</h4>
+                                                <p className="text-xs text-text-muted mt-0.5">
+                                                    Consecutive per-firm numbering (max {GST_INVOICE_MAX_LENGTH} chars, letters/digits/-//). Counters reset every Indian Financial Year (Apr 1 – Mar 31).
+                                                </p>
+                                            </div>
+                                            {!isAdmin && (
+                                                <span className="badge badge-yellow whitespace-nowrap">Admin only</span>
+                                            )}
+                                        </div>
+
+                                        <FormField label="FY Format">
+                                            <select
+                                                aria-label="Financial Year Format"
+                                                value={firmInvoiceNumbering.fyFormat}
+                                                onChange={e => handleInvoiceNumberingMetaChange('fyFormat', e.target.value as FinancialYearFormat)}
+                                                className="form-input"
+                                                disabled={!isAdmin}
+                                            >
+                                                <option value="YY-YY">YY-YY (e.g. 26-27)</option>
+                                                <option value="YYYY-YY">YYYY-YY (e.g. 2026-27)</option>
+                                                <option value="YY">YY (e.g. 26)</option>
+                                                <option value="NONE">None (Counter still resets per FY)</option>
+                                            </select>
+                                        </FormField>
+                                        <FormField label="Separator">
+                                            <select
+                                                aria-label="Invoice Separator"
+                                                value={firmInvoiceNumbering.separator}
+                                                onChange={e => handleInvoiceNumberingMetaChange('separator', e.target.value as InvoiceSeparator)}
+                                                className="form-input"
+                                                disabled={!isAdmin}
+                                            >
+                                                <option value="/">Slash (/)</option>
+                                                <option value="-">Hyphen (-)</option>
+                                            </select>
+                                        </FormField>
+
+                                        <div className="space-y-3">
+                                            {INVOICE_DOCUMENT_TYPES.map(docType => {
+                                                const rule = firmInvoiceNumbering.series[docType];
+                                                const preview = invoiceNumberingValidation.previews[docType];
+                                                const tooLong = preview.length > GST_INVOICE_MAX_LENGTH;
+                                                return (
+                                                    <div key={docType} className="p-3 bg-bg-primary rounded-lg border border-border-color space-y-2">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <span className="text-sm font-semibold text-text-primary">{INVOICE_DOCUMENT_LABELS[docType]}</span>
+                                                            <span
+                                                                className={`font-mono text-xs px-2 py-0.5 rounded ${tooLong ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' : 'bg-bg-tertiary text-text-secondary'}`}
+                                                            >
+                                                                {preview || '—'} ({preview.length}/{GST_INVOICE_MAX_LENGTH})
+                                                            </span>
+                                                        </div>
+                                                        <div className="grid grid-cols-3 gap-2">
+                                                            <div>
+                                                                <label className="block text-xs text-text-muted mb-1">Prefix</label>
+                                                                <input
+                                                                    type="text"
+                                                                    aria-label={`${INVOICE_DOCUMENT_LABELS[docType]} Prefix`}
+                                                                    value={rule.prefix}
+                                                                    onChange={e => handleInvoiceSeriesChange(docType, 'prefix', e.target.value.toUpperCase())}
+                                                                    className="form-input text-sm font-mono"
+                                                                    disabled={!isAdmin}
+                                                                />
+                                                            </div>
+                                                            <div>
+                                                                <label className="block text-xs text-text-muted mb-1">Padding</label>
+                                                                <input
+                                                                    type="number"
+                                                                    min={1}
+                                                                    max={10}
+                                                                    aria-label={`${INVOICE_DOCUMENT_LABELS[docType]} Padding Width`}
+                                                                    value={rule.paddingWidth}
+                                                                    onChange={e => handleInvoiceSeriesChange(docType, 'paddingWidth', Number(e.target.value))}
+                                                                    className="form-input text-sm"
+                                                                    disabled={!isAdmin}
+                                                                />
+                                                            </div>
+                                                            <div>
+                                                                <label className="block text-xs text-text-muted mb-1">Start No.</label>
+                                                                <input
+                                                                    type="number"
+                                                                    min={1}
+                                                                    aria-label={`${INVOICE_DOCUMENT_LABELS[docType]} Starting Number`}
+                                                                    value={rule.startingNumber}
+                                                                    onChange={e => handleInvoiceSeriesChange(docType, 'startingNumber', Number(e.target.value))}
+                                                                    className="form-input text-sm"
+                                                                    disabled={!isAdmin}
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+
+                                        {!invoiceNumberingValidation.valid && (
+                                            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 space-y-1">
+                                                {invoiceNumberingValidation.errors.map((err, i) => (
+                                                    <p key={i}>{err}</p>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                                 <div className="flex justify-end"><button onClick={handleSaveFirm} className="btn-primary btn-sm">Save {firmData.shopDetails.name} Details</button></div>
                             </div>
                         )}

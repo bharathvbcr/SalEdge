@@ -96,7 +96,9 @@ export interface ServiceJob {
 
 export interface Transaction {
     id: string;
-    invoiceNumber?: string; // New: Manual Invoice Number
+    invoiceNumber?: string; // Server-assigned sequential GST invoice number (or validated manual override)
+    originalInvoiceNumber?: string; // Original invoice number for credit notes / returns
+    quotationNumber?: string; // Preserved quotation number when converted to a sale
     firmId: string; // ID of the firm that made the sale
     type: 'Sale' | 'Return'; // New: Support for Credit Notes
     originalTransactionId?: string; // New: Link for returns
@@ -384,11 +386,30 @@ export interface ShopDetails {
     invoiceTerms?: string; // New: Custom terms for invoice footer
 }
 
+export type InvoiceDocumentType = 'taxInvoice' | 'billOfSupply' | 'creditNote' | 'quotation';
+
+export type FinancialYearFormat = 'YY-YY' | 'YYYY-YY' | 'YY' | 'NONE';
+
+export type InvoiceSeparator = '/' | '-';
+
+export interface InvoiceSeriesRule {
+    prefix: string;
+    paddingWidth: number;
+    startingNumber: number;
+}
+
+export interface InvoiceNumberingSettings {
+    fyFormat: FinancialYearFormat;
+    separator: InvoiceSeparator;
+    series: Record<InvoiceDocumentType, InvoiceSeriesRule>;
+}
+
 export interface FinancialSettings {
     taxRegime: 'Regular' | 'Composition';
     gstRate: number;
     currencySymbol: string;
     upiId?: string; // New: For QR Code generation
+    invoiceNumbering?: InvoiceNumberingSettings;
 }
 
 export interface LoyaltySettings {
@@ -619,7 +640,7 @@ export interface AuditLog {
     id: string;
     date: string;
     action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database' | 'Config';
     entityId: string;
     userRole: UserRole;
     details: string;

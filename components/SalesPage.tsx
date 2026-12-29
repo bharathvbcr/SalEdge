@@ -163,14 +163,14 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
-        const created = addTransaction(saleData);
+    const handleAddSale = async (saleData: Omit<Transaction, 'id'>) => {
+        const created = await addTransaction(saleData);
         setFormOpen(false);
         setTransactionToReturn(null);
         refreshQueueCount();
-        if (saleData.status === 'Quotation') {
+        if (created.status === 'Quotation') {
             setActiveTab('quotations');
-        } else if (saleData.type === 'Return') {
+        } else if (created.type === 'Return') {
             setActiveTab('returns');
         } else {
             setActiveTab('sales');
@@ -178,15 +178,21 @@ export const SalesPage: React.FC = () => {
         }
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
+        const updated = await updateTransaction(originalTransaction, updatedSaleData);
+        const wasQuotationConversion = originalTransaction.status === 'Quotation' && updated.status !== 'Quotation';
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
-        if (updatedSaleData.status === 'Quotation') {
+        if (updated.status === 'Quotation') {
             setActiveTab('quotations');
+        } else if (updated.type === 'Return') {
+            setActiveTab('returns');
         } else {
             setActiveTab('sales');
+            if (wasQuotationConversion) {
+                openReceiptForTransaction(updated);
+            }
         }
     };
 
