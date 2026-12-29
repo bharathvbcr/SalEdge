@@ -13,6 +13,7 @@ import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { consumeOpenServiceJobRequest } from '../utils/pageActions.ts';
+import { SERVICE_JOB_COLUMNS } from '../utils/serviceJobColumns.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 
@@ -21,6 +22,7 @@ export const ChargingServicePage: React.FC = () => {
     const { addToast } = useToast();
     const [isAddModalOpen, setAddModalOpen] = useState(false);
     const [jobSearch, setJobSearch] = useState('');
+    const [statusFilter, setStatusFilter] = useState<ServiceJobStatus | ''>('');
     const [jobToSetCharge, setJobToSetCharge] = useState<ServiceJob | null>(null);
     const [jobToPrint, setJobToPrint] = useState<ServiceJob | null>(null);
     const [jobToView, setJobToView] = useState<ServiceJob | null>(null);
@@ -46,16 +48,19 @@ export const ChargingServicePage: React.FC = () => {
     );
 
     const filteredJobs = useMemo(() => {
-        if (!jobSearch.trim()) return serviceJobs;
-        const q = jobSearch.toLowerCase();
-        return serviceJobs.filter(j =>
-            j.customerName.toLowerCase().includes(q) ||
-            j.customerPhone.includes(q) ||
-            j.id.toLowerCase().includes(q) ||
-            j.vehicleDetails.toLowerCase().includes(q) ||
-            j.issueDescription.toLowerCase().includes(q)
-        );
-    }, [serviceJobs, jobSearch]);
+        const q = jobSearch.trim().toLowerCase();
+        return serviceJobs.filter(j => {
+            if (statusFilter && j.status !== statusFilter) return false;
+            if (!q) return true;
+            return (
+                j.customerName.toLowerCase().includes(q) ||
+                j.customerPhone.includes(q) ||
+                j.id.toLowerCase().includes(q) ||
+                j.vehicleDetails.toLowerCase().includes(q) ||
+                j.issueDescription.toLowerCase().includes(q)
+            );
+        });
+    }, [serviceJobs, jobSearch, statusFilter]);
 
     const handleUpdateStatus = (jobId: string, newStatus: ServiceJobStatus) => {
         const job = serviceJobs.find(j => j.id === jobId);
@@ -100,6 +105,17 @@ export const ChargingServicePage: React.FC = () => {
                         placeholder="Search customer, phone, job ID..."
                         className="md:w-64"
                     />
+                    <select
+                        value={statusFilter}
+                        onChange={e => setStatusFilter(e.target.value as ServiceJobStatus | '')}
+                        className="form-input text-sm !w-full md:!w-48"
+                        aria-label="Filter by status"
+                    >
+                        <option value="">All Statuses</option>
+                        {SERVICE_JOB_COLUMNS.map(col => (
+                            <option key={col.status} value={col.status}>{col.title}</option>
+                        ))}
+                    </select>
                     <button onClick={openNewJob} className="btn-primary flex-shrink-0">
                         <IconPlus className="h-4 w-4" /> New Job
                     </button>
@@ -108,6 +124,7 @@ export const ChargingServicePage: React.FC = () => {
             <div className="flex-1 overflow-x-auto">
                  <KanbanBoard
                     jobs={filteredJobs}
+                    statusFilter={statusFilter}
                     onStatusChange={handleUpdateStatus}
                     onSetCharge={setJobToSetCharge}
                     onDeliver={handleDeliver}
