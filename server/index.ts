@@ -27,7 +27,13 @@ import {
 } from './routes/data.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
-import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
+import {
+    generateEInvoiceHandler,
+    generateEWayBillHandler,
+    cancelEInvoiceHandler,
+    cancelEWayBillHandler,
+    getEInvoiceStatusHandler,
+} from './routes/einvoice.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
 import {
     extractPurchaseInvoiceHandler,
@@ -169,6 +175,9 @@ app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler)
 
 app.post('/api/einvoice/generate', authMiddleware, generateEInvoiceHandler);
 app.post('/api/einvoice/ewaybill', authMiddleware, generateEWayBillHandler);
+app.post('/api/einvoice/cancel', authMiddleware, cancelEInvoiceHandler);
+app.post('/api/einvoice/ewaybill/cancel', authMiddleware, cancelEWayBillHandler);
+app.get('/api/einvoice/status/:transactionId', authMiddleware, getEInvoiceStatusHandler);
 
 app.post('/api/backup', authMiddleware, adminMiddleware, createBackupHandler);
 app.get('/api/backup', authMiddleware, adminMiddleware, listBackupsHandler);

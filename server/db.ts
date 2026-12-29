@@ -68,6 +68,30 @@ export function initDb(): void {
             details TEXT,
             snapshot TEXT
         );
+        CREATE TABLE IF NOT EXISTS einvoice_records (
+            transaction_id TEXT PRIMARY KEY,
+            irn TEXT,
+            ack_no TEXT,
+            ack_date TEXT,
+            e_invoice_status TEXT NOT NULL DEFAULT 'Not Generated',
+            e_way_bill_no TEXT,
+            e_way_bill_date TEXT,
+            e_way_bill_status TEXT NOT NULL DEFAULT 'Not Generated',
+            cancel_reason_code TEXT,
+            cancel_remarks TEXT,
+            cancelled_at TEXT,
+            eway_cancel_reason_code TEXT,
+            eway_cancel_remarks TEXT,
+            eway_cancelled_at TEXT,
+            gsp_provider TEXT,
+            last_error_code TEXT,
+            last_error_message TEXT,
+            last_error_details TEXT,
+            last_error_at TEXT,
+            error_history TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
     `);
 
     // Append-only enforcement at the database level: no UPDATE or DELETE can ever succeed.
@@ -351,6 +375,188 @@ export function listAuditLogs(limit: number, offset: number): Record<string, unk
         SELECT id, ts, username, role, action, entity_type, entity_id, details
         FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?
     `).all(limit, offset) as Record<string, unknown>[];
+}
+
+// ---------------------------------------------------------------------------
+// Server-side E-Invoice & E-Way Bill compliance ledger
+// ---------------------------------------------------------------------------
+
+const MAX_COMPLIANCE_ERROR_HISTORY = 20;
+
+export interface EInvoiceErrorRecord {
+    code: string;
+    message: string;
+    httpStatus?: number;
+    provider?: string;
+    operation?: string;
+    details?: Array<{ code: string; message: string }>;
+    timestamp: string;
+}
+
+export interface DbEInvoiceRecord {
+    transaction_id: string;
+    irn: string | null;
+    ack_no: string | null;
+    ack_date: string | null;
+    e_invoice_status: string;
+    e_way_bill_no: string | null;
+    e_way_bill_date: string | null;
+    e_way_bill_status: string;
+    cancel_reason_code: string | null;
+    cancel_remarks: string | null;
+    cancelled_at: string | null;
+    eway_cancel_reason_code: string | null;
+    eway_cancel_remarks: string | null;
+    eway_cancelled_at: string | null;
+    gsp_provider: string | null;
+    last_error_code: string | null;
+    last_error_message: string | null;
+    last_error_details: string | null;
+    last_error_at: string | null;
+    error_history: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface EInvoiceLedgerPatch {
+    irn?: string | null;
+    ackNo?: string | null;
+    ackDate?: string | null;
+    eInvoiceStatus?: string;
+    eWayBillNo?: string | null;
+    eWayBillDate?: string | null;
+    eWayBillStatus?: string;
+    cancelReasonCode?: string | null;
+    cancelRemarks?: string | null;
+    cancelledAt?: string | null;
+    eWayCancelReasonCode?: string | null;
+    eWayCancelRemarks?: string | null;
+    eWayCancelledAt?: string | null;
+    gspProvider?: string | null;
+    error?: EInvoiceErrorRecord | null;
+    clearLastError?: boolean;
+}
+
+export function getEInvoiceRecord(transactionId: string): DbEInvoiceRecord | null {
+    const row = db.prepare('SELECT * FROM einvoice_records WHERE transaction_id = ?').get(transactionId) as
+        | DbEInvoiceRecord
+        | undefined;
+    return row ?? null;
+}
+
+/**
+ * Atomically upserts an `einvoice_records` ledger row and appends a
+ * corresponding `audit_log` row inside a single SQLite transaction.
+ */
+export function upsertEInvoiceRecordWithAudit(
+    transactionId: string,
+    patch: EInvoiceLedgerPatch,
+    auditEntry: AuditEntryInput
+): { record: DbEInvoiceRecord; auditId: number } {
+    const runTx = db.transaction((): { record: DbEInvoiceRecord; auditId: number } => {
+        const now = new Date().toISOString();
+        const existing = getEInvoiceRecord(transactionId);
+
+        let history: EInvoiceErrorRecord[] = [];
+        if (existing?.error_history) {
+            try {
+                const parsed = JSON.parse(existing.error_history);
+                if (Array.isArray(parsed)) history = parsed as EInvoiceErrorRecord[];
+            } catch {
+                history = [];
+            }
+        }
+
+        if (patch.error) {
+            history = [patch.error, ...history].slice(0, MAX_COMPLIANCE_ERROR_HISTORY);
+        }
+
+        const irn = patch.irn !== undefined ? patch.irn : (existing?.irn ?? null);
+        const ackNo = patch.ackNo !== undefined ? patch.ackNo : (existing?.ack_no ?? null);
+        const ackDate = patch.ackDate !== undefined ? patch.ackDate : (existing?.ack_date ?? null);
+        const eInvoiceStatus = patch.eInvoiceStatus ?? existing?.e_invoice_status ?? 'Not Generated';
+
+        const eWayBillNo = patch.eWayBillNo !== undefined ? patch.eWayBillNo : (existing?.e_way_bill_no ?? null);
+        const eWayBillDate = patch.eWayBillDate !== undefined ? patch.eWayBillDate : (existing?.e_way_bill_date ?? null);
+        const eWayBillStatus = patch.eWayBillStatus ?? existing?.e_way_bill_status ?? 'Not Generated';
+
+        const cancelReasonCode = patch.cancelReasonCode !== undefined ? patch.cancelReasonCode : (existing?.cancel_reason_code ?? null);
+        const cancelRemarks = patch.cancelRemarks !== undefined ? patch.cancelRemarks : (existing?.cancel_remarks ?? null);
+        const cancelledAt = patch.cancelledAt !== undefined ? patch.cancelledAt : (existing?.cancelled_at ?? null);
+
+        const eWayCancelReasonCode = patch.eWayCancelReasonCode !== undefined ? patch.eWayCancelReasonCode : (existing?.eway_cancel_reason_code ?? null);
+        const eWayCancelRemarks = patch.eWayCancelRemarks !== undefined ? patch.eWayCancelRemarks : (existing?.eway_cancel_remarks ?? null);
+        const eWayCancelledAt = patch.eWayCancelledAt !== undefined ? patch.eWayCancelledAt : (existing?.eway_cancelled_at ?? null);
+
+        const gspProvider = patch.gspProvider !== undefined ? patch.gspProvider : (existing?.gsp_provider ?? null);
+
+        let lastErrorCode = existing?.last_error_code ?? null;
+        let lastErrorMessage = existing?.last_error_message ?? null;
+        let lastErrorDetails = existing?.last_error_details ?? null;
+        let lastErrorAt = existing?.last_error_at ?? null;
+
+        if (patch.clearLastError) {
+            lastErrorCode = null;
+            lastErrorMessage = null;
+            lastErrorDetails = null;
+            lastErrorAt = null;
+        } else if (patch.error) {
+            lastErrorCode = patch.error.code;
+            lastErrorMessage = patch.error.message;
+            lastErrorDetails = JSON.stringify(patch.error);
+            lastErrorAt = patch.error.timestamp;
+        }
+
+        const createdAt = existing?.created_at ?? now;
+        const historyJson = JSON.stringify(history);
+
+        db.prepare(`
+            INSERT INTO einvoice_records (
+                transaction_id, irn, ack_no, ack_date, e_invoice_status,
+                e_way_bill_no, e_way_bill_date, e_way_bill_status,
+                cancel_reason_code, cancel_remarks, cancelled_at,
+                eway_cancel_reason_code, eway_cancel_remarks, eway_cancelled_at,
+                gsp_provider,
+                last_error_code, last_error_message, last_error_details, last_error_at,
+                error_history, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(transaction_id) DO UPDATE SET
+                irn = excluded.irn,
+                ack_no = excluded.ack_no,
+                ack_date = excluded.ack_date,
+                e_invoice_status = excluded.e_invoice_status,
+                e_way_bill_no = excluded.e_way_bill_no,
+                e_way_bill_date = excluded.e_way_bill_date,
+                e_way_bill_status = excluded.e_way_bill_status,
+                cancel_reason_code = excluded.cancel_reason_code,
+                cancel_remarks = excluded.cancel_remarks,
+                cancelled_at = excluded.cancelled_at,
+                eway_cancel_reason_code = excluded.eway_cancel_reason_code,
+                eway_cancel_remarks = excluded.eway_cancel_remarks,
+                eway_cancelled_at = excluded.eway_cancelled_at,
+                gsp_provider = excluded.gsp_provider,
+                last_error_code = excluded.last_error_code,
+                last_error_message = excluded.last_error_message,
+                last_error_details = excluded.last_error_details,
+                last_error_at = excluded.last_error_at,
+                error_history = excluded.error_history,
+                updated_at = excluded.updated_at
+        `).run(
+            transactionId, irn, ackNo, ackDate, eInvoiceStatus,
+            eWayBillNo, eWayBillDate, eWayBillStatus,
+            cancelReasonCode, cancelRemarks, cancelledAt,
+            eWayCancelReasonCode, eWayCancelRemarks, eWayCancelledAt,
+            gspProvider,
+            lastErrorCode, lastErrorMessage, lastErrorDetails, lastErrorAt,
+            historyJson, createdAt, now
+        );
+
+        const auditId = appendAuditLog(auditEntry);
+        const record = getEInvoiceRecord(transactionId)!;
+        return { record, auditId };
+    });
+
+    return runTx();
 }
 
 // ---------------------------------------------------------------------------

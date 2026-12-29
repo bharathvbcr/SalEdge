@@ -1,9 +1,77 @@
-import { Transaction } from '../types.ts';
+import { EInvoiceComplianceRecord, GspProviderId, Transaction } from '../types.ts';
 import { api } from './api.ts';
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
 const ACK_NO_REGEX = /^\d{1,15}$/;
+const CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export const GSP_PROVIDER_PROFILES: ReadonlyArray<{
+    id: GspProviderId;
+    label: string;
+    description: string;
+}> = [
+    {
+        id: 'generic',
+        label: 'Custom REST Gateway (Generic)',
+        description: 'Standard SalEdge REST proxy (/einvoice/generate, /einvoice/cancel, /ewaybill/*).',
+    },
+    {
+        id: 'nic-direct',
+        label: 'NIC Direct IRP (v1.03)',
+        description: 'NIC E-Invoice Portal Direct API schema (Status/Data/ErrorDetails envelopes).',
+    },
+    {
+        id: 'cleartax',
+        label: 'ClearTax GSP (v2)',
+        description: 'ClearTax E-Invoicing REST API (/einv/v2/eInvoice/*, govt_response envelopes).',
+    },
+];
+
+export const IRN_CANCEL_REASONS: ReadonlyArray<{ code: string; label: string }> = [
+    { code: '1', label: '1 — Duplicate' },
+    { code: '2', label: '2 — Data Entry Mistake' },
+    { code: '3', label: '3 — Order Cancelled' },
+    { code: '4', label: '4 — Others' },
+];
+
+export const EWAY_BILL_CANCEL_REASONS: ReadonlyArray<{ code: string; label: string }> = [
+    { code: '1', label: '1 — Duplicate' },
+    { code: '2', label: '2 — Order Cancelled' },
+    { code: '3', label: '3 — Data Entry Mistake' },
+    { code: '4', label: '4 — Others' },
+];
+
+export function getCancelReasonLabel(type: 'irn' | 'eway', code?: string | null): string {
+    if (!code) return '';
+    const list = type === 'irn' ? IRN_CANCEL_REASONS : EWAY_BILL_CANCEL_REASONS;
+    return list.find(r => r.code === code)?.label ?? `Reason ${code}`;
+}
+
+export function getCancellationWindowStatus(
+    issuedAtIso?: string | null,
+    nowMs = Date.now()
+): { canCancel: boolean; remainingMs: number; label: string } {
+    if (!issuedAtIso) {
+        return { canCancel: true, remainingMs: CANCEL_WINDOW_MS, label: 'Within 24h cancellation window' };
+    }
+    const issuedMs = Date.parse(issuedAtIso);
+    if (Number.isNaN(issuedMs)) {
+        return { canCancel: true, remainingMs: CANCEL_WINDOW_MS, label: 'Within 24h cancellation window' };
+    }
+    const remainingMs = issuedMs + CANCEL_WINDOW_MS - nowMs;
+    if (remainingMs <= 0) {
+        return { canCancel: false, remainingMs: 0, label: '24h cancellation window expired' };
+    }
+    const totalMinutes = Math.ceil(remainingMs / 60_000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return {
+        canCancel: true,
+        remainingMs,
+        label: `${hours}h ${minutes}m left to cancel`,
+    };
+}
 
 export function isValidIrn(irn: string): boolean {
     return IRN_REGEX.test(irn);
@@ -42,12 +110,28 @@ export type EInvoiceGenerateResult = {
     ackDate: string;
     /** 'MockGenerated' marks locally-fabricated identifiers that were never filed with the IRP. */
     status: 'Generated' | 'MockGenerated';
+    record?: EInvoiceComplianceRecord;
 };
 
 export type EWayBillGenerateResult = {
     eWayBillNo: string;
     eWayBillDate: string;
     status: 'Generated' | 'MockGenerated';
+    record?: EInvoiceComplianceRecord;
+};
+
+export type EInvoiceCancelResult = {
+    irn: string;
+    cancelDate: string;
+    status: 'Cancelled';
+    record?: EInvoiceComplianceRecord;
+};
+
+export type EWayBillCancelResult = {
+    eWayBillNo: string;
+    cancelDate: string;
+    status: 'Cancelled';
+    record?: EInvoiceComplianceRecord;
 };
 
 /**
@@ -58,13 +142,20 @@ export type EWayBillGenerateResult = {
  */
 export async function generateEInvoice(
     transaction: Transaction,
-    mode: EInvoiceMode = 'mock'
+    mode: EInvoiceMode = 'mock',
+    provider?: GspProviderId
 ): Promise<EInvoiceGenerateResult> {
     if (mode === 'live') {
-        const result = await api.generateEInvoiceProxy(transaction);
+        const result = await api.generateEInvoiceProxy(transaction, provider);
         if (!isValidIrn(result.irn)) throw new Error('GSP returned invalid IRN format');
         if (!isValidAckNo(String(result.ackNo))) throw new Error('GSP returned invalid Ack No format');
-        return { irn: result.irn, ackNo: String(result.ackNo), ackDate: result.ackDate, status: 'Generated' };
+        return {
+            irn: result.irn,
+            ackNo: String(result.ackNo),
+            ackDate: result.ackDate,
+            status: 'Generated',
+            record: result.record,
+        };
     }
 
     // Explicit mock/sandbox path — clearly flagged, never mixed with real filings.
@@ -81,17 +172,70 @@ export async function generateEInvoice(
 }
 
 /**
+ * Cancel an IRN within 24 hours with mandatory NIC reason code and remarks.
+ */
+export async function cancelEInvoice(
+    params: {
+        transactionId: string;
+        irn: string;
+        ackDate?: string | null;
+        reasonCode: string;
+        remarks: string;
+    },
+    mode: EInvoiceMode = 'mock',
+    provider?: GspProviderId
+): Promise<EInvoiceCancelResult> {
+    if (!params.reasonCode.trim()) throw new Error('Cancellation reason code is required.');
+    if (!params.remarks.trim()) throw new Error('Cancellation remarks are required.');
+
+    const windowStatus = getCancellationWindowStatus(params.ackDate);
+    if (!windowStatus.canCancel) {
+        throw new Error('IRN can only be cancelled within 24 hours of generation.');
+    }
+
+    if (mode === 'live') {
+        const result = await api.cancelEInvoiceProxy({
+            transactionId: params.transactionId,
+            irn: params.irn,
+            ackDate: params.ackDate ?? undefined,
+            reasonCode: params.reasonCode,
+            remarks: params.remarks.trim(),
+            provider,
+        });
+        return {
+            irn: result.irn,
+            cancelDate: result.cancelDate,
+            status: 'Cancelled',
+            record: result.record,
+        };
+    }
+
+    await new Promise(r => setTimeout(r, 250));
+    return {
+        irn: params.irn,
+        cancelDate: new Date().toISOString(),
+        status: 'Cancelled',
+    };
+}
+
+/**
  * Generate an E-Way Bill. Same contract as generateEInvoice: live mode fails
  * loudly through the server proxy; mock mode is explicitly requested.
  */
 export async function generateEWayBill(
     transaction: Transaction,
-    mode: EInvoiceMode = 'mock'
+    mode: EInvoiceMode = 'mock',
+    provider?: GspProviderId
 ): Promise<EWayBillGenerateResult> {
     if (mode === 'live') {
-        const result = await api.generateEWayBillProxy(transaction);
+        const result = await api.generateEWayBillProxy(transaction, provider);
         if (!isValidEWayBillNo(String(result.eWayBillNo))) throw new Error('GSP returned invalid E-Way Bill No');
-        return { eWayBillNo: String(result.eWayBillNo), eWayBillDate: result.eWayBillDate, status: 'Generated' };
+        return {
+            eWayBillNo: String(result.eWayBillNo),
+            eWayBillDate: result.eWayBillDate,
+            status: 'Generated',
+            record: result.record,
+        };
     }
 
     await new Promise(r => setTimeout(r, 300));
@@ -102,6 +246,53 @@ export async function generateEWayBill(
     if (!isValidEWayBillNo(eWayBillNo)) throw new Error('Generated E-Way Bill No failed validation');
 
     return { eWayBillNo, eWayBillDate, status: 'MockGenerated' };
+}
+
+/**
+ * Cancel an E-Way Bill within 24 hours with mandatory reason code and remarks.
+ */
+export async function cancelEWayBill(
+    params: {
+        transactionId: string;
+        eWayBillNo: string;
+        eWayBillDate?: string | null;
+        reasonCode: string;
+        remarks: string;
+    },
+    mode: EInvoiceMode = 'mock',
+    provider?: GspProviderId
+): Promise<EWayBillCancelResult> {
+    if (!params.reasonCode.trim()) throw new Error('Cancellation reason code is required.');
+    if (!params.remarks.trim()) throw new Error('Cancellation remarks are required.');
+
+    const windowStatus = getCancellationWindowStatus(params.eWayBillDate);
+    if (!windowStatus.canCancel) {
+        throw new Error('E-Way Bill can only be cancelled within 24 hours of generation.');
+    }
+
+    if (mode === 'live') {
+        const result = await api.cancelEWayBillProxy({
+            transactionId: params.transactionId,
+            eWayBillNo: params.eWayBillNo,
+            eWayBillDate: params.eWayBillDate ?? undefined,
+            reasonCode: params.reasonCode,
+            remarks: params.remarks.trim(),
+            provider,
+        });
+        return {
+            eWayBillNo: result.eWayBillNo,
+            cancelDate: result.cancelDate,
+            status: 'Cancelled',
+            record: result.record,
+        };
+    }
+
+    await new Promise(r => setTimeout(r, 200));
+    return {
+        eWayBillNo: params.eWayBillNo,
+        cancelDate: new Date().toISOString(),
+        status: 'Cancelled',
+    };
 }
 
 /**

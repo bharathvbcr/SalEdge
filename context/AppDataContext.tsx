@@ -41,7 +41,11 @@ interface AppDataContextType {
     updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => void;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
-    updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
+    updateTransactionCompliance: (
+        transactionId: string,
+        updates: Partial<Transaction>,
+        options?: { auditDetails?: string; userRole?: UserRole; skipAudit?: boolean }
+    ) => void;
     warrantyLogs: WarrantyLog[];
     expenses: Expense[];
     addExpense: (newExpense: Omit<Expense, 'id'>) => void;
@@ -621,11 +625,38 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return true;
     }, [transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
 
-    const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
+    const updateTransactionCompliance = useCallback((
+        transactionId: string,
+        updates: Partial<Transaction>,
+        options?: { auditDetails?: string; userRole?: UserRole; skipAudit?: boolean }
+    ) => {
         setTransactions(prev => prev.map(t =>
             t.id === transactionId ? { ...t, ...updates } : t
         ));
-    }, [setTransactions]);
+
+        if (options?.skipAudit) return;
+
+        const hasMeaningfulStatus =
+            (updates.eInvoiceStatus && updates.eInvoiceStatus !== 'Pending') ||
+            (updates.eWayBillStatus && updates.eWayBillStatus !== 'Pending');
+        if (!hasMeaningfulStatus) return;
+
+        const parts: string[] = [];
+        if (updates.eInvoiceStatus) {
+            parts.push(`E-Invoice: ${updates.eInvoiceStatus}${updates.eInvoiceIrn ? ` (IRN ${updates.eInvoiceIrn.slice(0, 12)}…)` : ''}`);
+        }
+        if (updates.eWayBillStatus) {
+            parts.push(`E-Way Bill: ${updates.eWayBillStatus}${updates.eWayBillNo ? ` (#${updates.eWayBillNo})` : ''}`);
+        }
+
+        addAuditLog({
+            action: 'EINVOICE',
+            entityType: 'Transaction',
+            entityId: transactionId,
+            userRole: options?.userRole ?? userRole ?? 'staff',
+            details: options?.auditDetails ?? `Updated compliance status — ${parts.join(', ')}`,
+        });
+    }, [setTransactions, addAuditLog, userRole]);
 
     const addExpense = useCallback((newExpenseData: Omit<Expense, 'id'>) => {
         const newExpense: Expense = { id: `EXP${Date.now()}`, ...newExpenseData };

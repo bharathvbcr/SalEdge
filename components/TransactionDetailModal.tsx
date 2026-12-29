@@ -1,5 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Transaction, Firm } from '../types.ts';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { Transaction, Firm, EInvoiceComplianceRecord, EInvoiceErrorDetail } from '../types.ts';
 import { IconDownload, IconPrint } from './icons.tsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -9,7 +9,19 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
-import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import { api, ApiError } from '../utils/api.ts';
+import {
+    generateEInvoice,
+    generateEWayBill,
+    cancelEInvoice,
+    cancelEWayBill,
+    requiresEInvoice,
+    requiresEWayBill,
+    getCancellationWindowStatus,
+    getCancelReasonLabel,
+    IRN_CANCEL_REASONS,
+    EWAY_BILL_CANCEL_REASONS,
+} from '../utils/eInvoiceService.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface TransactionDetailModalProps {
@@ -29,6 +41,12 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
     const [isGeneratingEInvoice, setIsGeneratingEInvoice] = useState(false);
     const [isGeneratingEWayBill, setIsGeneratingEWayBill] = useState(false);
+    const [isCancellingCompliance, setIsCancellingCompliance] = useState(false);
+    const [serverCompliance, setServerCompliance] = useState<EInvoiceComplianceRecord | null>(null);
+    const [localError, setLocalError] = useState<EInvoiceErrorDetail | null>(null);
+    const [cancelTarget, setCancelTarget] = useState<'irn' | 'eway' | null>(null);
+    const [cancelReasonCode, setCancelReasonCode] = useState('1');
+    const [cancelRemarks, setCancelRemarks] = useState('');
 
     const liveTransaction = useMemo(
         () => transactions.find(t => t.id === transaction.id) || transaction,
@@ -172,25 +190,128 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
 
     const amountInWords = useMemo(() => numberToIndianWords(tx.total), [tx.total]);
 
+    const fetchComplianceStatus = useCallback(async () => {
+        if (isQuotation || tx.type !== 'Sale') return;
+        try {
+            const { found, record } = await api.getEInvoiceStatus(tx.id);
+            if (found && record) {
+                setServerCompliance(record);
+            }
+        } catch {
+            // Offline or unavailable: fall back to transaction fields in app_data
+        }
+    }, [isQuotation, tx.id, tx.type]);
+
+    useEffect(() => {
+        void fetchComplianceStatus();
+    }, [fetchComplianceStatus]);
+
+    // Authoritative server compliance ledger takes precedence when present,
+    // while preserving backward compatibility with legacy app_data fields.
+    const effectiveIrn = serverCompliance?.irn ?? tx.eInvoiceIrn;
+    const effectiveAckNo = serverCompliance?.ackNo ?? tx.eInvoiceAckNo;
+    const effectiveAckDate = serverCompliance?.ackDate ?? tx.eInvoiceAckDate;
+    const effectiveEInvoiceStatus =
+        (serverCompliance && serverCompliance.eInvoiceStatus !== 'Not Generated'
+            ? serverCompliance.eInvoiceStatus
+            : tx.eInvoiceStatus) || 'Not Generated';
+    const effectiveIrnCancelReason = serverCompliance?.cancelReasonCode ?? tx.eInvoiceCancelReason;
+    const effectiveIrnCancelRemarks = serverCompliance?.cancelRemarks ?? tx.eInvoiceCancelRemarks;
+    const effectiveIrnCancelledAt = serverCompliance?.cancelledAt ?? tx.eInvoiceCancelledAt;
+
+    const effectiveEWayBillNo = serverCompliance?.eWayBillNo ?? tx.eWayBillNo;
+    const effectiveEWayBillDate = serverCompliance?.eWayBillDate ?? tx.eWayBillDate;
+    const effectiveEWayBillStatus =
+        (serverCompliance && serverCompliance.eWayBillStatus !== 'Not Generated'
+            ? serverCompliance.eWayBillStatus
+            : tx.eWayBillStatus) || 'Not Generated';
+    const effectiveEWayCancelReason = serverCompliance?.eWayCancelReasonCode ?? tx.eWayBillCancelReason;
+    const effectiveEWayCancelRemarks = serverCompliance?.eWayCancelRemarks ?? tx.eWayBillCancelRemarks;
+    const effectiveEWayCancelledAt = serverCompliance?.eWayCancelledAt ?? tx.eWayBillCancelledAt;
+
+    const irnCancelWindow = useMemo(
+        () => getCancellationWindowStatus(effectiveAckDate),
+        [effectiveAckDate]
+    );
+    const eWayCancelWindow = useMemo(
+        () => getCancellationWindowStatus(effectiveEWayBillDate),
+        [effectiveEWayBillDate]
+    );
+
+    const complianceErrors = useMemo(() => {
+        const list: EInvoiceErrorDetail[] = [];
+        if (serverCompliance?.errorHistory?.length) {
+            list.push(...serverCompliance.errorHistory);
+        } else if (serverCompliance?.lastError) {
+            list.push(serverCompliance.lastError);
+        }
+        if (localError && !list.some(e => e.timestamp === localError.timestamp && e.code === localError.code)) {
+            list.unshift(localError);
+        }
+        return list;
+    }, [serverCompliance, localError]);
+
+    const canCancelIrn =
+        !!effectiveIrn &&
+        (effectiveEInvoiceStatus === 'Generated' || effectiveEInvoiceStatus === 'MockGenerated');
+    const canCancelEWay =
+        !!effectiveEWayBillNo &&
+        (effectiveEWayBillStatus === 'Generated' || effectiveEWayBillStatus === 'MockGenerated');
+
     const handleGenerateEInvoice = async () => {
         setIsGeneratingEInvoice(true);
+        setLocalError(null);
         const mode = config.preferences.eInvoiceMode ?? 'mock';
+        const provider = config.preferences.eInvoiceGspProvider ?? 'generic';
         try {
-            updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Pending' });
-            const result = await generateEInvoice(transaction, mode);
-            updateTransactionCompliance(tx.id, {
-                eInvoiceIrn: result.irn,
-                eInvoiceAckNo: result.ackNo,
-                eInvoiceAckDate: result.ackDate,
-                eInvoiceStatus: result.status,
-            });
+            updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Pending' }, { skipAudit: true });
+            const result = await generateEInvoice(tx, mode, provider);
+            if (result.record) setServerCompliance(result.record);
+            updateTransactionCompliance(
+                tx.id,
+                {
+                    eInvoiceIrn: result.irn,
+                    eInvoiceAckNo: result.ackNo,
+                    eInvoiceAckDate: result.ackDate,
+                    eInvoiceStatus: result.status,
+                },
+                {
+                    skipAudit: mode === 'live',
+                    userRole,
+                    auditDetails: `Generated ${result.status} E-Invoice IRN ${result.irn} (Ack ${result.ackNo}) in mock mode`,
+                }
+            );
             addToast(result.status === 'MockGenerated'
                 ? 'E-Invoice generated in MOCK mode — not filed with the IRP.'
                 : 'E-Invoice IRN generated successfully!', result.status === 'MockGenerated' ? 'info' : 'success');
         } catch (e) {
             const message = e instanceof Error ? e.message : 'Unknown error';
-            updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Failed' });
-            addToast(`E-Invoice generation failed: ${message}`, 'error');
+            const apiErr = e instanceof ApiError ? e : null;
+            if (apiErr?.gspError) {
+                setLocalError(apiErr.gspError);
+            } else {
+                setLocalError({
+                    code: apiErr?.errorCode ?? 'EINVOICE_ERROR',
+                    message,
+                    provider,
+                    operation: 'generate_einvoice',
+                    timestamp: new Date().toISOString(),
+                });
+            }
+            if (mode === 'live') {
+                void fetchComplianceStatus();
+            }
+            updateTransactionCompliance(
+                tx.id,
+                { eInvoiceStatus: 'Failed' },
+                {
+                    skipAudit: mode === 'live',
+                    userRole,
+                    auditDetails: `Mock E-Invoice generation failed: ${message}`,
+                }
+            );
+            const codePrefix = apiErr?.errorCode ? `[${apiErr.errorCode}] ` : '';
+            addToast(`E-Invoice generation failed: ${codePrefix}${message}`, 'error');
         } finally {
             setIsGeneratingEInvoice(false);
         }
@@ -198,24 +319,169 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
 
     const handleGenerateEWayBill = async () => {
         setIsGeneratingEWayBill(true);
+        setLocalError(null);
         const mode = config.preferences.eInvoiceMode ?? 'mock';
+        const provider = config.preferences.eInvoiceGspProvider ?? 'generic';
         try {
-            updateTransactionCompliance(tx.id, { eWayBillStatus: 'Pending' });
-            const result = await generateEWayBill(transaction, mode);
-            updateTransactionCompliance(tx.id, {
-                eWayBillNo: result.eWayBillNo,
-                eWayBillDate: result.eWayBillDate,
-                eWayBillStatus: result.status,
-            });
+            updateTransactionCompliance(tx.id, { eWayBillStatus: 'Pending' }, { skipAudit: true });
+            const result = await generateEWayBill(tx, mode, provider);
+            if (result.record) setServerCompliance(result.record);
+            updateTransactionCompliance(
+                tx.id,
+                {
+                    eWayBillNo: result.eWayBillNo,
+                    eWayBillDate: result.eWayBillDate,
+                    eWayBillStatus: result.status,
+                },
+                {
+                    skipAudit: mode === 'live',
+                    userRole,
+                    auditDetails: `Generated ${result.status} E-Way Bill #${result.eWayBillNo} in mock mode`,
+                }
+            );
             addToast(result.status === 'MockGenerated'
                 ? 'E-Way Bill generated in MOCK mode — not filed with the portal.'
                 : 'E-Way Bill generated successfully!', result.status === 'MockGenerated' ? 'info' : 'success');
         } catch (e) {
             const message = e instanceof Error ? e.message : 'Unknown error';
-            updateTransactionCompliance(tx.id, { eWayBillStatus: 'Failed' });
-            addToast(`E-Way Bill generation failed: ${message}`, 'error');
+            const apiErr = e instanceof ApiError ? e : null;
+            if (apiErr?.gspError) {
+                setLocalError(apiErr.gspError);
+            } else {
+                setLocalError({
+                    code: apiErr?.errorCode ?? 'EWAYBILL_ERROR',
+                    message,
+                    provider,
+                    operation: 'generate_ewaybill',
+                    timestamp: new Date().toISOString(),
+                });
+            }
+            if (mode === 'live') {
+                void fetchComplianceStatus();
+            }
+            updateTransactionCompliance(
+                tx.id,
+                { eWayBillStatus: 'Failed' },
+                {
+                    skipAudit: mode === 'live',
+                    userRole,
+                    auditDetails: `Mock E-Way Bill generation failed: ${message}`,
+                }
+            );
+            const codePrefix = apiErr?.errorCode ? `[${apiErr.errorCode}] ` : '';
+            addToast(`E-Way Bill generation failed: ${codePrefix}${message}`, 'error');
         } finally {
             setIsGeneratingEWayBill(false);
+        }
+    };
+
+    const openCancelDialog = (target: 'irn' | 'eway') => {
+        setCancelTarget(target);
+        setCancelReasonCode('1');
+        setCancelRemarks('');
+    };
+
+    const handleConfirmCancel = async () => {
+        if (!cancelTarget) return;
+        const trimmedRemarks = cancelRemarks.trim();
+        if (!trimmedRemarks) {
+            addToast('Cancellation remarks are required.', 'error');
+            return;
+        }
+
+        const isMockDocument =
+            cancelTarget === 'irn'
+                ? effectiveEInvoiceStatus === 'MockGenerated'
+                : effectiveEWayBillStatus === 'MockGenerated';
+        const mode = isMockDocument ? 'mock' : (config.preferences.eInvoiceMode ?? 'mock');
+        const provider = config.preferences.eInvoiceGspProvider ?? 'generic';
+
+        setIsCancellingCompliance(true);
+        setLocalError(null);
+
+        try {
+            if (cancelTarget === 'irn') {
+                if (!effectiveIrn) throw new Error('No IRN found to cancel.');
+                const result = await cancelEInvoice(
+                    {
+                        transactionId: tx.id,
+                        irn: effectiveIrn,
+                        ackDate: effectiveAckDate,
+                        reasonCode: cancelReasonCode,
+                        remarks: trimmedRemarks,
+                    },
+                    mode,
+                    provider
+                );
+                if (result.record) setServerCompliance(result.record);
+                updateTransactionCompliance(
+                    tx.id,
+                    {
+                        eInvoiceStatus: 'Cancelled',
+                        eInvoiceCancelReason: cancelReasonCode,
+                        eInvoiceCancelRemarks: trimmedRemarks,
+                        eInvoiceCancelledAt: result.cancelDate,
+                    },
+                    {
+                        skipAudit: mode === 'live',
+                        userRole,
+                        auditDetails: `Cancelled mock E-Invoice IRN ${effectiveIrn} (Reason ${cancelReasonCode}: ${trimmedRemarks})`,
+                    }
+                );
+                addToast('E-Invoice IRN cancelled successfully.', 'success');
+            } else {
+                if (!effectiveEWayBillNo) throw new Error('No E-Way Bill number found to cancel.');
+                const result = await cancelEWayBill(
+                    {
+                        transactionId: tx.id,
+                        eWayBillNo: effectiveEWayBillNo,
+                        eWayBillDate: effectiveEWayBillDate,
+                        reasonCode: cancelReasonCode,
+                        remarks: trimmedRemarks,
+                    },
+                    mode,
+                    provider
+                );
+                if (result.record) setServerCompliance(result.record);
+                updateTransactionCompliance(
+                    tx.id,
+                    {
+                        eWayBillStatus: 'Cancelled',
+                        eWayBillCancelReason: cancelReasonCode,
+                        eWayBillCancelRemarks: trimmedRemarks,
+                        eWayBillCancelledAt: result.cancelDate,
+                    },
+                    {
+                        skipAudit: mode === 'live',
+                        userRole,
+                        auditDetails: `Cancelled mock E-Way Bill #${effectiveEWayBillNo} (Reason ${cancelReasonCode}: ${trimmedRemarks})`,
+                    }
+                );
+                addToast('E-Way Bill cancelled successfully.', 'success');
+            }
+            setCancelTarget(null);
+            setCancelRemarks('');
+        } catch (e) {
+            const message = e instanceof Error ? e.message : 'Cancellation failed';
+            const apiErr = e instanceof ApiError ? e : null;
+            if (apiErr?.gspError) {
+                setLocalError(apiErr.gspError);
+            } else {
+                setLocalError({
+                    code: apiErr?.errorCode ?? 'CANCEL_ERROR',
+                    message,
+                    provider,
+                    operation: cancelTarget === 'irn' ? 'cancel_einvoice' : 'cancel_ewaybill',
+                    timestamp: new Date().toISOString(),
+                });
+            }
+            if (mode === 'live') {
+                void fetchComplianceStatus();
+            }
+            const codePrefix = apiErr?.errorCode ? `[${apiErr.errorCode}] ` : '';
+            addToast(`Cancellation failed: ${codePrefix}${message}`, 'error');
+        } finally {
+            setIsCancellingCompliance(false);
         }
     };
 
@@ -553,36 +819,177 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
 
                         {/* E-Invoice / E-Way Bill compliance block */}
                         {!isQuotation && tx.type === 'Sale' && (
-                            <div className="mt-6 p-4 border border-dashed border-gray-300 rounded-lg print-hidden">
-                                <p className="font-bold text-xs uppercase text-gray-500 mb-2">GST Compliance</p>
+                            <div className="mt-6 p-4 border border-dashed border-gray-300 rounded-lg print-hidden space-y-4">
+                                <div className="flex items-center justify-between">
+                                    <p className="font-bold text-xs uppercase text-gray-500">GST Compliance</p>
+                                    {serverCompliance?.gspProvider && (
+                                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-gray-100 text-gray-600">
+                                            Ledger synced · {serverCompliance.gspProvider}
+                                        </span>
+                                    )}
+                                </div>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                                     <div>
                                         <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
-                                        <p className="text-gray-600">Status: <span className="font-bold">{tx.eInvoiceStatus || 'Not Generated'}</span></p>
-                                        {tx.eInvoiceIrn && (
-                                            <p className="font-mono text-[10px] break-all mt-1">IRN: {tx.eInvoiceIrn}</p>
+                                        <p className="text-gray-600">
+                                            Status:{' '}
+                                            <span className={`font-bold ${
+                                                effectiveEInvoiceStatus === 'Cancelled'
+                                                    ? 'text-red-600'
+                                                    : effectiveEInvoiceStatus === 'Failed'
+                                                        ? 'text-red-600'
+                                                        : effectiveEInvoiceStatus === 'Generated'
+                                                            ? 'text-green-700'
+                                                            : ''
+                                            }`}>
+                                                {effectiveEInvoiceStatus}
+                                            </span>
+                                        </p>
+                                        {effectiveIrn && (
+                                            <p className="font-mono text-[10px] break-all mt-1">IRN: {effectiveIrn}</p>
                                         )}
-                                        {tx.eInvoiceAckNo && (
-                                            <p className="text-gray-500">Ack: {tx.eInvoiceAckNo} ({tx.eInvoiceAckDate ? new Date(tx.eInvoiceAckDate).toLocaleDateString() : ''})</p>
+                                        {effectiveAckNo && (
+                                            <p className="text-gray-500">Ack: {effectiveAckNo} ({effectiveAckDate ? new Date(effectiveAckDate).toLocaleString() : ''})</p>
                                         )}
-                                        {(tx.eInvoiceStatus === 'MockGenerated') && (
+                                        {canCancelIrn && (
+                                            <p className={`mt-1 text-[11px] font-medium ${irnCancelWindow.canCancel ? 'text-indigo-700' : 'text-gray-500'}`}>
+                                                {irnCancelWindow.label}
+                                            </p>
+                                        )}
+                                        {effectiveEInvoiceStatus === 'Cancelled' && (
+                                            <div className="mt-1 p-2 rounded bg-red-50 text-red-800 text-[11px]">
+                                                <p className="font-semibold">Cancelled{effectiveIrnCancelledAt ? ` on ${new Date(effectiveIrnCancelledAt).toLocaleString()}` : ''}</p>
+                                                {effectiveIrnCancelReason && <p>Reason: {getCancelReasonLabel('irn', effectiveIrnCancelReason)}</p>}
+                                                {effectiveIrnCancelRemarks && <p>Remarks: {effectiveIrnCancelRemarks}</p>}
+                                            </div>
+                                        )}
+                                        {effectiveEInvoiceStatus === 'MockGenerated' && (
                                             <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
                                         )}
-                                        {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !tx.eInvoiceIrn && (
+                                        {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !effectiveIrn && (
                                             <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
                                         )}
                                     </div>
                                     <div>
                                         <p className="font-semibold text-gray-700">E-Way Bill</p>
-                                        <p className="text-gray-600">Status: <span className="font-bold">{tx.eWayBillStatus || 'Not Generated'}</span></p>
-                                        {tx.eWayBillNo && (
-                                            <p className="font-mono mt-1">No: {tx.eWayBillNo}</p>
+                                        <p className="text-gray-600">
+                                            Status:{' '}
+                                            <span className={`font-bold ${
+                                                effectiveEWayBillStatus === 'Cancelled'
+                                                    ? 'text-red-600'
+                                                    : effectiveEWayBillStatus === 'Failed'
+                                                        ? 'text-red-600'
+                                                        : effectiveEWayBillStatus === 'Generated'
+                                                            ? 'text-green-700'
+                                                            : ''
+                                            }`}>
+                                                {effectiveEWayBillStatus}
+                                            </span>
+                                        </p>
+                                        {effectiveEWayBillNo && (
+                                            <p className="font-mono mt-1">No: {effectiveEWayBillNo}</p>
                                         )}
-                                        {requiresEWayBill(tx) && !tx.eWayBillNo && (
+                                        {effectiveEWayBillDate && (
+                                            <p className="text-gray-500">Issued: {new Date(effectiveEWayBillDate).toLocaleString()}</p>
+                                        )}
+                                        {canCancelEWay && (
+                                            <p className={`mt-1 text-[11px] font-medium ${eWayCancelWindow.canCancel ? 'text-purple-700' : 'text-gray-500'}`}>
+                                                {eWayCancelWindow.label}
+                                            </p>
+                                        )}
+                                        {effectiveEWayBillStatus === 'Cancelled' && (
+                                            <div className="mt-1 p-2 rounded bg-red-50 text-red-800 text-[11px]">
+                                                <p className="font-semibold">Cancelled{effectiveEWayCancelledAt ? ` on ${new Date(effectiveEWayCancelledAt).toLocaleString()}` : ''}</p>
+                                                {effectiveEWayCancelReason && <p>Reason: {getCancelReasonLabel('eway', effectiveEWayCancelReason)}</p>}
+                                                {effectiveEWayCancelRemarks && <p>Remarks: {effectiveEWayCancelRemarks}</p>}
+                                            </div>
+                                        )}
+                                        {requiresEWayBill(tx) && !effectiveEWayBillNo && (
                                             <p className="text-amber-600 mt-1">Required for goods movement ≥ ₹50,000</p>
                                         )}
                                     </div>
                                 </div>
+
+                                {cancelTarget && (
+                                    <div className="p-3 rounded-lg border border-red-200 bg-red-50/70 space-y-3 text-xs">
+                                        <div className="flex items-center justify-between">
+                                            <p className="font-bold text-red-800">
+                                                {cancelTarget === 'irn' ? 'Cancel E-Invoice (IRN)' : 'Cancel E-Way Bill'}
+                                            </p>
+                                            <span className="text-[11px] font-medium text-red-700">
+                                                {cancelTarget === 'irn' ? irnCancelWindow.label : eWayCancelWindow.label}
+                                            </span>
+                                        </div>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block font-medium text-gray-700 mb-1">NIC Reason Code</label>
+                                                <select
+                                                    value={cancelReasonCode}
+                                                    onChange={e => setCancelReasonCode(e.target.value)}
+                                                    className="w-full rounded border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-800"
+                                                >
+                                                    {(cancelTarget === 'irn' ? IRN_CANCEL_REASONS : EWAY_BILL_CANCEL_REASONS).map(r => (
+                                                        <option key={r.code} value={r.code}>{r.label}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block font-medium text-gray-700 mb-1">Remarks (mandatory)</label>
+                                                <input
+                                                    type="text"
+                                                    maxLength={100}
+                                                    value={cancelRemarks}
+                                                    onChange={e => setCancelRemarks(e.target.value)}
+                                                    placeholder="e.g. Wrong GSTIN entered on invoice"
+                                                    className="w-full rounded border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-800"
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="flex justify-end gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => setCancelTarget(null)}
+                                                disabled={isCancellingCompliance}
+                                                className="px-3 py-1.5 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                                            >
+                                                Back
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleConfirmCancel}
+                                                disabled={isCancellingCompliance || !cancelRemarks.trim()}
+                                                className="px-3 py-1.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
+                                            >
+                                                {isCancellingCompliance ? 'Cancelling…' : 'Confirm Cancellation'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {complianceErrors.length > 0 && (
+                                    <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/70 space-y-2 text-xs">
+                                        <p className="font-bold text-amber-900 uppercase text-[11px]">
+                                            NIC / GSP Rejection & Error History ({complianceErrors.length})
+                                        </p>
+                                        <ul className="space-y-1.5 max-h-36 overflow-y-auto">
+                                            {complianceErrors.map((err, idx) => (
+                                                <li key={`${err.timestamp}-${err.code}-${idx}`} className="border-b border-amber-200/70 last:border-b-0 pb-1 last:pb-0">
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        <span className="font-mono font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px]">
+                                                            {err.code}
+                                                        </span>
+                                                        <span className="text-gray-800 font-medium">{err.message}</span>
+                                                    </div>
+                                                    <p className="text-[10px] text-gray-500 mt-0.5">
+                                                        {err.provider ? `${err.provider} · ` : ''}
+                                                        {err.operation ? `${err.operation} · ` : ''}
+                                                        {new Date(err.timestamp).toLocaleString()}
+                                                    </p>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
                             </div>
                         )}
                     </div>
@@ -604,19 +1011,41 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                     <button
                                         type="button"
                                         onClick={handleGenerateEInvoice}
-                                        disabled={isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
+                                        disabled={isGeneratingEInvoice || effectiveEInvoiceStatus === 'Generated'}
                                         className="btn-sm btn-indigo disabled:opacity-50"
                                     >
-                                        {isGeneratingEInvoice ? 'Generating IRN...' : tx.eInvoiceIrn ? 'IRN Generated' : 'Generate E-Invoice'}
+                                        {isGeneratingEInvoice ? 'Generating IRN...' : effectiveEInvoiceStatus === 'Generated' ? 'IRN Generated' : 'Generate E-Invoice'}
                                     </button>
+                                    {canCancelIrn && (
+                                        <button
+                                            type="button"
+                                            onClick={() => openCancelDialog('irn')}
+                                            disabled={isCancellingCompliance || !irnCancelWindow.canCancel}
+                                            title={irnCancelWindow.label}
+                                            className="btn-sm btn-danger disabled:opacity-50"
+                                        >
+                                            Cancel E-Invoice
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={handleGenerateEWayBill}
-                                        disabled={isGeneratingEWayBill || tx.eWayBillStatus === 'Generated'}
+                                        disabled={isGeneratingEWayBill || effectiveEWayBillStatus === 'Generated'}
                                         className="btn-sm btn-purple disabled:opacity-50"
                                     >
-                                        {isGeneratingEWayBill ? 'Generating...' : tx.eWayBillNo ? 'E-Way Generated' : 'Generate E-Way Bill'}
+                                        {isGeneratingEWayBill ? 'Generating...' : effectiveEWayBillStatus === 'Generated' ? 'E-Way Generated' : 'Generate E-Way Bill'}
                                     </button>
+                                    {canCancelEWay && (
+                                        <button
+                                            type="button"
+                                            onClick={() => openCancelDialog('eway')}
+                                            disabled={isCancellingCompliance || !eWayCancelWindow.canCancel}
+                                            title={eWayCancelWindow.label}
+                                            className="btn-sm btn-danger disabled:opacity-50"
+                                        >
+                                            Cancel E-Way Bill
+                                        </button>
+                                    )}
                                 </>
                             )}
                             {onDelete && (

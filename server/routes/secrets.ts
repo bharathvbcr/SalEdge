@@ -1,10 +1,16 @@
 import { Request, Response } from 'express';
 import { getData, setData } from '../db.js';
+import { validateGspUrl, SsrfValidationError, type DnsLookupFn } from '../services/gsp/ssrf.js';
 
 const SECRET_NAMES = new Set(['geminiApiKey', 'eInvoiceApiKey', 'eInvoiceGspUrl']);
 const SECRETS_KEY = '_secrets';
 
 type SecretsMap = Record<string, string>;
+
+let customLookupForTest: DnsLookupFn | undefined;
+export function setSecretUrlLookupForTest(lookup?: DnsLookupFn): void {
+    customLookupForTest = lookup;
+}
 
 function readSecrets(): SecretsMap {
     return (getData<SecretsMap>(SECRETS_KEY)?.value) || {};
@@ -25,7 +31,7 @@ function mask(value: string): string {
 }
 
 /** Admin-only: store a server-side secret. Values never leave the server again unmasked. */
-export function putSecretHandler(req: Request, res: Response): void {
+export async function putSecretHandler(req: Request, res: Response): Promise<void> {
     const { name } = req.params;
     if (!SECRET_NAMES.has(name)) {
         res.status(400).json({ error: `Unknown secret name. Allowed: ${[...SECRET_NAMES].join(', ')}` });
@@ -38,11 +44,24 @@ export function putSecretHandler(req: Request, res: Response): void {
         return;
     }
 
+    const trimmed = value.trim();
+
+    if (name === 'eInvoiceGspUrl' && trimmed) {
+        try {
+            await validateGspUrl(trimmed, customLookupForTest ? { lookup: customLookupForTest } : undefined);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Invalid GSP endpoint URL.';
+            const code = err instanceof SsrfValidationError ? err.code : 'INVALID_URL';
+            res.status(400).json({ error: message, code });
+            return;
+        }
+    }
+
     const secrets = readSecrets();
-    if (!value.trim()) {
+    if (!trimmed) {
         delete secrets[name];
     } else {
-        secrets[name] = value.trim();
+        secrets[name] = trimmed;
     }
     writeSecrets(secrets);
 

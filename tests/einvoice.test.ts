@@ -13,6 +13,9 @@ import assert from 'node:assert/strict';
 import {
     generateEInvoice,
     generateEWayBill,
+    cancelEInvoice,
+    cancelEWayBill,
+    getCancellationWindowStatus,
     requiresEInvoice,
     requiresEWayBill,
     isValidIrn,
@@ -98,5 +101,50 @@ describe('applicability rules', () => {
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 49999 }), false);
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 50000 }), true);
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 99999, type: 'Return' as const }), false);
+    });
+});
+
+describe('cancellation helpers and 24-hour window', () => {
+    it('enforces 24-hour cancellation window accurately', () => {
+        const recent = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+        const expired = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+
+        const recentWin = getCancellationWindowStatus(recent);
+        assert.equal(recentWin.canCancel, true);
+        assert.match(recentWin.label, /left to cancel/);
+
+        const expiredWin = getCancellationWindowStatus(expired);
+        assert.equal(expiredWin.canCancel, false);
+        assert.match(expiredWin.label, /expired/i);
+    });
+
+    it('cancels mock IRN and E-Way Bill when reason and remarks are provided', async () => {
+        const irn = 'b'.repeat(64);
+        const now = new Date().toISOString();
+        const irnRes = await cancelEInvoice(
+            { transactionId: baseTransaction.id, irn, ackDate: now, reasonCode: '2', remarks: 'Wrong GSTIN' },
+            'mock'
+        );
+        assert.equal(irnRes.status, 'Cancelled');
+        assert.equal(irnRes.irn, irn);
+
+        const ewbRes = await cancelEWayBill(
+            { transactionId: baseTransaction.id, eWayBillNo: '123456789012', eWayBillDate: now, reasonCode: '1', remarks: 'Duplicate entry' },
+            'mock'
+        );
+        assert.equal(ewbRes.status, 'Cancelled');
+        assert.equal(ewbRes.eWayBillNo, '123456789012');
+    });
+
+    it('rejects cancellation when remarks are empty or 24-hour window expired', async () => {
+        const expired = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString();
+        await assert.rejects(
+            () => cancelEInvoice({ transactionId: baseTransaction.id, irn: 'b'.repeat(64), ackDate: expired, reasonCode: '1', remarks: 'Late' }, 'mock'),
+            /24 hours/i
+        );
+        await assert.rejects(
+            () => cancelEInvoice({ transactionId: baseTransaction.id, irn: 'b'.repeat(64), ackDate: new Date().toISOString(), reasonCode: '1', remarks: '   ' }, 'mock'),
+            /remarks/i
+        );
     });
 });
