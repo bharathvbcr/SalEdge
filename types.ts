@@ -340,6 +340,7 @@ export interface MonthlyClose {
     id: string;
     year: number;
     month: number;
+    firmId?: string;
     snapshot: PeriodSummarySnapshot;
     notes?: string;
     closedAt: string;
@@ -357,6 +358,7 @@ export interface MonthlyBreakdownRow {
 export interface YearlyClose {
     id: string;
     year: number;
+    firmId?: string;
     snapshot: PeriodSummarySnapshot;
     monthlyBreakdown: MonthlyBreakdownRow[];
     notes?: string;
@@ -618,8 +620,8 @@ export interface InventoryLog {
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED' | 'PERIOD_CLOSE' | 'PERIOD_CLOSE_UPDATE' | 'PERIOD_REOPEN';
+    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database' | 'PeriodClose';
     entityId: string;
     userRole: UserRole;
     details: string;

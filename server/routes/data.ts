@@ -9,8 +9,119 @@ import {
     createDataSnapshot,
     listBackups,
     backupDatabase,
+    findBlockingPeriodClose,
+    normalizeImportedPeriodClose,
+    replacePeriodClosesByType,
+    clearAllPeriodCloses,
+    type PeriodCloseType,
+    type PeriodCloseInput,
+    type PeriodCloseLockInfo,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
+
+const LOCKED_COLLECTION_KEYS = new Set([
+    'transactions',
+    'expenses',
+    'purchases',
+    'paymentVouchers',
+]);
+
+const CLOSE_IMPORT_KEYS: Record<string, PeriodCloseType> = {
+    dailyCloses: 'daily',
+    monthlyCloses: 'monthly',
+    yearlyCloses: 'yearly',
+};
+
+function findCollectionPeriodLock(key: string, prevValue: unknown, nextValue: unknown): PeriodCloseLockInfo | null {
+    if (!LOCKED_COLLECTION_KEYS.has(key)) return null;
+
+    const prevItems = Array.isArray(prevValue) ? prevValue : [];
+    const nextItems = Array.isArray(nextValue) ? nextValue : [];
+    const isFirmScoped = key !== 'expenses';
+
+    const toRecord = (item: unknown): Record<string, unknown> | null =>
+        item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null;
+
+    const prevById = new Map<string, Record<string, unknown>>();
+    const unkeyedChecks: Array<{ date: string; firmId?: string }> = [];
+
+    for (const raw of prevItems) {
+        const rec = toRecord(raw);
+        if (!rec) continue;
+        if (typeof rec.id === 'string' && rec.id) {
+            prevById.set(rec.id, rec);
+        } else if (typeof rec.date === 'string') {
+            unkeyedChecks.push({
+                date: rec.date,
+                firmId: isFirmScoped && typeof rec.firmId === 'string' ? rec.firmId : undefined,
+            });
+        }
+    }
+
+    const checks: Array<{ date: string; firmId?: string }> = [...unkeyedChecks];
+    const seenNextIds = new Set<string>();
+
+    for (const raw of nextItems) {
+        const rec = toRecord(raw);
+        if (!rec) continue;
+        const id = typeof rec.id === 'string' && rec.id ? rec.id : null;
+        if (!id) {
+            if (typeof rec.date === 'string') {
+                checks.push({
+                    date: rec.date,
+                    firmId: isFirmScoped && typeof rec.firmId === 'string' ? rec.firmId : undefined,
+                });
+            }
+            continue;
+        }
+        seenNextIds.add(id);
+        const prev = prevById.get(id);
+        if (!prev) {
+            // Created item
+            if (typeof rec.date === 'string') {
+                checks.push({
+                    date: rec.date,
+                    firmId: isFirmScoped && typeof rec.firmId === 'string' ? rec.firmId : undefined,
+                });
+            }
+        } else if (JSON.stringify(prev) !== JSON.stringify(rec)) {
+            // Modified item: check both old and new date/firm
+            if (typeof prev.date === 'string') {
+                checks.push({
+                    date: prev.date,
+                    firmId: isFirmScoped && typeof prev.firmId === 'string' ? prev.firmId : undefined,
+                });
+            }
+            if (typeof rec.date === 'string') {
+                checks.push({
+                    date: rec.date,
+                    firmId: isFirmScoped && typeof rec.firmId === 'string' ? rec.firmId : undefined,
+                });
+            }
+        }
+    }
+
+    // Deleted items
+    for (const [id, prev] of prevById.entries()) {
+        if (!seenNextIds.has(id) && typeof prev.date === 'string') {
+            checks.push({
+                date: prev.date,
+                firmId: isFirmScoped && typeof prev.firmId === 'string' ? prev.firmId : undefined,
+            });
+        }
+    }
+
+    const checkedKeys = new Set<string>();
+    for (const check of checks) {
+        const dedupeKey = `${check.date.slice(0, 10)}|${check.firmId ?? ''}`;
+        if (checkedKeys.has(dedupeKey)) continue;
+        checkedKeys.add(dedupeKey);
+        const lock = findBlockingPeriodClose(check.date, check.firmId);
+        if (lock) return lock;
+    }
+
+    return null;
+}
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -61,6 +172,23 @@ export function putDataHandler(req: Request, res: Response): void {
     const body = req.body as { value?: unknown; version?: number; data?: unknown };
     const value = body.value !== undefined ? body.value : body;
 
+    if (LOCKED_COLLECTION_KEYS.has(key)) {
+        const current = getData(key);
+        const lock = findCollectionPeriodLock(key, current?.value, value);
+        if (lock) {
+            const scopeDesc = lock.firmId ? `, firm ${lock.firmId}` : '';
+            res.status(423).json({
+                error: `Cannot modify ${key}: period is locked by ${lock.periodType} close (${lock.periodKey}${scopeDesc}).`,
+                locked: true,
+                lock,
+                key,
+                version: current?.version,
+                data: current?.value,
+            });
+            return;
+        }
+    }
+
     if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
         // Optimistic concurrency is mandatory: a write without the current
         // version may only create a brand-new key.
@@ -100,32 +228,48 @@ export function bulkImportHandler(req: Request, res: Response): void {
     }
 
     const filtered: Record<string, unknown> = {};
+    const closeImports: Partial<Record<PeriodCloseType, PeriodCloseInput[]>> = {};
+    const importedKeys: string[] = [];
+
     for (const [key, value] of Object.entries(data)) {
         if (ALLOWED_KEYS.has(key)) {
             filtered[key] = value;
+            importedKeys.push(key);
+        } else if (key in CLOSE_IMPORT_KEYS && Array.isArray(value)) {
+            const periodType = CLOSE_IMPORT_KEYS[key];
+            closeImports[periodType] = value
+                .map(item => normalizeImportedPeriodClose(periodType, item))
+                .filter((item): item is PeriodCloseInput => item !== null);
+            importedKeys.push(key);
         }
     }
 
-    if (Object.keys(filtered).length === 0) {
+    if (importedKeys.length === 0) {
         res.status(400).json({ error: 'No valid data keys in import' });
         return;
     }
 
-    // Safety net: snapshot current books before overwriting anything.
+    // Safety net: snapshot current books (including period closes) before overwriting anything.
     const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
-    setBulkData(filtered);
+    if (Object.keys(filtered).length > 0) {
+        setBulkData(filtered);
+    }
+    for (const [periodType, rows] of Object.entries(closeImports) as Array<[PeriodCloseType, PeriodCloseInput[]]>) {
+        replacePeriodClosesByType(periodType, rows);
+    }
+
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
         role: req.user?.role ?? 'system',
         action: 'DATA_IMPORT',
         entityType: 'AppData',
-        entityId: Object.keys(filtered).join(','),
-        details: `Imported ${Object.keys(filtered).length} collection(s); prior state saved to ${snapshotKey}`,
+        entityId: importedKeys.join(','),
+        details: `Imported ${importedKeys.length} collection(s); prior state saved to ${snapshotKey}`,
     });
 
-    res.json({ ok: true, imported: Object.keys(filtered), snapshotKey });
+    res.json({ ok: true, imported: importedKeys, snapshotKey });
 }
 
 export function resetDataHandler(req: Request, res: Response): void {
@@ -137,6 +281,7 @@ export function resetDataHandler(req: Request, res: Response): void {
 
     const snapshotKey = createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
     clearAllData();
+    clearAllPeriodCloses();
 
     appendAuditLog({
         userId: req.user?.userId,
@@ -144,7 +289,7 @@ export function resetDataHandler(req: Request, res: Response): void {
         role: req.user?.role ?? 'system',
         action: 'DATA_RESET',
         entityType: 'AppData',
-        details: `All collections cleared; prior state saved to ${snapshotKey}`,
+        details: `All collections and period closes cleared; prior state saved to ${snapshotKey}`,
     });
 
     res.json({ ok: true, snapshotKey });

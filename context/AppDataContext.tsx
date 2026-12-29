@@ -2,7 +2,8 @@
 
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
-import { api } from '../utils/api.ts';
+import { api, PERIOD_LOCKED_EVENT } from '../utils/api.ts';
+import { findClientPeriodLock, formatPeriodLockMessage, normalizeFirmScope } from '../utils/periodLocks.ts';
 import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
@@ -37,38 +38,38 @@ interface AppDataContextType {
     addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
     updateServiceJob: (updatedJob: ServiceJob) => void;
     transactions: Transaction[];
-    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
-    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => void;
+    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction | null;
+    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => boolean;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
-    updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
+    updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => boolean;
     warrantyLogs: WarrantyLog[];
     expenses: Expense[];
-    addExpense: (newExpense: Omit<Expense, 'id'>) => void;
-    updateExpense: (updatedExpense: Expense) => void;
-    deleteExpense: (expenseId: string) => void;
+    addExpense: (newExpense: Omit<Expense, 'id'>) => boolean;
+    updateExpense: (updatedExpense: Expense) => boolean;
+    deleteExpense: (expenseId: string) => boolean;
     inventoryLogs: InventoryLog[];
     purchases: Purchase[];
-    addPurchase: (newPurchase: Omit<Purchase, 'id'>) => void;
+    addPurchase: (newPurchase: Omit<Purchase, 'id'>) => boolean;
     importPurchases: (drafts: Omit<Purchase, 'id'>[]) => number;
-    updatePurchase: (updatedPurchase: Purchase) => void;
+    updatePurchase: (updatedPurchase: Purchase) => boolean;
     deletePurchase: (purchaseId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     purchaseInvoiceQueue: PurchaseInvoiceUpload[];
     addPurchaseInvoiceUpload: (upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => string;
     removePurchaseInvoiceUpload: (uploadId: string) => void;
     paymentVouchers: PaymentVoucher[];
-    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => void;
-    deletePaymentVoucher: (id: string) => void;
+    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => boolean;
+    deletePaymentVoucher: (id: string) => boolean;
     auditLogs: AuditLog[];
     dailyCloses: DailyClose[];
-    saveDailyClose: (close: Omit<DailyClose, 'id' | 'closedAt'>) => DailyClose;
-    reopenDailyClose: (date: string, firmId?: string) => void;
+    saveDailyClose: (close: Omit<DailyClose, 'id' | 'closedAt'>) => Promise<DailyClose | null>;
+    reopenDailyClose: (date: string, firmId?: string, reason?: string) => Promise<boolean>;
     monthlyCloses: MonthlyClose[];
-    saveMonthlyClose: (close: Omit<MonthlyClose, 'id' | 'closedAt'>) => MonthlyClose;
-    reopenMonthlyClose: (year: number, month: number) => void;
+    saveMonthlyClose: (close: Omit<MonthlyClose, 'id' | 'closedAt'>) => Promise<MonthlyClose | null>;
+    reopenMonthlyClose: (year: number, month: number, firmId?: string, reason?: string) => Promise<boolean>;
     yearlyCloses: YearlyClose[];
-    saveYearlyClose: (close: Omit<YearlyClose, 'id' | 'closedAt'>) => YearlyClose;
-    reopenYearlyClose: (year: number) => void;
+    saveYearlyClose: (close: Omit<YearlyClose, 'id' | 'closedAt'>) => Promise<YearlyClose | null>;
+    reopenYearlyClose: (year: number, firmId?: string, reason?: string) => Promise<boolean>;
 }
 
 const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
@@ -89,34 +90,72 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const [purchases, setPurchases, purLoading] = useApiStorage<Purchase[]>('purchases', []);
     const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', []);
     const [paymentVouchers, setPaymentVouchers, vchLoading] = useApiStorage<PaymentVoucher[]>('paymentVouchers', []);
-    const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', []);
-    const [monthlyCloses, setMonthlyCloses, mcLoading] = useApiStorage<MonthlyClose[]>('monthlyCloses', []);
-    const [yearlyCloses, setYearlyCloses, ycLoading] = useApiStorage<YearlyClose[]>('yearlyCloses', []);
+    const [dailyCloses, setDailyCloses] = useState<DailyClose[]>([]);
+    const [monthlyCloses, setMonthlyCloses] = useState<MonthlyClose[]>([]);
+    const [yearlyCloses, setYearlyCloses] = useState<YearlyClose[]>([]);
+    const [closesLoading, setClosesLoading] = useState(true);
+
+    const refreshCloses = useCallback(async () => {
+        try {
+            const res = await api.listCloses();
+            setDailyCloses(res.dailyCloses || []);
+            setMonthlyCloses(res.monthlyCloses || []);
+            setYearlyCloses(res.yearlyCloses || []);
+        } catch (err) {
+            console.error('Failed to load period closes:', err);
+        } finally {
+            setClosesLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshCloses();
+    }, [refreshCloses]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const onRefresh = () => void refreshCloses();
+        window.addEventListener(PERIOD_LOCKED_EVENT, onRefresh);
+        window.addEventListener('focus', onRefresh);
+        return () => {
+            window.removeEventListener(PERIOD_LOCKED_EVENT, onRefresh);
+            window.removeEventListener('focus', onRefresh);
+        };
+    }, [refreshCloses]);
 
     // Audit trail lives server-side in an append-only table (tamper-proof,
     // survives Reset App). Local state is a display cache hydrated from it.
     const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-    useEffect(() => {
+    const refreshAuditLogs = useCallback(async () => {
         if (userRole !== 'admin') return;
-        let cancelled = false;
-        api.getAuditLogs(MAX_AUDIT_LOGS_DISPLAYED)
-            .then(({ entries }) => {
-                if (cancelled) return;
-                setAuditLogs(entries.map(e => ({
-                    id: e.id,
-                    date: e.date,
-                    action: e.action as AuditLog['action'],
-                    entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
-                    entityId: e.entityId || '',
-                    userRole: (e.userRole || 'staff') as AuditLog['userRole'],
-                    details: e.details || '',
-                })));
-            })
-            .catch(() => { /* viewer falls back to "no entries" */ });
-        return () => { cancelled = true; };
+        try {
+            const { entries } = await api.getAuditLogs(MAX_AUDIT_LOGS_DISPLAYED);
+            setAuditLogs(entries.map(e => ({
+                id: e.id,
+                date: e.date,
+                action: e.action as AuditLog['action'],
+                entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
+                entityId: e.entityId || '',
+                userRole: (e.userRole || 'staff') as AuditLog['userRole'],
+                details: e.details || '',
+            })));
+        } catch { /* viewer falls back to "no entries" */ }
     }, [userRole]);
 
-    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading;
+    useEffect(() => {
+        void refreshAuditLogs();
+    }, [refreshAuditLogs]);
+
+    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || closesLoading;
+
+    const assertPeriodOpen = useCallback((date: string, firmId: string | undefined, actionLabel: string): boolean => {
+        const lock = findClientPeriodLock(date, firmId, { dailyCloses, monthlyCloses, yearlyCloses });
+        if (lock) {
+            addToast(formatPeriodLockMessage(lock, actionLabel), 'error');
+            return false;
+        }
+        return true;
+    }, [dailyCloses, monthlyCloses, yearlyCloses, addToast]);
 
     // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes.
     // SalesForm used to persist returns with negative total/tax/item prices,
@@ -426,7 +465,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
     }, [setWarrantyLogs]);
 
-    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction => {
+    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction | null => {
+        if (!assertPeriodOpen(newTransactionData.date, newTransactionData.firmId, 'record transaction')) {
+            return null;
+        }
         const newTransaction: Transaction = { ...newTransactionData, id: `TRN${Date.now()}` };
         const isReturn = newTransaction.type === 'Return';
 
@@ -492,9 +534,15 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
         setTransactions(prev => [newTransaction, ...prev]);
         return newTransaction;
-    }, [inventory, setInventory, setTransactions, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [assertPeriodOpen, inventory, setInventory, setTransactions, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
 
-    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>) => {
+    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>): boolean => {
+        if (!assertPeriodOpen(originalTransaction.date, originalTransaction.firmId, 'edit transaction')) {
+            return false;
+        }
+        if (!assertPeriodOpen(updatedTransactionData.date, updatedTransactionData.firmId, 'move transaction into closed period')) {
+            return false;
+        }
         const wasQuotation = originalTransaction.status === 'Quotation';
         const isNowSale = updatedTransactionData.status === 'Paid' || updatedTransactionData.status === 'Due';
 
@@ -541,7 +589,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (isNowSale && updatedTransaction.type !== 'Return') manageWarrantyLogs(updatedTransaction);
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, manageWarrantyLogs, getProductName, addToast]);
+        return true;
+    }, [assertPeriodOpen, inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, manageWarrantyLogs, getProductName, addToast]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
@@ -602,6 +651,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return false;
         }
 
+        if (!assertPeriodOpen(transaction.date, transaction.firmId, 'delete transaction')) {
+            return false;
+        }
+
         if (!skipConfirm) return false;
 
         reverseTransactionStock(transaction);
@@ -619,29 +672,57 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         addToast('Transaction deleted.', 'warning');
         return true;
-    }, [transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+    }, [assertPeriodOpen, transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
 
-    const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
+    const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>): boolean => {
+        const existing = transactions.find(t => t.id === transactionId);
+        if (!existing) return false;
+        if (!assertPeriodOpen(existing.date, existing.firmId, 'update transaction compliance')) {
+            return false;
+        }
+        if (updates.date || updates.firmId) {
+            if (!assertPeriodOpen(updates.date ?? existing.date, updates.firmId ?? existing.firmId, 'update transaction compliance')) {
+                return false;
+            }
+        }
         setTransactions(prev => prev.map(t =>
             t.id === transactionId ? { ...t, ...updates } : t
         ));
-    }, [setTransactions]);
+        return true;
+    }, [assertPeriodOpen, transactions, setTransactions]);
 
-    const addExpense = useCallback((newExpenseData: Omit<Expense, 'id'>) => {
+    const addExpense = useCallback((newExpenseData: Omit<Expense, 'id'>): boolean => {
+        if (!assertPeriodOpen(newExpenseData.date, undefined, 'record expense')) {
+            return false;
+        }
         const newExpense: Expense = { id: `EXP${Date.now()}`, ...newExpenseData };
         setExpenses(prev => [newExpense, ...prev].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
         addToast('Expense recorded successfully!', 'success');
-    }, [setExpenses, addToast]);
+        return true;
+    }, [assertPeriodOpen, setExpenses, addToast]);
 
-    const updateExpense = useCallback((updatedExpense: Expense) => {
+    const updateExpense = useCallback((updatedExpense: Expense): boolean => {
+        const original = expenses.find(e => e.id === updatedExpense.id);
+        if (original && !assertPeriodOpen(original.date, undefined, 'edit expense')) {
+            return false;
+        }
+        if (!assertPeriodOpen(updatedExpense.date, undefined, 'edit expense')) {
+            return false;
+        }
         setExpenses(prev => prev.map(exp => exp.id === updatedExpense.id ? updatedExpense : exp));
         addToast(`Expense ${updatedExpense.id} updated!`, 'info');
-    }, [setExpenses, addToast]);
+        return true;
+    }, [assertPeriodOpen, expenses, setExpenses, addToast]);
 
-    const deleteExpense = useCallback((expenseId: string) => {
+    const deleteExpense = useCallback((expenseId: string): boolean => {
+        const original = expenses.find(e => e.id === expenseId);
+        if (original && !assertPeriodOpen(original.date, undefined, 'delete expense')) {
+            return false;
+        }
         setExpenses(prev => prev.filter(exp => exp.id !== expenseId));
         addToast('Expense deleted!', 'warning');
-    }, [setExpenses, addToast]);
+        return true;
+    }, [assertPeriodOpen, expenses, setExpenses, addToast]);
 
     const findBatchesForPurchaseItem = (purchase: Purchase, item: PurchaseItem, currentInventory: InventoryItem[]): InventoryItem[] => {
         if (item.serialNumbers && item.serialNumbers.length > 0) {
@@ -774,7 +855,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         original.date !== updated.date ||
         !purchaseItemsEqual(original.items, updated.items);
 
-    const addPurchase = useCallback((newPurchase: Omit<Purchase, 'id'>) => {
+    const addPurchase = useCallback((newPurchase: Omit<Purchase, 'id'>): boolean => {
+        if (!assertPeriodOpen(newPurchase.date, newPurchase.firmId, 'record purchase')) {
+            return false;
+        }
         const purchase: Purchase = { ...newPurchase, id: `PUR${Date.now()}` };
         setPurchases(prev => [purchase, ...prev]);
 
@@ -782,10 +866,16 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             applyPurchaseStock(purchase);
         }
         addToast('Purchase invoice recorded and stock added!', 'success');
-    }, [setPurchases, applyPurchaseStock, addToast]);
+        return true;
+    }, [assertPeriodOpen, setPurchases, applyPurchaseStock, addToast]);
 
     const importPurchases = useCallback((drafts: Omit<Purchase, 'id'>[]) => {
         if (drafts.length === 0) return 0;
+        for (const draft of drafts) {
+            if (!assertPeriodOpen(draft.date, draft.firmId, 'import purchase')) {
+                return 0;
+            }
+        }
         const imported: Purchase[] = drafts.map((draft, idx) => ({
             ...draft,
             id: `PUR${Date.now()}-${idx}`,
@@ -794,7 +884,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         imported.filter(p => p.status === 'Received').forEach(applyPurchaseStock);
         addToast(`Imported ${imported.length} purchase bill${imported.length === 1 ? '' : 's'}.`, 'success');
         return imported.length;
-    }, [setPurchases, applyPurchaseStock, addToast]);
+    }, [assertPeriodOpen, setPurchases, applyPurchaseStock, addToast]);
 
     const addPurchaseInvoiceUpload = useCallback((upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => {
         const entry: PurchaseInvoiceUpload = {
@@ -811,17 +901,23 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setPurchaseInvoiceQueue(prev => prev.filter(item => item.id !== uploadId));
     }, [setPurchaseInvoiceQueue]);
 
-    const updatePurchase = useCallback((updatedPurchase: Purchase) => {
+    const updatePurchase = useCallback((updatedPurchase: Purchase): boolean => {
         const original = purchases.find(p => p.id === updatedPurchase.id);
         if (!original) {
             addToast('Purchase not found.', 'error');
-            return;
+            return false;
+        }
+        if (!assertPeriodOpen(original.date, original.firmId, 'edit purchase')) {
+            return false;
+        }
+        if (!assertPeriodOpen(updatedPurchase.date, updatedPurchase.firmId, 'move purchase into closed period')) {
+            return false;
         }
 
         const stockAffecting = isStockAffectingPurchaseChange(original, updatedPurchase);
 
         if (original.status === 'Received' && stockAffecting) {
-            if (!revertPurchaseStock(original)) return;
+            if (!revertPurchaseStock(original)) return false;
         }
 
         setPurchases(prev => prev.map(p => p.id === updatedPurchase.id ? updatedPurchase : p));
@@ -831,12 +927,17 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
 
         addToast('Purchase details updated', 'info');
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
+        return true;
+    }, [assertPeriodOpen, purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
 
     const deletePurchase = useCallback((purchaseId: string, userRole: UserRole, skipConfirm = false): boolean => {
         const purchase = purchases.find(p => p.id === purchaseId);
         if (!purchase) {
             addToast('Purchase not found.', 'error');
+            return false;
+        }
+
+        if (!assertPeriodOpen(purchase.date, purchase.firmId, 'delete purchase')) {
             return false;
         }
 
@@ -862,75 +963,160 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         });
         addToast('Purchase deleted.', 'warning');
         return true;
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
+    }, [assertPeriodOpen, purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
 
-    const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>) => {
+    const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>): boolean => {
+        if (!assertPeriodOpen(voucher.date, voucher.firmId, 'record payment voucher')) {
+            return false;
+        }
         const newVoucher: PaymentVoucher = { ...voucher, id: `VCH${Date.now()}` };
         setPaymentVouchers(prev => [newVoucher, ...prev]);
         addToast(voucher.type === 'Receipt' ? 'Payment received!' : 'Payment made!', 'success');
-    }, [setPaymentVouchers, addToast]);
+        return true;
+    }, [assertPeriodOpen, setPaymentVouchers, addToast]);
 
-    const deletePaymentVoucher = useCallback((id: string) => {
+    const deletePaymentVoucher = useCallback((id: string): boolean => {
+        const voucher = paymentVouchers.find(v => v.id === id);
+        if (voucher && !assertPeriodOpen(voucher.date, voucher.firmId, 'delete payment voucher')) {
+            return false;
+        }
         setPaymentVouchers(prev => prev.filter(v => v.id !== id));
         addToast('Voucher deleted', 'warning');
-    }, [setPaymentVouchers, addToast]);
+        return true;
+    }, [assertPeriodOpen, paymentVouchers, setPaymentVouchers, addToast]);
 
-    const saveDailyClose = useCallback((close: Omit<DailyClose, 'id' | 'closedAt'>): DailyClose => {
-        const entry: DailyClose = {
-            ...close,
-            id: `DC-${Date.now()}`,
-            closedAt: new Date().toISOString(),
-        };
-        setDailyCloses(prev => {
-            const filtered = prev.filter(c => !(c.date === close.date && (c.firmId || 'all') === (close.firmId || 'all')));
-            return [entry, ...filtered];
-        });
-        addToast(`Day closed for ${new Date(close.date).toLocaleDateString('en-IN')}`, 'success');
-        return entry;
-    }, [setDailyCloses, addToast]);
+    const saveDailyClose = useCallback(async (close: Omit<DailyClose, 'id' | 'closedAt'>): Promise<DailyClose | null> => {
+        try {
+            const { close: saved } = await api.saveClose<DailyClose>({
+                periodType: 'daily',
+                date: close.date,
+                firmId: close.firmId,
+                expectedCash: close.expectedCash,
+                countedCash: close.countedCash,
+                countedUpi: close.countedUpi,
+                countedCard: close.countedCard,
+                variance: close.variance,
+                notes: close.notes,
+                snapshot: close.snapshot,
+            });
+            const targetScope = normalizeFirmScope(saved.firmId);
+            setDailyCloses(prev => [
+                saved,
+                ...prev.filter(c => !(c.id === saved.id || (c.date === saved.date && normalizeFirmScope(c.firmId) === targetScope))),
+            ]);
+            void refreshAuditLogs();
+            addToast(`Day closed for ${new Date(close.date).toLocaleDateString('en-IN')}`, 'success');
+            return saved;
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to save daily close', 'error');
+            return null;
+        }
+    }, [addToast, refreshAuditLogs]);
 
-    const reopenDailyClose = useCallback((date: string, firmId?: string) => {
-        setDailyCloses(prev => prev.filter(c => !(c.date === date && (c.firmId || 'all') === (firmId || 'all'))));
-        addToast(`Reopened ${new Date(date).toLocaleDateString('en-IN')} for edits`, 'info');
-    }, [setDailyCloses, addToast]);
+    const reopenDailyClose = useCallback(async (date: string, firmId?: string, reason?: string): Promise<boolean> => {
+        const targetScope = normalizeFirmScope(firmId);
+        const existing = dailyCloses.find(c => c.date === date && normalizeFirmScope(c.firmId) === targetScope);
+        if (!existing) {
+            addToast('Daily close record not found.', 'error');
+            return false;
+        }
+        try {
+            await api.deleteClose(existing.id, reason);
+            setDailyCloses(prev => prev.filter(c => c.id !== existing.id));
+            void refreshAuditLogs();
+            addToast(`Reopened ${new Date(date).toLocaleDateString('en-IN')} for edits`, 'info');
+            return true;
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to reopen daily close', 'error');
+            return false;
+        }
+    }, [dailyCloses, addToast, refreshAuditLogs]);
 
-    const saveMonthlyClose = useCallback((close: Omit<MonthlyClose, 'id' | 'closedAt'>): MonthlyClose => {
-        const entry: MonthlyClose = {
-            ...close,
-            id: `MC-${Date.now()}`,
-            closedAt: new Date().toISOString(),
-        };
-        setMonthlyCloses(prev => {
-            const filtered = prev.filter(c => !(c.year === close.year && c.month === close.month));
-            return [entry, ...filtered];
-        });
-        addToast(`Month closed for ${close.month}/${close.year}`, 'success');
-        return entry;
-    }, [setMonthlyCloses, addToast]);
+    const saveMonthlyClose = useCallback(async (close: Omit<MonthlyClose, 'id' | 'closedAt'>): Promise<MonthlyClose | null> => {
+        try {
+            const { close: saved } = await api.saveClose<MonthlyClose>({
+                periodType: 'monthly',
+                year: close.year,
+                month: close.month,
+                firmId: close.firmId,
+                snapshot: close.snapshot,
+                notes: close.notes,
+            });
+            const targetScope = normalizeFirmScope(saved.firmId);
+            setMonthlyCloses(prev => [
+                saved,
+                ...prev.filter(c => !(c.id === saved.id || (c.year === saved.year && c.month === saved.month && normalizeFirmScope(c.firmId) === targetScope))),
+            ]);
+            void refreshAuditLogs();
+            addToast(`Month closed for ${close.month}/${close.year}`, 'success');
+            return saved;
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to save monthly close', 'error');
+            return null;
+        }
+    }, [addToast, refreshAuditLogs]);
 
-    const reopenMonthlyClose = useCallback((year: number, month: number) => {
-        setMonthlyCloses(prev => prev.filter(c => !(c.year === year && c.month === month)));
-        addToast(`Reopened ${month}/${year} for edits`, 'info');
-    }, [setMonthlyCloses, addToast]);
+    const reopenMonthlyClose = useCallback(async (year: number, month: number, firmId?: string, reason?: string): Promise<boolean> => {
+        const targetScope = normalizeFirmScope(firmId);
+        const existing = monthlyCloses.find(c => c.year === year && c.month === month && normalizeFirmScope(c.firmId) === targetScope);
+        if (!existing) {
+            addToast('Monthly close record not found.', 'error');
+            return false;
+        }
+        try {
+            await api.deleteClose(existing.id, reason);
+            setMonthlyCloses(prev => prev.filter(c => c.id !== existing.id));
+            void refreshAuditLogs();
+            addToast(`Reopened ${month}/${year} for edits`, 'info');
+            return true;
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to reopen monthly close', 'error');
+            return false;
+        }
+    }, [monthlyCloses, addToast, refreshAuditLogs]);
 
-    const saveYearlyClose = useCallback((close: Omit<YearlyClose, 'id' | 'closedAt'>): YearlyClose => {
-        const entry: YearlyClose = {
-            ...close,
-            id: `YC-${Date.now()}`,
-            closedAt: new Date().toISOString(),
-        };
-        setYearlyCloses(prev => {
-            const filtered = prev.filter(c => c.year !== close.year);
-            return [entry, ...filtered];
-        });
-        addToast(`Year ${close.year} closed`, 'success');
-        return entry;
-    }, [setYearlyCloses, addToast]);
+    const saveYearlyClose = useCallback(async (close: Omit<YearlyClose, 'id' | 'closedAt'>): Promise<YearlyClose | null> => {
+        try {
+            const { close: saved } = await api.saveClose<YearlyClose>({
+                periodType: 'yearly',
+                year: close.year,
+                firmId: close.firmId,
+                snapshot: close.snapshot,
+                monthlyBreakdown: close.monthlyBreakdown,
+                notes: close.notes,
+            });
+            const targetScope = normalizeFirmScope(saved.firmId);
+            setYearlyCloses(prev => [
+                saved,
+                ...prev.filter(c => !(c.id === saved.id || (c.year === saved.year && normalizeFirmScope(c.firmId) === targetScope))),
+            ]);
+            void refreshAuditLogs();
+            addToast(`Year ${close.year} closed`, 'success');
+            return saved;
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to save yearly close', 'error');
+            return null;
+        }
+    }, [addToast, refreshAuditLogs]);
 
-    const reopenYearlyClose = useCallback((year: number) => {
-        setYearlyCloses(prev => prev.filter(c => c.year !== year));
-        addToast(`Reopened year ${year} for edits`, 'info');
-    }, [setYearlyCloses, addToast]);
+    const reopenYearlyClose = useCallback(async (year: number, firmId?: string, reason?: string): Promise<boolean> => {
+        const targetScope = normalizeFirmScope(firmId);
+        const existing = yearlyCloses.find(c => c.year === year && normalizeFirmScope(c.firmId) === targetScope);
+        if (!existing) {
+            addToast('Yearly close record not found.', 'error');
+            return false;
+        }
+        try {
+            await api.deleteClose(existing.id, reason);
+            setYearlyCloses(prev => prev.filter(c => c.id !== existing.id));
+            void refreshAuditLogs();
+            addToast(`Reopened year ${year} for edits`, 'info');
+            return true;
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to reopen yearly close', 'error');
+            return false;
+        }
+    }, [yearlyCloses, addToast, refreshAuditLogs]);
 
     // Memoized context value: transient toasts or unrelated mutations no
     // longer recreate ~40 functions and re-render every consumer in the tree.

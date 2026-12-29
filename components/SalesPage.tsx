@@ -165,6 +165,7 @@ export const SalesPage: React.FC = () => {
 
     const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
         const created = addTransaction(saleData);
+        if (!created) return;
         setFormOpen(false);
         setTransactionToReturn(null);
         refreshQueueCount();
@@ -179,7 +180,7 @@ export const SalesPage: React.FC = () => {
     };
 
     const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+        if (!updateTransaction(originalTransaction, updatedSaleData)) return;
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
