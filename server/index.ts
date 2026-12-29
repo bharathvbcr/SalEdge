@@ -25,6 +25,20 @@ import {
     createBackupHandler,
     listBackupsHandler,
 } from './routes/data.js';
+import {
+    addStockCommandHandler,
+    updateStockQuantityCommandHandler,
+    adjustStockCommandHandler,
+    performStockTakeCommandHandler,
+    addTransactionCommandHandler,
+    updateTransactionCommandHandler,
+    deleteTransactionCommandHandler,
+    addPurchaseCommandHandler,
+    importPurchasesCommandHandler,
+    updatePurchaseCommandHandler,
+    deletePurchaseCommandHandler,
+    syncDueRemindersCommandHandler,
+} from './routes/commands.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
@@ -160,6 +174,20 @@ app.get('/api/data/:key', authMiddleware, getDataHandler);
 app.put('/api/data/:key', authMiddleware, putDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
+
+// Transactional domain command endpoints (single SQLite transaction per workflow)
+app.post('/api/commands/stock/add', authMiddleware, addStockCommandHandler);
+app.post('/api/commands/stock/update-quantity', authMiddleware, updateStockQuantityCommandHandler);
+app.post('/api/commands/stock/adjust', authMiddleware, adjustStockCommandHandler);
+app.post('/api/commands/stock/stock-take', authMiddleware, performStockTakeCommandHandler);
+app.post('/api/commands/transactions/add', authMiddleware, addTransactionCommandHandler);
+app.post('/api/commands/transactions/update', authMiddleware, updateTransactionCommandHandler);
+app.post('/api/commands/transactions/delete', authMiddleware, deleteTransactionCommandHandler);
+app.post('/api/commands/purchases/add', authMiddleware, addPurchaseCommandHandler);
+app.post('/api/commands/purchases/import', authMiddleware, importPurchasesCommandHandler);
+app.post('/api/commands/purchases/update', authMiddleware, updatePurchaseCommandHandler);
+app.post('/api/commands/purchases/delete', authMiddleware, deletePurchaseCommandHandler);
+app.post('/api/commands/notifications/sync-due-reminders', authMiddleware, syncDueRemindersCommandHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);

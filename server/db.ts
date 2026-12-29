@@ -309,6 +309,15 @@ export function setBulkData(data: Record<string, unknown>): void {
     insert(Object.entries(data));
 }
 
+/**
+ * Execute a callback inside a single SQLite transaction.
+ * Any thrown error automatically rolls back all writes within `fn`.
+ */
+export function runInTransaction<T>(fn: () => T): T {
+    const tx = db.transaction(fn);
+    return tx();
+}
+
 export function clearAllData(): void {
     db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
 }

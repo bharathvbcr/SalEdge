@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
+import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback, useMemo } from 'react';
 import { api, ApiError } from '../utils/api.ts';
 
 type ConflictHandler = (message: string) => void;
@@ -11,6 +11,10 @@ let globalSaveRecoveredHandler: SaveRecoveredHandler | null = null;
 
 export function setStorageConflictHandler(handler: ConflictHandler | null): void {
     globalConflictHandler = handler;
+}
+
+export function notifyStorageConflict(message = 'Another user saved changes. Reloading latest data…'): void {
+    globalConflictHandler?.(message);
 }
 
 export function setStorageSaveHandlers(handlers: {
@@ -78,8 +82,15 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
-function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean] {
+export interface ApiStorageHandle<T> {
+    getVersion: () => number | undefined;
+    adoptServerValue: (data: T, version: number, options?: { broadcast?: boolean }) => void;
+}
+
+function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean, ApiStorageHandle<T>] {
     const [storedValue, setStoredValue] = useState<T>(initialValue);
+    const storedValueRef = useRef<T>(storedValue);
+    storedValueRef.current = storedValue;
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
     const skipNextSave = useRef(true);
@@ -103,11 +114,19 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     useEffect(() => clearTimers, [clearTimers]);
 
     /** Replace local state from the server without triggering an echo-write. */
-    const adoptServerValue = useCallback((data: T, version: number) => {
-        suppressNextSave.current = true;
+    const adoptServerValue = useCallback((data: T, version: number, options?: { broadcast?: boolean }) => {
+        clearTimers();
         versionRef.current = version;
-        setStoredValue(data);
-    }, []);
+        if (!Object.is(storedValueRef.current, data)) {
+            suppressNextSave.current = true;
+            setStoredValue(data);
+        }
+        markHydrationRecovered(key);
+        if (options?.broadcast) {
+            const channel = getSyncChannel();
+            channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
+        }
+    }, [key, clearTimers]);
 
     const handleConflict = useCallback(async () => {
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
@@ -279,7 +298,12 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return () => api.invalidateHydration();
     }, []);
 
-    return [storedValue, setStoredValue, isLoading];
+    const handle = useMemo<ApiStorageHandle<T>>(() => ({
+        getVersion: () => versionRef.current,
+        adoptServerValue,
+    }), [adoptServerValue]);
+
+    return [storedValue, setStoredValue, isLoading, handle];
 }
 
 export default useApiStorage;
