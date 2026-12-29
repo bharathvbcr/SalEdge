@@ -18,6 +18,7 @@ const ALLOWED_KEYS = new Set([
     'serviceJobs',
     'transactions',
     'warrantyLogs',
+    'warrantyClaims',
     'expenses',
     'inventoryLogs',
     'purchases',

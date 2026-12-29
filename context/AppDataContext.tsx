@@ -3,7 +3,7 @@
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimType, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { useToast } from './ToastContext.tsx';
@@ -13,6 +13,7 @@ import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import { canStartWarrantyClaim, applyCounterSwapTransition, applyProRataSaleCompletion } from '../utils/warrantyClaims.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
@@ -34,7 +35,7 @@ interface AppDataContextType {
     markScrapSold: (id: string) => void;
 
     serviceJobs: ServiceJob[];
-    addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
+    addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => ServiceJob;
     updateServiceJob: (updatedJob: ServiceJob) => void;
     transactions: Transaction[];
     addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
@@ -43,6 +44,55 @@ interface AppDataContextType {
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
     warrantyLogs: WarrantyLog[];
+    warrantyClaims: WarrantyClaim[];
+    createWarrantyClaim: (input: {
+        warrantyLogId: string;
+        claimType: WarrantyClaimType;
+        supplierId?: string;
+        companyName?: string;
+        oemTicketNumber?: string;
+        sentDate?: string;
+        receivedDate?: string;
+        oemRemarks?: string;
+        linkedServiceJobId?: string;
+        proRata?: WarrantyProRataDetails;
+        notes?: string;
+    }) => { ok: true; claim: WarrantyClaim } | { ok: false; error: string; existingClaimId?: string };
+    updateWarrantyClaim: (updatedClaim: WarrantyClaim) => void;
+    executeCounterSwap: (params: {
+        claimId: string;
+        replacementInventoryId: string;
+        overrideExpiry?: { guaranteeEndDate: string; warrantyEndDate: string };
+    }) => { ok: true; idempotent: boolean; claim: WarrantyClaim } | { ok: false; error: string };
+    completeProRataClaimSale: (params: {
+        claimId: string;
+        transactionId: string;
+        replacementInventoryId?: string;
+        replacementSerialNumber?: string;
+        overrideExpiry?: { guaranteeEndDate: string; warrantyEndDate: string };
+    }) => boolean;
+    reconcileOemReplacementStock: (params: {
+        claimId: string;
+        incomingSerialNumber: string;
+        productTypeId: string;
+        supplierId?: string;
+        purchasePrice: number;
+        mrp: number;
+        receivedDate: string;
+        oemRemarks?: string;
+        referenceNumber?: string;
+    }) => { ok: true; claim: WarrantyClaim } | { ok: false; error: string };
+    reconcileOemCreditNote: (params: {
+        claimId: string;
+        amount: number;
+        creditNoteNumber: string;
+        supplierId?: string;
+        supplierName: string;
+        method: PaymentVoucher['method'];
+        receivedDate: string;
+        oemRemarks?: string;
+        firmId?: string;
+    }) => { ok: true; claim: WarrantyClaim; voucher: PaymentVoucher } | { ok: false; error: string };
     expenses: Expense[];
     addExpense: (newExpense: Omit<Expense, 'id'>) => void;
     updateExpense: (updatedExpense: Expense) => void;
@@ -57,7 +107,7 @@ interface AppDataContextType {
     addPurchaseInvoiceUpload: (upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => string;
     removePurchaseInvoiceUpload: (uploadId: string) => void;
     paymentVouchers: PaymentVoucher[];
-    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => void;
+    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => PaymentVoucher;
     deletePaymentVoucher: (id: string) => void;
     auditLogs: AuditLog[];
     dailyCloses: DailyClose[];
@@ -84,6 +134,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS);
     const [transactions, setTransactions, txLoading] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
     const [warrantyLogs, setWarrantyLogs, wtyLoading] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
+    const [warrantyClaims, setWarrantyClaims, wtyClaimsLoading] = useApiStorage<WarrantyClaim[]>('warrantyClaims', []);
     const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', INITIAL_EXPENSES);
     const [inventoryLogs, setInventoryLogs, logsLoading] = useApiStorage<InventoryLog[]>('inventoryLogs', []);
     const [purchases, setPurchases, purLoading] = useApiStorage<Purchase[]>('purchases', []);
@@ -116,7 +167,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return () => { cancelled = true; };
     }, [userRole]);
 
-    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading;
+    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || wtyClaimsLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading;
 
     // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes.
     // SalesForm used to persist returns with negative total/tax/item prices,
@@ -379,7 +430,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setScrapInventory(prev => prev.map(item => item.id === id ? { ...item, status: 'Sold' } : item));
     }, [setScrapInventory]);
 
-    const addServiceJob = useCallback((newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => {
+    const addServiceJob = useCallback((newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>): ServiceJob => {
         const job: ServiceJob = {
             ...newJob, id: `JOB${Date.now()}`,
             status: ServiceJobStatus.PENDING,
@@ -387,6 +438,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         };
         setServiceJobs(prev => [job, ...prev]);
         addToast('New service job added!', 'success');
+        return job;
     }, [setServiceJobs, addToast]);
 
     const updateServiceJob = useCallback((updatedJob: ServiceJob) => {
@@ -864,11 +916,398 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return true;
     }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
 
-    const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>) => {
+    const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>): PaymentVoucher => {
         const newVoucher: PaymentVoucher = { ...voucher, id: `VCH${Date.now()}` };
         setPaymentVouchers(prev => [newVoucher, ...prev]);
         addToast(voucher.type === 'Receipt' ? 'Payment received!' : 'Payment made!', 'success');
+        return newVoucher;
     }, [setPaymentVouchers, addToast]);
+
+    const createWarrantyClaim = useCallback((input: {
+        warrantyLogId: string;
+        claimType: WarrantyClaimType;
+        supplierId?: string;
+        companyName?: string;
+        oemTicketNumber?: string;
+        sentDate?: string;
+        receivedDate?: string;
+        oemRemarks?: string;
+        linkedServiceJobId?: string;
+        proRata?: WarrantyProRataDetails;
+        notes?: string;
+    }): { ok: true; claim: WarrantyClaim } | { ok: false; error: string; existingClaimId?: string } => {
+        const log = warrantyLogs.find(w => w.id === input.warrantyLogId);
+        if (!log) {
+            addToast('Warranty record not found.', 'error');
+            return { ok: false, error: 'Warranty record not found.' };
+        }
+        const check = canStartWarrantyClaim(log, warrantyClaims);
+        if (!check.allowed) {
+            addToast(check.reason || 'A claim already exists for this serial.', 'warning');
+            return { ok: false, error: check.reason || 'Duplicate claim blocked.', existingClaimId: check.existingClaimId };
+        }
+
+        const invItem = inventory.find(i => i.id === log.inventoryId);
+        const now = new Date().toISOString();
+        const claim: WarrantyClaim = {
+            id: `RMA-${Date.now()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+            createdAt: now,
+            updatedAt: now,
+            status: input.sentDate ? 'Dispatched to OEM' : (input.linkedServiceJobId ? 'Testing' : 'Open'),
+            claimType: input.claimType,
+            warrantyLogId: log.id,
+            originalSerialNumber: log.serialNumber,
+            productName: log.productName,
+            productTypeId: invItem?.productTypeId,
+            customerName: log.customerName,
+            customerPhone: log.customerPhone,
+            originalTransactionId: log.transactionId,
+            vehicleNumber: log.vehicleNumber,
+            vehicleModel: log.vehicleModel,
+            saleCategory: log.saleCategory,
+            linkedServiceJobId: input.linkedServiceJobId,
+            supplierId: input.supplierId ?? invItem?.supplierId,
+            companyName: input.companyName,
+            oemTicketNumber: input.oemTicketNumber,
+            sentDate: input.sentDate,
+            receivedDate: input.receivedDate,
+            approvalOutcome: 'Pending',
+            oemRemarks: input.oemRemarks,
+            proRata: input.proRata,
+            notes: input.notes,
+        };
+
+        setWarrantyClaims(prev => [claim, ...prev]);
+        setWarrantyLogs(prev => prev.map(w =>
+            w.id === log.id ? { ...w, claimStatus: 'Active', activeClaimId: claim.id } : w
+        ));
+        if (input.linkedServiceJobId) {
+            setServiceJobs(prev => prev.map(job =>
+                job.id === input.linkedServiceJobId
+                    ? {
+                          ...job,
+                          warrantyClaim: {
+                              ...job.warrantyClaim,
+                              isClaim: true,
+                              claimId: claim.id,
+                              warrantyLogId: log.id,
+                              claimType: claim.claimType,
+                              companyName: claim.companyName ?? job.warrantyClaim?.companyName,
+                              supplierId: claim.supplierId ?? job.warrantyClaim?.supplierId,
+                              ticketNumber: claim.oemTicketNumber ?? job.warrantyClaim?.ticketNumber,
+                              sentDate: claim.sentDate ?? job.warrantyClaim?.sentDate,
+                              receivedDate: claim.receivedDate ?? job.warrantyClaim?.receivedDate,
+                              companyRemarks: claim.oemRemarks ?? job.warrantyClaim?.companyRemarks,
+                              oemApprovalStatus: claim.approvalOutcome ?? job.warrantyClaim?.oemApprovalStatus,
+                          },
+                      }
+                    : job
+            ));
+        }
+
+        addToast(`Warranty claim ${claim.id} created.`, 'success');
+        return { ok: true, claim };
+    }, [warrantyLogs, warrantyClaims, inventory, setWarrantyClaims, setWarrantyLogs, setServiceJobs, addToast]);
+
+    const updateWarrantyClaim = useCallback((updatedClaim: WarrantyClaim) => {
+        const stamped: WarrantyClaim = { ...updatedClaim, updatedAt: new Date().toISOString() };
+        setWarrantyClaims(prev => prev.map(c => (c.id === stamped.id ? stamped : c)));
+
+        if (stamped.status === 'Closed' || stamped.status === 'OEM Rejected') {
+            setWarrantyLogs(prev => prev.map(w => {
+                if (w.id !== stamped.warrantyLogId) return w;
+                if (w.claimStatus === 'Replaced' || w.replacedBySerialNumber) return w;
+                return { ...w, claimStatus: 'None', activeClaimId: undefined };
+            }));
+        }
+
+        if (stamped.linkedServiceJobId) {
+            setServiceJobs(prev => prev.map(job =>
+                job.id === stamped.linkedServiceJobId
+                    ? {
+                          ...job,
+                          warrantyClaim: {
+                              ...job.warrantyClaim,
+                              isClaim: true,
+                              claimId: stamped.id,
+                              warrantyLogId: stamped.warrantyLogId,
+                              claimType: stamped.claimType,
+                              companyName: stamped.companyName,
+                              supplierId: stamped.supplierId,
+                              ticketNumber: stamped.oemTicketNumber,
+                              sentDate: stamped.sentDate,
+                              receivedDate: stamped.receivedDate,
+                              oemApprovalStatus: stamped.approvalOutcome,
+                              replacementSerialNumber: stamped.replacementSerialNumber,
+                              creditNoteReference: stamped.settlementReference,
+                              proRataAmount: stamped.proRata?.customerPayable,
+                              companyRemarks: stamped.oemRemarks,
+                              claimDocumentGeneratedAt: stamped.claimDocumentGeneratedAt ?? job.warrantyClaim?.claimDocumentGeneratedAt,
+                          },
+                      }
+                    : job
+            ));
+        }
+
+        addToast(`Claim ${stamped.id} updated.`, 'info');
+    }, [setWarrantyClaims, setWarrantyLogs, setServiceJobs, addToast]);
+
+    const executeCounterSwap = useCallback((params: {
+        claimId: string;
+        replacementInventoryId: string;
+        overrideExpiry?: { guaranteeEndDate: string; warrantyEndDate: string };
+    }): { ok: true; idempotent: boolean; claim: WarrantyClaim } | { ok: false; error: string } => {
+        const claim = warrantyClaims.find(c => c.id === params.claimId);
+        if (!claim) {
+            addToast('Warranty claim not found.', 'error');
+            return { ok: false, error: 'Warranty claim not found.' };
+        }
+        const role: UserRole = userRole ?? 'staff';
+        const result = applyCounterSwapTransition({
+            claim,
+            replacementInventoryId: params.replacementInventoryId,
+            inventory,
+            warrantyLogs,
+            getProductName,
+            userRole: role,
+            overrideExpiry: params.overrideExpiry,
+        });
+
+        if (result.ok === false) {
+            addToast(result.error, 'error');
+            return { ok: false, error: result.error };
+        }
+
+        if (result.idempotent) {
+            addToast('Counter swap already completed for this claim.', 'info');
+            return { ok: true, idempotent: true, claim: result.updatedClaim };
+        }
+
+        setInventory(normalizeInventoryRecords(result.updatedInventory));
+        if (result.inventoryLog) {
+            addInventoryLog(result.inventoryLog);
+        }
+        setWarrantyLogs(result.updatedWarrantyLogs);
+        setWarrantyClaims(prev => prev.map(c => (c.id === result.updatedClaim.id ? result.updatedClaim : c)));
+
+        if (result.updatedClaim.linkedServiceJobId) {
+            setServiceJobs(prev => prev.map(job =>
+                job.id === result.updatedClaim.linkedServiceJobId
+                    ? {
+                          ...job,
+                          warrantyClaim: {
+                              ...job.warrantyClaim,
+                              isClaim: true,
+                              claimId: result.updatedClaim.id,
+                              replacementSerialNumber: result.updatedClaim.replacementSerialNumber,
+                          },
+                      }
+                    : job
+            ));
+        }
+
+        addAuditLog({
+            action: 'UPDATE',
+            entityType: 'WarrantyClaim',
+            entityId: result.updatedClaim.id,
+            userRole: role,
+            details: `Counter swap completed: ${claim.originalSerialNumber} -> ${result.updatedClaim.replacementSerialNumber}`,
+        });
+
+        addToast(`Swapped ${claim.originalSerialNumber} -> ${result.updatedClaim.replacementSerialNumber}. Warranty dates carried over.`, 'success');
+        return { ok: true, idempotent: false, claim: result.updatedClaim };
+    }, [
+        warrantyClaims, userRole, inventory, warrantyLogs, getProductName,
+        setInventory, normalizeInventoryRecords, addInventoryLog, setWarrantyLogs,
+        setWarrantyClaims, setServiceJobs, addAuditLog, addToast,
+    ]);
+
+    const completeProRataClaimSale = useCallback((params: {
+        claimId: string;
+        transactionId: string;
+        replacementInventoryId?: string;
+        replacementSerialNumber?: string;
+        overrideExpiry?: { guaranteeEndDate: string; warrantyEndDate: string };
+    }): boolean => {
+        const claim = warrantyClaims.find(c => c.id === params.claimId);
+        if (!claim) return false;
+
+        const role: UserRole = userRole ?? 'staff';
+        setWarrantyLogs(prevLogs => {
+            const { updatedClaim, updatedWarrantyLogs } = applyProRataSaleCompletion({
+                claim,
+                transactionId: params.transactionId,
+                replacementInventoryId: params.replacementInventoryId,
+                replacementSerialNumber: params.replacementSerialNumber,
+                warrantyLogs: prevLogs,
+                userRole: role,
+                overrideExpiry: params.overrideExpiry,
+            });
+            setWarrantyClaims(prevClaims => prevClaims.map(c => (c.id === updatedClaim.id ? updatedClaim : c)));
+            return updatedWarrantyLogs;
+        });
+
+        addToast(`Pro-rata claim ${claim.id} linked to invoice ${params.transactionId}.`, 'success');
+        return true;
+    }, [warrantyClaims, userRole, setWarrantyLogs, setWarrantyClaims, addToast]);
+
+    const reconcileOemReplacementStock = useCallback((params: {
+        claimId: string;
+        incomingSerialNumber: string;
+        productTypeId: string;
+        supplierId?: string;
+        purchasePrice: number;
+        mrp: number;
+        receivedDate: string;
+        oemRemarks?: string;
+        referenceNumber?: string;
+    }): { ok: true; claim: WarrantyClaim } | { ok: false; error: string } => {
+        if (userRole !== 'admin') {
+            addToast('Only administrators can reconcile OEM stock settlements.', 'error');
+            return { ok: false, error: 'Admin role required for OEM reconciliation.' };
+        }
+        const claim = warrantyClaims.find(c => c.id === params.claimId);
+        if (!claim) {
+            addToast('Warranty claim not found.', 'error');
+            return { ok: false, error: 'Warranty claim not found.' };
+        }
+        if (claim.settlement) {
+            addToast('This OEM claim has already been settled.', 'info');
+            return { ok: true, claim };
+        }
+
+        const normalizedIncoming = normalizeSerial(params.incomingSerialNumber);
+        if (!normalizedIncoming) {
+            addToast('Incoming replacement serial number is required.', 'error');
+            return { ok: false, error: 'Incoming serial number is required.' };
+        }
+
+        const added = addStock({
+            firmId: sharedInventoryFirmId(),
+            productTypeId: params.productTypeId,
+            supplierId: params.supplierId ?? claim.supplierId,
+            type: 'New',
+            serialNumber: normalizedIncoming,
+            purchaseDate: params.receivedDate,
+            purchasePrice: params.purchasePrice,
+            mrp: params.mrp,
+            stock: 1,
+        }, {
+            reason: `OEM Warranty Replacement (${claim.id})`,
+            referenceId: claim.id,
+        });
+
+        if (!added) {
+            return { ok: false, error: `Could not restock serial "${normalizedIncoming}".` };
+        }
+
+        const now = new Date().toISOString();
+        const settlementRef = params.referenceNumber?.trim() || `OEM-STK-${normalizedIncoming}`;
+        const updatedClaim: WarrantyClaim = {
+            ...claim,
+            status: 'Settled',
+            updatedAt: now,
+            receivedDate: params.receivedDate,
+            approvalOutcome: 'Approved - Replacement',
+            oemRemarks: params.oemRemarks ?? claim.oemRemarks,
+            settlementReference: settlementRef,
+            settlement: {
+                type: 'OEM Stock Replacement',
+                date: params.receivedDate,
+                referenceNumber: settlementRef,
+                restockedSerialNumber: normalizedIncoming,
+                notes: params.oemRemarks,
+            },
+        };
+
+        setWarrantyClaims(prev => prev.map(c => (c.id === updatedClaim.id ? updatedClaim : c)));
+        addAuditLog({
+            action: 'UPDATE',
+            entityType: 'WarrantyClaim',
+            entityId: updatedClaim.id,
+            userRole: 'admin',
+            details: `OEM replacement battery ${normalizedIncoming} restocked to settle ${updatedClaim.id}`,
+        });
+        addToast(`Restocked OEM replacement ${normalizedIncoming} and settled ${updatedClaim.id}.`, 'success');
+        return { ok: true, claim: updatedClaim };
+    }, [userRole, warrantyClaims, addStock, setWarrantyClaims, addAuditLog, addToast]);
+
+    const reconcileOemCreditNote = useCallback((params: {
+        claimId: string;
+        amount: number;
+        creditNoteNumber: string;
+        supplierId?: string;
+        supplierName: string;
+        method: PaymentVoucher['method'];
+        receivedDate: string;
+        oemRemarks?: string;
+        firmId?: string;
+    }): { ok: true; claim: WarrantyClaim; voucher: PaymentVoucher } | { ok: false; error: string } => {
+        if (userRole !== 'admin') {
+            addToast('Only administrators can record OEM supplier credit notes.', 'error');
+            return { ok: false, error: 'Admin role required for OEM reconciliation.' };
+        }
+        const claim = warrantyClaims.find(c => c.id === params.claimId);
+        if (!claim) {
+            addToast('Warranty claim not found.', 'error');
+            return { ok: false, error: 'Warranty claim not found.' };
+        }
+        if (claim.settlement) {
+            addToast('This OEM claim has already been settled.', 'info');
+            const existingVoucher = paymentVouchers.find(v => v.id === claim.settlement?.voucherId);
+            if (existingVoucher) return { ok: true, claim, voucher: existingVoucher };
+            return { ok: false, error: 'Claim already settled.' };
+        }
+        if (!(params.amount > 0)) {
+            addToast('Credit note amount must be greater than zero.', 'error');
+            return { ok: false, error: 'Credit note amount must be greater than zero.' };
+        }
+
+        const firmId = params.firmId || config.preferences.defaultFirmId || config.firms[0]?.id || 'default';
+        const voucher = addPaymentVoucher({
+            date: params.receivedDate,
+            type: 'Receipt',
+            firmId,
+            partyType: 'Supplier',
+            partyId: params.supplierId ?? claim.supplierId,
+            partyName: params.supplierName,
+            amount: params.amount,
+            method: params.method,
+            referenceNumber: params.creditNoteNumber.trim() || claim.oemTicketNumber || claim.id,
+            notes: `OEM Warranty Credit Note for ${claim.id} (SN: ${claim.originalSerialNumber})${params.oemRemarks ? ` — ${params.oemRemarks}` : ''}`,
+        });
+
+        const now = new Date().toISOString();
+        const settlementRef = `${params.creditNoteNumber.trim() || 'CN'} (${voucher.id})`;
+        const updatedClaim: WarrantyClaim = {
+            ...claim,
+            status: 'Settled',
+            updatedAt: now,
+            receivedDate: params.receivedDate,
+            approvalOutcome: 'Approved - Credit Note',
+            oemRemarks: params.oemRemarks ?? claim.oemRemarks,
+            settlementReference: settlementRef,
+            settlement: {
+                type: 'Supplier Credit Note',
+                date: params.receivedDate,
+                referenceNumber: params.creditNoteNumber.trim() || voucher.id,
+                amount: params.amount,
+                voucherId: voucher.id,
+                notes: params.oemRemarks,
+            },
+        };
+
+        setWarrantyClaims(prev => prev.map(c => (c.id === updatedClaim.id ? updatedClaim : c)));
+        addAuditLog({
+            action: 'UPDATE',
+            entityType: 'WarrantyClaim',
+            entityId: updatedClaim.id,
+            userRole: 'admin',
+            details: `OEM supplier credit note ${settlementRef} (₹${params.amount}) settled ${updatedClaim.id}`,
+        });
+        addToast(`OEM credit note logged (${voucher.id}) and claim ${updatedClaim.id} settled.`, 'success');
+        return { ok: true, claim: updatedClaim, voucher };
+    }, [userRole, warrantyClaims, paymentVouchers, config, addPaymentVoucher, setWarrantyClaims, addAuditLog, addToast]);
 
     const deletePaymentVoucher = useCallback((id: string) => {
         setPaymentVouchers(prev => prev.filter(v => v.id !== id));
@@ -941,6 +1380,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         serviceJobs, addServiceJob, updateServiceJob,
         transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         warrantyLogs,
+        warrantyClaims, createWarrantyClaim, updateWarrantyClaim, executeCounterSwap, completeProRataClaimSale, reconcileOemReplacementStock, reconcileOemCreditNote,
         expenses, addExpense, updateExpense, deleteExpense,
         inventoryLogs,
         purchases, addPurchase, importPurchases, updatePurchase, deletePurchase,
@@ -957,6 +1397,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         serviceJobs, addServiceJob, updateServiceJob,
         transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         warrantyLogs,
+        warrantyClaims, createWarrantyClaim, updateWarrantyClaim, executeCounterSwap, completeProRataClaimSale, reconcileOemReplacementStock, reconcileOemCreditNote,
         expenses, addExpense, updateExpense, deleteExpense,
         inventoryLogs,
         purchases, addPurchase, importPurchases, updatePurchase, deletePurchase,

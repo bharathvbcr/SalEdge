@@ -1,6 +1,6 @@
 
 import React, { useState } from 'react';
-import { ServiceJob, ServiceJobStatus, WarrantyLog } from '../types.ts';
+import { OemApprovalOutcome, ServiceJob, ServiceJobStatus, WarrantyClaimType } from '../types.ts';
 import { IconDownload } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
@@ -15,11 +15,14 @@ interface ServiceJobDetailModalProps {
 
 export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ job, onClose, onUpdate }) => {
     const { defaultFirm, config } = useConfig();
-    const { warrantyLogs } = useAppData();
+    const { warrantyLogs, warrantyClaims } = useAppData();
     const [isEditing, setIsEditing] = useState(false);
     const [formData, setFormData] = useState<ServiceJob>(job);
 
     const linkedWarranty = warrantyLogs.find(w => w.id === formData.warrantyClaim?.warrantyLogId);
+    const linkedClaim = warrantyClaims.find(c =>
+        c.id === formData.warrantyClaim?.claimId || c.linkedServiceJobId === formData.id
+    );
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
@@ -44,7 +47,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
 
     const handleGenerateClaimPdf = () => {
         const firm = config.firms.find(f => f.id === config.preferences.defaultFirmId) || config.firms[0];
-        generateWarrantyClaimPdf(formData, linkedWarranty, firm);
+        generateWarrantyClaimPdf(formData, linkedWarranty, firm, linkedClaim);
         onUpdate({
             ...formData,
             warrantyClaim: {
@@ -100,7 +103,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                                     Warranty / RMA Claim
                                 </label>
                                 {formData.warrantyClaim?.isClaim && (
-                                    <>
+                                    <div className="grid grid-cols-2 gap-3">
                                         <select
                                             value={formData.warrantyClaim?.warrantyLogId || ''}
                                             onChange={e => handleClaimChange('warrantyLogId', e.target.value)}
@@ -113,11 +116,51 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                                                 </option>
                                             ))}
                                         </select>
+                                        <select
+                                            value={formData.warrantyClaim?.claimId || ''}
+                                            onChange={e => handleClaimChange('claimId', e.target.value)}
+                                            className="form-input col-span-2"
+                                        >
+                                            <option value="">Link RMA claim record (optional)...</option>
+                                            {warrantyClaims
+                                                .filter(c => c.customerPhone === formData.customerPhone || c.customerName === formData.customerName || c.id === formData.warrantyClaim?.claimId)
+                                                .map(c => (
+                                                    <option key={c.id} value={c.id}>
+                                                        {c.id} — {c.claimType} ({c.status}) · SN: {c.originalSerialNumber}
+                                                    </option>
+                                                ))}
+                                        </select>
+                                        <select
+                                            value={formData.warrantyClaim?.claimType || 'Free Replacement'}
+                                            onChange={e => handleClaimChange('claimType', e.target.value as WarrantyClaimType)}
+                                            className="form-input"
+                                        >
+                                            <option value="Free Replacement">Free Replacement</option>
+                                            <option value="Pro-Rata">Pro-Rata</option>
+                                        </select>
+                                        <select
+                                            value={formData.warrantyClaim?.oemApprovalStatus || 'Pending'}
+                                            onChange={e => handleClaimChange('oemApprovalStatus', e.target.value as OemApprovalOutcome)}
+                                            className="form-input"
+                                        >
+                                            <option value="Pending">OEM Pending</option>
+                                            <option value="Approved - Replacement">Approved - Replacement</option>
+                                            <option value="Approved - Credit Note">Approved - Credit Note</option>
+                                            <option value="Rejected">Rejected</option>
+                                        </select>
                                         <input type="text" placeholder="Company Name" value={formData.warrantyClaim?.companyName || ''} onChange={e => handleClaimChange('companyName', e.target.value)} className="form-input" />
                                         <input type="text" placeholder="Ticket Number" value={formData.warrantyClaim?.ticketNumber || ''} onChange={e => handleClaimChange('ticketNumber', e.target.value)} className="form-input" />
-                                        <input type="date" placeholder="Sent Date" value={formData.warrantyClaim?.sentDate?.split('T')[0] || ''} onChange={e => handleClaimChange('sentDate', e.target.value ? new Date(e.target.value).toISOString() : '')} className="form-input" />
+                                        <div>
+                                            <label className="block text-[11px] text-text-muted mb-0.5">Sent Date</label>
+                                            <input type="date" value={formData.warrantyClaim?.sentDate?.split('T')[0] || ''} onChange={e => handleClaimChange('sentDate', e.target.value ? new Date(e.target.value).toISOString() : '')} className="form-input w-full" />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[11px] text-text-muted mb-0.5">Received Date</label>
+                                            <input type="date" value={formData.warrantyClaim?.receivedDate?.split('T')[0] || ''} onChange={e => handleClaimChange('receivedDate', e.target.value ? new Date(e.target.value).toISOString() : '')} className="form-input w-full" />
+                                        </div>
+                                        <input type="text" placeholder="Replacement Serial Number" value={formData.warrantyClaim?.replacementSerialNumber || ''} onChange={e => handleClaimChange('replacementSerialNumber', e.target.value)} className="form-input col-span-2 font-mono" />
                                         <textarea placeholder="Company Remarks" value={formData.warrantyClaim?.companyRemarks || ''} onChange={e => handleClaimChange('companyRemarks', e.target.value)} className="form-input col-span-2" rows={2} />
-                                    </>
+                                    </div>
                                 )}
                             </div>
                         </div>
@@ -145,13 +188,27 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                             )}
                             {formData.warrantyClaim?.isClaim && (
                                 <div className="col-span-2 p-3 bg-purple-50 dark:bg-purple-900/20 rounded border border-purple-200 dark:border-purple-800 space-y-2">
-                                    <p className="text-xs font-semibold text-purple-800 dark:text-purple-300 uppercase">Warranty Claim</p>
-                                    {renderField("Company", formData.warrantyClaim.companyName)}
-                                    {renderField("Ticket", formData.warrantyClaim.ticketNumber)}
+                                    <div className="flex items-center justify-between gap-2">
+                                        <p className="text-xs font-semibold text-purple-800 dark:text-purple-300 uppercase">Warranty Claim</p>
+                                        {linkedClaim && (
+                                            <span className="text-xs font-mono font-bold text-purple-800 dark:text-purple-200">
+                                                {linkedClaim.id} · {linkedClaim.status}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {renderField("Claim Type", formData.warrantyClaim.claimType || linkedClaim?.claimType)}
+                                        {renderField("OEM Outcome", formData.warrantyClaim.oemApprovalStatus || linkedClaim?.approvalOutcome)}
+                                        {renderField("Company", formData.warrantyClaim.companyName || linkedClaim?.companyName)}
+                                        {renderField("Ticket", formData.warrantyClaim.ticketNumber || linkedClaim?.oemTicketNumber)}
+                                        {(formData.warrantyClaim.sentDate || linkedClaim?.sentDate) && renderField("Sent Date", new Date((formData.warrantyClaim.sentDate || linkedClaim?.sentDate)!).toLocaleDateString('en-IN'))}
+                                        {(formData.warrantyClaim.receivedDate || linkedClaim?.receivedDate) && renderField("Received Date", new Date((formData.warrantyClaim.receivedDate || linkedClaim?.receivedDate)!).toLocaleDateString('en-IN'))}
+                                        {(formData.warrantyClaim.replacementSerialNumber || linkedClaim?.replacementSerialNumber) && renderField("Replacement SN", formData.warrantyClaim.replacementSerialNumber || linkedClaim?.replacementSerialNumber)}
+                                    </div>
                                     {linkedWarranty && (
                                         <p className="text-sm">Linked: <strong>{linkedWarranty.productName}</strong> (SN: {linkedWarranty.serialNumber})</p>
                                     )}
-                                    {formData.warrantyClaim.companyRemarks && renderField("Remarks", formData.warrantyClaim.companyRemarks)}
+                                    {(formData.warrantyClaim.companyRemarks || linkedClaim?.oemRemarks) && renderField("Remarks", formData.warrantyClaim.companyRemarks || linkedClaim?.oemRemarks)}
                                     {formData.warrantyClaim.claimDocumentGeneratedAt && (
                                         <p className="text-xs text-text-muted">Claim PDF generated {new Date(formData.warrantyClaim.claimDocumentGeneratedAt).toLocaleString()}</p>
                                     )}

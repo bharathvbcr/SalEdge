@@ -15,7 +15,7 @@ import { saveSaleDraft, loadValidatedSaleDraft, clearSaleDraft } from '../utils/
 import { computeSaleTotals, computeBaseBeforeOverallDiscount, deriveOverallDiscountFromFinal } from '../utils/salePricing.ts';
 import { getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction } from '../indianGST.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
-import { consumeSaleCustomerPrefill } from '../utils/pageActions.ts';
+import { consumeSaleCustomerPrefill, consumeProRataSalePrefill, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
@@ -42,7 +42,7 @@ interface SalesFormProps {
     transactionToReturn?: Transaction | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>) => void;
+    onAddSale: (sale: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => void;
     onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => void;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
@@ -115,6 +115,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const [itemSearchQuery, setItemSearchQuery] = useState('');
     const [showItemSuggestions, setShowItemSuggestions] = useState(false);
     const [showScanModal, setShowScanModal] = useState(false);
+    const [proRataClaimContext, setProRataClaimContext] = useState<ProRataSalePrefill | null>(null);
     const [saveConfirm, setSaveConfirm] = useState<{ saveAs: 'sale' | 'quotation'; step: 'credit' | 'due' } | null>(null);
     const { addToast } = useToast();
     const mobileQueueLoaded = useRef(false);
@@ -196,9 +197,61 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             });
             setCart(restoredCart);
         } else if (!draftLoaded.current) {
+            const proRataPrefill = consumeProRataSalePrefill();
             const customerPrefill = consumeSaleCustomerPrefill();
             const draft = loadValidatedSaleDraft();
-            if (customerPrefill) {
+            if (proRataPrefill) {
+                draftLoaded.current = true;
+                setProRataClaimContext(proRataPrefill);
+                setCustomerName(proRataPrefill.customerName);
+                setCustomerPhone(proRataPrefill.customerPhone);
+                setCustomerSearchQuery(proRataPrefill.customerPhone
+                    ? `${proRataPrefill.customerName} (${proRataPrefill.customerPhone})`
+                    : proRataPrefill.customerName);
+                if (proRataPrefill.vehicleNumber) setVehicleNumber(proRataPrefill.vehicleNumber);
+                if (proRataPrefill.vehicleModel) setVehicleModel(proRataPrefill.vehicleModel);
+                if (proRataPrefill.saleCategory) setSaleCategory(proRataPrefill.saleCategory);
+                if (proRataPrefill.notes) setNotes(proRataPrefill.notes);
+
+                let addedCartItem = false;
+                if (proRataPrefill.replacementInventoryId) {
+                    const invItem = inventory.find(i => i.id === proRataPrefill.replacementInventoryId && i.stock > 0);
+                    const pt = invItem ? productTypes.find(p => p.id === invItem.productTypeId) : undefined;
+                    if (invItem && pt) {
+                        const serialUnit = isSerialTrackedItem(invItem);
+                        setCart([{
+                            itemId: invItem.id,
+                            name: getProductName(pt),
+                            quantity: 1,
+                            price: invItem.mrp || proRataPrefill.basisPrice,
+                            purchasePrice: invItem.purchasePrice,
+                            maxStock: serialUnit ? 1 : invItem.stock,
+                            serialNumbers: [proRataPrefill.replacementSerialNumber || invItem.serialNumber || ''],
+                            isSerialUnit: serialUnit,
+                            hsnCode: pt.hsnCode,
+                            gstRate: getGstRateForHsn(pt.hsnCode),
+                            guaranteePeriodMonths: pt.defaultGuaranteeMonths || 0,
+                            warrantyPeriodMonths: pt.defaultWarrantyMonths || 0,
+                            discount: { type: 'fixed', value: 0 },
+                            specifications: {
+                                capacity: pt.specifications?.capacity,
+                                voltage: pt.specifications?.voltage,
+                                technology: pt.specifications?.technology,
+                                cRating: pt.specifications?.cRating,
+                            },
+                            notes: `Pro-rata replacement for claim ${proRataPrefill.claimId}`,
+                        }]);
+                        addedCartItem = true;
+                    }
+                }
+
+                setFinalPriceOverride(proRataPrefill.proRataPayable);
+                setFinalPriceLocked(true);
+                setPricingMode('final-drives');
+                const lastMethod = getLastPaymentMethod();
+                setPayments([{ id: Date.now(), method: lastMethod, amount: proRataPrefill.proRataPayable }]);
+                setWizardStep(addedCartItem ? 2 : 0);
+            } else if (customerPrefill) {
                 draftLoaded.current = true;
                 setCustomerName(customerPrefill.customerName);
                 setCustomerPhone(customerPrefill.customerPhone);
@@ -210,7 +263,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 if (customerPrefill.saleCategory) setSaleCategory(customerPrefill.saleCategory);
                 setWizardStep(1);
             }
-            if (draft && draft.cart.length > 0) {
+            if (!proRataPrefill && draft && draft.cart.length > 0) {
                 draftLoaded.current = true;
                 setSelectedFirmId(draft.selectedFirmId);
                 setSaleDate(draft.saleDate);
@@ -736,7 +789,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
         }
         if (transactionToEdit) onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
-        else onAddSale(saleData as Omit<Transaction, 'id'>);
+        else onAddSale(saleData as Omit<Transaction, 'id'>, proRataClaimContext);
     };
 
     const handleConfirmSave = () => {
@@ -868,6 +921,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 </header>
 
                 <main className="flex-1 overflow-y-auto p-6 space-y-6">
+                    {proRataClaimContext && (
+                        <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-sm">
+                            <div>
+                                <span className="font-bold text-amber-900 dark:text-amber-200">Pro-Rata Warranty Replacement ({proRataClaimContext.claimId})</span>
+                                <span className="text-amber-800 dark:text-amber-300 ml-2">
+                                    Customer share locked at {currencySymbol}{proRataClaimContext.proRataPayable.toLocaleString('en-IN')} ({proRataClaimContext.discountPercent}% off {currencySymbol}{proRataClaimContext.basisPrice.toLocaleString('en-IN')}, GST included). Completing this sale links the invoice to the claim and carries over original warranty dates.
+                                </span>
+                            </div>
+                        </div>
+                    )}
                     <fieldset disabled={viewMode} className="contents group">
                         {useWizard && (
                             <SalesFormWizard step={wizardStep} onStepChange={goToStep} />
