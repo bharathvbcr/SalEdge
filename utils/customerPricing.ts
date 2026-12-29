@@ -16,7 +16,7 @@ export function getTierDiscountPercent(tier: CustomerTier, loyalty: LoyaltySetti
 }
 
 export function getCustomPriceForProduct(
-    profile: CustomerProfile | undefined,
+    profile: Pick<CustomerProfile, 'customPrices'> | undefined,
     productTypeId: string
 ): number | undefined {
     return profile?.customPrices?.find(cp => cp.productTypeId === productTypeId)?.price;

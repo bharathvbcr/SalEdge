@@ -9,6 +9,8 @@ import { ServiceJob } from '../types.ts';
 import { IconShieldCheck } from './icons.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
+import { useMasterData } from '../context/MasterDataContext.tsx';
+import { useModalClose } from '../context/ModalManagerContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts';
 
@@ -17,8 +19,18 @@ interface AddServiceJobModalProps {
     onAdd: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
 }
 
+const GuardedCancelButton: React.FC<{ onFallbackClose: () => void }> = ({ onFallbackClose }) => {
+    const modalClose = useModalClose();
+    return (
+        <button type="button" onClick={() => (modalClose ? modalClose.requestClose('close-button') : onFallbackClose())} className="btn-secondary">
+            Cancel
+        </button>
+    );
+};
+
 export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose, onAdd }) => {
     const { transactions, warrantyLogs } = useAppData();
+    const { customers } = useMasterData();
     const { addToast } = useToast();
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -26,6 +38,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     const [warrantyAlert, setWarrantyAlert] = useState<{ type: 'valid' | 'expired' | 'info', message: string } | null>(null);
 
     const [formData, setFormData] = useState({
+        customerId: '',
         customerName: '',
         customerPhone: '',
         vehicleDetails: '',
@@ -39,7 +52,14 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         warrantyCompany: '',
     });
 
-    const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
+    const customerIndex = useMemo(() => buildCustomerIndex(transactions, customers), [transactions, customers]);
+    const isDirty = Boolean(
+        formData.customerName.trim() ||
+        formData.customerPhone.trim() ||
+        formData.vehicleDetails.trim() ||
+        formData.issueDescription.trim() ||
+        formData.loanerItemDetails.trim()
+    );
 
     // Auto-search effect
     useEffect(() => {
@@ -57,9 +77,9 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
 
         const matchedCustomers = searchCustomers(customerIndex, searchQuery).map(c => ({
             type: 'customer' as const,
-            key: `${c.name}|${c.phone}`,
+            key: c.id || `${c.name}|${c.phone}`,
             data: c,
-            label: `${c.name} (${c.phone})`,
+            label: c.phone ? `${c.name} (${c.phone})` : c.name,
         }));
 
         setSearchResults([...matchedWarranties, ...matchedCustomers]);
@@ -71,6 +91,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             const w = result.data;
             setFormData(prev => ({
                 ...prev,
+                customerId: w.customerId || '',
                 customerName: w.customerName,
                 customerPhone: w.customerPhone,
                 vehicleDetails: '', // Warranty log doesn't always have vehicle, could look up transaction
@@ -96,6 +117,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             const t = result.data;
             setFormData(prev => ({
                 ...prev,
+                customerId: t.id || '',
                 customerName: t.name ?? t.customerName,
                 customerPhone: t.phone ?? t.customerPhone ?? '',
                 vehicleDetails: `${t.saleCategory ? `[${t.saleCategory}] ` : ''}${t.vehicleModel || ''} ${t.vehicleNo || t.vehicleNumber || ''}`.trim(),
@@ -108,7 +130,11 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
-        setFormData(prev => ({ ...prev, [name]: value }));
+        setFormData(prev => ({
+            ...prev,
+            [name]: value,
+            ...(name === 'customerName' || name === 'customerPhone' ? { customerId: '' } : {}),
+        }));
     };
 
     const handleCheckboxChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -124,6 +150,9 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         }
         
         const jobData: any = { ...formData };
+        if (!jobData.customerId) {
+            delete jobData.customerId;
+        }
         if (!jobData.loanerItemDetails) {
             delete jobData.loanerStatus;
         }
@@ -143,7 +172,14 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     };
 
     return (
-        <Modal onClose={onClose} size="lg" ariaLabel="Add New Service Job">
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel="Add New Service Job"
+            isDirty={isDirty}
+            dirtyTitle="Discard Service Job?"
+            dirtyMessage="You have entered service job details. Closing will discard them."
+        >
             <ModalHeader title="Add New Service Job" onClose={onClose} />
                 
                 <div className="p-6 pb-0 relative">
@@ -209,7 +245,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                     </div>
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
-                            <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                            <GuardedCancelButton onFallbackClose={onClose} />
                             <button type="submit" className="btn-primary">Add Job</button>
                         </div>
                     </ModalFooter>

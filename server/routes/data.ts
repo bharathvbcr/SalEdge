@@ -25,6 +25,7 @@ const ALLOWED_KEYS = new Set([
     'paymentVouchers',
     'productTypes',
     'suppliers',
+    'customers',
     'customerProfiles',
     'config',
     'appNotifications',

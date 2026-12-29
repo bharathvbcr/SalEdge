@@ -1,11 +1,14 @@
-import React, { useState, useMemo } from 'react';
-import { Customer, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, PaymentVoucher, CustomerProfile } from '../types.ts';
-import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales } from './icons.tsx';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Customer, CustomerMaster, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, PaymentVoucher } from '../types.ts';
+import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales, IconTrash } from './icons.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { getWarrantyStatus as getWarrantyStatusFull } from '../utils/warrantyLookup.ts';
+import { normalizeCustomerPhone } from '../utils/customerMigration.ts';
 
 const StatCard: React.FC<{ label: string; value: string; color?: string }> = ({ label, value, color = 'text-text-primary' }) => (
     <div className="bg-bg-tertiary p-3 rounded-lg text-center">
@@ -20,7 +23,6 @@ const getWarrantyStatus = (log: WarrantyLog): { text: string; className: string 
     return { text: status.text, className: status.className };
 };
 
-
 export const CustomerDetailModal: React.FC<{
     customer: Customer;
     transactions: Transaction[];
@@ -31,66 +33,182 @@ export const CustomerDetailModal: React.FC<{
     onStartSale?: (customer: Customer) => void;
 }> = ({ customer, transactions, serviceJobs, warrantyLogs, paymentVouchers = [], onClose, onStartSale }) => {
     const { config, defaultFirm } = useConfig();
-    const { productTypes, getCustomerProfile, upsertCustomerProfile } = useMasterData();
-    const [activeTab, setActiveTab] = useState<'transactions' | 'services' | 'warranty' | 'statement' | 'pricing'>('transactions');
-    const existingProfile = getCustomerProfile(customer.id);
-    const [creditLimit, setCreditLimit] = useState(existingProfile?.creditLimit?.toString() || '');
+    const { productTypes, customers, updateCustomer, deleteCustomer } = useMasterData();
+    const { addToast } = useToast();
+    const saleCategories = config.preferences.saleCategories ?? [];
+
+    const [activeTab, setActiveTab] = useState<'transactions' | 'statement' | 'services' | 'warranty' | 'profile' | 'pricing'>('transactions');
+    const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+    // Profile form state
+    const [profileName, setProfileName] = useState(customer.name);
+    const [profilePhone, setProfilePhone] = useState(customer.phone || '');
+    const [profileAddress, setProfileAddress] = useState(customer.address || '');
+    const [profileGstin, setProfileGstin] = useState(customer.gstin || '');
+    const [profileVehicleNumber, setProfileVehicleNumber] = useState(customer.vehicleNumber || '');
+    const [profileVehicleModel, setProfileVehicleModel] = useState(customer.vehicleModel || '');
+    const [profileSaleCategory, setProfileSaleCategory] = useState(customer.saleCategory || '');
+    const [profileNotes, setProfileNotes] = useState(customer.notes || '');
+    const [phoneError, setPhoneError] = useState('');
+
+    // Pricing & Credit form state
+    const [creditLimit, setCreditLimit] = useState(customer.creditLimit?.toString() || '');
     const [customPrices, setCustomPrices] = useState<Record<string, string>>(() => {
         const map: Record<string, string> = {};
-        existingProfile?.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
+        customer.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
         return map;
     });
-    
-    const TabButton: React.FC<{tab: typeof activeTab, label: string}> = ({ tab, label }) => {
+
+    // Keep local form fields synchronized if a different customer is opened
+    useEffect(() => {
+        setProfileName(customer.name);
+        setProfilePhone(customer.phone || '');
+        setProfileAddress(customer.address || '');
+        setProfileGstin(customer.gstin || '');
+        setProfileVehicleNumber(customer.vehicleNumber || '');
+        setProfileVehicleModel(customer.vehicleModel || '');
+        setProfileSaleCategory(customer.saleCategory || '');
+        setProfileNotes(customer.notes || '');
+        setCreditLimit(customer.creditLimit?.toString() || '');
+        const map: Record<string, string> = {};
+        customer.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
+        setCustomPrices(map);
+        setPhoneError('');
+    }, [customer.id, customer.updatedAt]);
+
+    const isProfileDirty = useMemo(() => (
+        profileName.trim() !== customer.name ||
+        normalizeCustomerPhone(profilePhone) !== normalizeCustomerPhone(customer.phone) ||
+        profileAddress.trim() !== (customer.address || '') ||
+        profileGstin.trim().toUpperCase() !== (customer.gstin || '') ||
+        profileVehicleNumber.trim() !== (customer.vehicleNumber || '') ||
+        profileVehicleModel.trim() !== (customer.vehicleModel || '') ||
+        profileSaleCategory !== (customer.saleCategory || '') ||
+        profileNotes.trim() !== (customer.notes || '')
+    ), [
+        profileName, profilePhone, profileAddress, profileGstin,
+        profileVehicleNumber, profileVehicleModel, profileSaleCategory, profileNotes,
+        customer,
+    ]);
+
+    const isPricingDirty = useMemo(() => {
+        const initialCredit = customer.creditLimit?.toString() || '';
+        if (creditLimit !== initialCredit) return true;
+        const initialMap: Record<string, string> = {};
+        customer.customPrices?.forEach(cp => { initialMap[cp.productTypeId] = String(cp.price); });
+        const keys = new Set([...Object.keys(initialMap), ...Object.keys(customPrices)]);
+        for (const key of keys) {
+            if ((customPrices[key] || '') !== (initialMap[key] || '')) return true;
+        }
+        return false;
+    }, [creditLimit, customPrices, customer.creditLimit, customer.customPrices]);
+
+    const isDirty = isProfileDirty || isPricingDirty;
+
+    const buildUpdatedMaster = (overrides: Partial<CustomerMaster>): CustomerMaster => ({
+        id: customer.id,
+        name: customer.name,
+        phone: customer.phone,
+        address: customer.address,
+        gstin: customer.gstin,
+        vehicleNumber: customer.vehicleNumber,
+        vehicleModel: customer.vehicleModel,
+        saleCategory: customer.saleCategory,
+        creditLimit: customer.creditLimit,
+        customPrices: customer.customPrices,
+        notes: customer.notes,
+        createdAt: customer.createdAt,
+        updatedAt: new Date().toISOString(),
+        ...overrides,
+    });
+
+    const handleSaveProfile = (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmedName = profileName.trim();
+        if (!trimmedName) {
+            addToast('Customer name is required.', 'warning');
+            return;
+        }
+        const normalizedPhone = normalizeCustomerPhone(profilePhone);
+        if (normalizedPhone && !/^\d{10}$/.test(normalizedPhone)) {
+            setPhoneError('Phone number must be 10 digits.');
+            return;
+        }
+        if (normalizedPhone) {
+            const duplicate = customers.find(c => c.id !== customer.id && normalizeCustomerPhone(c.phone) === normalizedPhone);
+            if (duplicate) {
+                setPhoneError(`Phone already assigned to ${duplicate.name}.`);
+                return;
+            }
+        }
+        setPhoneError('');
+        updateCustomer(buildUpdatedMaster({
+            name: trimmedName,
+            phone: normalizedPhone,
+            address: profileAddress.trim() || undefined,
+            gstin: profileGstin.trim().toUpperCase() || undefined,
+            vehicleNumber: profileVehicleNumber.trim() || undefined,
+            vehicleModel: profileVehicleModel.trim() || undefined,
+            saleCategory: profileSaleCategory || undefined,
+            notes: profileNotes.trim() || undefined,
+        }));
+    };
+
+    const handleSavePricing = () => {
+        updateCustomer(buildUpdatedMaster({
+            creditLimit: creditLimit ? Number(creditLimit) : undefined,
+            customPrices: Object.entries(customPrices)
+                .filter(([, v]) => v && Number(v) > 0)
+                .map(([productTypeId, price]) => ({ productTypeId, price: Number(price) })),
+        }));
+    };
+
+    const TabButton: React.FC<{ tab: typeof activeTab; label: string }> = ({ tab, label }) => {
         const isActive = activeTab === tab;
         return (
-            <button 
+            <button
+                type="button"
                 onClick={() => setActiveTab(tab)}
                 className={`tab-btn whitespace-nowrap ${isActive ? 'active' : ''}`}
             >
                 {label}
             </button>
-        )
+        );
     };
 
     const statementData = useMemo(() => {
-        let entries: Array<{ date: string, description: string, debit: number, credit: number, ref?: string }> = [];
+        const entries: Array<{ date: string; description: string; debit: number; credit: number; ref?: string }> = [];
 
-        // 1. Transactions (Sales Debits and Return Credits)
         transactions.forEach(t => {
+            if (t.status === 'Quotation') return;
             if (t.type === 'Sale') {
                 entries.push({
                     date: t.date,
                     description: `Invoice #${t.invoiceNumber || t.id}`,
                     debit: t.total,
                     credit: 0,
-                    ref: t.id
+                    ref: t.id,
                 });
-                
-                // Add payments made ON this transaction immediately as credits
-                // Note: Ideally these should be separate if dates differ, but current model stores them in array without date
                 t.payments.forEach(p => {
                     entries.push({
-                        date: t.date, // Assuming payment on same day for now
+                        date: t.date,
                         description: `Payment (${p.method}) for #${t.invoiceNumber || t.id}`,
                         debit: 0,
                         credit: p.amount,
-                        ref: t.id
+                        ref: t.id,
                     });
                 });
-
             } else if (t.type === 'Return') {
                 entries.push({
                     date: t.date,
                     description: `Return/Credit Note #${t.invoiceNumber || t.id}`,
                     debit: 0,
-                    credit: t.total, // Return decreases balance
-                    ref: t.id
+                    credit: t.total,
+                    ref: t.id,
                 });
             }
         });
 
-        // 2. Payment Vouchers
         paymentVouchers.forEach(v => {
             if (v.type === 'Receipt') {
                 entries.push({
@@ -98,7 +216,7 @@ export const CustomerDetailModal: React.FC<{
                     description: `Payment Received (${v.method}) - ${v.notes || ''}`,
                     debit: 0,
                     credit: v.amount,
-                    ref: v.id
+                    ref: v.id,
                 });
             } else if (v.type === 'Payment') {
                 entries.push({
@@ -106,22 +224,18 @@ export const CustomerDetailModal: React.FC<{
                     description: `Refund Paid (${v.method}) - ${v.notes || ''}`,
                     debit: v.amount,
                     credit: 0,
-                    ref: v.id
+                    ref: v.id,
                 });
             }
         });
 
-        // Sort by date
         entries.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-        // Calculate Running Balance
         let balance = 0;
-        const processedEntries = entries.map(entry => {
+        return entries.map(entry => {
             balance += (entry.debit - entry.credit);
             return { ...entry, balance };
         });
-
-        return processedEntries;
     }, [transactions, paymentVouchers]);
 
     const handlePrintStatement = () => {
@@ -148,7 +262,8 @@ export const CustomerDetailModal: React.FC<{
                     </div>
                     <div>
                         <p><strong>Customer:</strong> ${customer.name}</p>
-                        <p><strong>Phone:</strong> ${customer.phone}</p>
+                        <p><strong>Phone:</strong> ${customer.phone || '—'}</p>
+                        ${customer.gstin ? `<p><strong>GSTIN:</strong> ${customer.gstin}</p>` : ''}
                         <p><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
                     </div>
                     <table>
@@ -186,9 +301,21 @@ export const CustomerDetailModal: React.FC<{
     };
 
     return (
-        <Modal onClose={onClose} size="xl" overlayClassName="!z-[110]" ariaLabel={`Customer: ${customer.name}`}>
-                <ModalHeader title={customer.name} subtitle={customer.phone} onClose={onClose} />
-                
+        <>
+            <Modal
+                onClose={onClose}
+                size="xl"
+                ariaLabel={`Customer: ${customer.name}`}
+                isDirty={isDirty}
+                dirtyTitle="Discard Customer Edits?"
+                dirtyMessage="You have unsaved changes to this customer's profile or pricing. Discard them?"
+            >
+                <ModalHeader
+                    title={customer.name}
+                    subtitle={[customer.phone || 'No phone', customer.gstin ? `GSTIN: ${customer.gstin}` : null].filter(Boolean).join(' · ')}
+                    onClose={onClose}
+                />
+
                 <div className="p-6 grid grid-cols-2 md:grid-cols-4 gap-4 border-b border-border-color">
                     <StatCard label="Total Spent" value={`${defaultFirm?.financials.currencySymbol || '₹'}${customer.totalSpent.toLocaleString('en-IN')}`} color="text-green-500" />
                     <StatCard label="Total Due" value={`${defaultFirm?.financials.currencySymbol || '₹'}${customer.totalDue.toLocaleString('en-IN')}`} color={customer.totalDue > 0 ? 'text-red-500' : 'text-text-primary'} />
@@ -198,36 +325,37 @@ export const CustomerDetailModal: React.FC<{
 
                 <div className="flex-1 overflow-y-auto p-6 space-y-4">
                     <div className="tab-bar overflow-x-auto">
-                         <TabButton tab="transactions" label={`Transactions (${transactions.length})`} />
-                         <TabButton tab="statement" label="Statement (Ledger)" />
-                         <TabButton tab="services" label={`Service Jobs (${serviceJobs.length})`} />
-                         <TabButton tab="warranty" label={`Warranties (${warrantyLogs.length})`} />
-                         <TabButton tab="pricing" label="Pricing & Credit" />
+                        <TabButton tab="transactions" label={`Transactions (${transactions.length})`} />
+                        <TabButton tab="statement" label="Statement (Ledger)" />
+                        <TabButton tab="services" label={`Service Jobs (${serviceJobs.length})`} />
+                        <TabButton tab="warranty" label={`Warranties (${warrantyLogs.length})`} />
+                        <TabButton tab="profile" label="Profile" />
+                        <TabButton tab="pricing" label="Pricing & Credit" />
                     </div>
-                    
+
                     {activeTab === 'transactions' && (
                         <div className="space-y-2">
-                            {transactions.length > 0 ? transactions.sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime()).map(t => {
+                            {transactions.length > 0 ? [...transactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).map(t => {
                                 const firm = config.firms.find(f => f.id === t.firmId);
                                 return (
-                                <div key={t.id} className="p-3 bg-bg-tertiary rounded-lg flex justify-between items-center">
-                                    <div>
-                                        <div className="flex items-center gap-2 mb-1">
-                                            <p className="font-mono text-xs text-text-muted">{t.id}</p>
-                                            {t.saleCategory && (
-                                                <span className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200 text-[10px] rounded-full">{t.saleCategory}</span>
+                                    <div key={t.id} className="p-3 bg-bg-tertiary rounded-lg flex justify-between items-center">
+                                        <div>
+                                            <div className="flex items-center gap-2 mb-1">
+                                                <p className="font-mono text-xs text-text-muted">{t.invoiceNumber || t.id}</p>
+                                                {t.saleCategory && (
+                                                    <span className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200 text-[10px] rounded-full">{t.saleCategory}</span>
+                                                )}
+                                            </div>
+                                            <p className="font-medium text-text-primary line-clamp-1">{t.items.map(i => i.name).join(', ')}</p>
+                                            {(t.vehicleNumber || t.vehicleModel) && (
+                                                <p className="text-xs text-text-muted mt-0.5">{[t.vehicleModel, t.vehicleNumber].filter(Boolean).join(' · ')}</p>
                                             )}
                                         </div>
-                                        <p className="font-medium text-text-primary line-clamp-1">{t.items.map(i => i.name).join(', ')}</p>
-                                        {(t.vehicleNumber || t.vehicleModel) && (
-                                            <p className="text-xs text-text-muted mt-0.5">{[t.vehicleModel, t.vehicleNumber].filter(Boolean).join(' · ')}</p>
-                                        )}
+                                        <div className="text-right">
+                                            <p className="font-semibold text-text-primary">{firm?.financials.currencySymbol || '₹'}{t.total.toLocaleString()}</p>
+                                            <p className="text-xs text-text-muted">{new Date(t.date).toLocaleDateString()}</p>
+                                        </div>
                                     </div>
-                                    <div className="text-right">
-                                        <p className="font-semibold text-text-primary">{firm?.financials.currencySymbol || '₹'}{t.total.toLocaleString()}</p>
-                                        <p className="text-xs text-text-muted">{new Date(t.date).toLocaleDateString()}</p>
-                                    </div>
-                                </div>
                                 );
                             }) : (
                                 <EmptyState icon={<IconBox />} title="No Transactions" message="This customer has no sales or returns on record." />
@@ -238,7 +366,7 @@ export const CustomerDetailModal: React.FC<{
                     {activeTab === 'statement' && (
                         <div className="space-y-4">
                             <div className="flex justify-end">
-                                <button onClick={handlePrintStatement} className="btn-secondary text-blue-600">
+                                <button type="button" onClick={handlePrintStatement} className="btn-secondary text-blue-600">
                                     <IconPrint className="h-4 w-4" /> Print Statement
                                 </button>
                             </div>
@@ -268,17 +396,17 @@ export const CustomerDetailModal: React.FC<{
                             </div>
                         </div>
                     )}
-                    
+
                     {activeTab === 'services' && (
                         <div className="space-y-2">
-                             {serviceJobs.length > 0 ? serviceJobs.sort((a,b) => new Date(b.receivedDate).getTime() - new Date(a.receivedDate).getTime()).map(j => (
+                            {serviceJobs.length > 0 ? [...serviceJobs].sort((a, b) => new Date(b.receivedDate).getTime() - new Date(a.receivedDate).getTime()).map(j => (
                                 <div key={j.id} className="p-3 bg-bg-tertiary rounded-lg flex justify-between items-center">
                                     <div>
                                         <p className="font-mono text-xs text-text-muted">{j.id}</p>
                                         <p className="font-medium text-text-primary line-clamp-1">{j.issueDescription}</p>
                                     </div>
                                     <div className="text-right">
-                                        <p className="font-semibold text-text-primary">{j.chargeAmount ? `${defaultFirm?.financials.currencySymbol || '₹'}${j.chargeAmount.toLocaleString()}`: 'N/A'}</p>
+                                        <p className="font-semibold text-text-primary">{j.chargeAmount ? `${defaultFirm?.financials.currencySymbol || '₹'}${j.chargeAmount.toLocaleString()}` : 'N/A'}</p>
                                         <p className={`px-2 py-0.5 text-xs font-bold rounded-full inline-block mt-1 ${
                                             j.status === ServiceJobStatus.DELIVERED ? 'bg-status-green-bg text-status-green-text' :
                                             j.status === ServiceJobStatus.COMPLETED ? 'bg-status-blue-bg text-status-blue-text' :
@@ -294,34 +422,179 @@ export const CustomerDetailModal: React.FC<{
 
                     {activeTab === 'warranty' && (
                         <div className="space-y-2">
-                             {warrantyLogs.length > 0 ? warrantyLogs.sort((a,b) => new Date(b.saleDate).getTime() - new Date(a.saleDate).getTime()).map(w => {
+                            {warrantyLogs.length > 0 ? [...warrantyLogs].sort((a, b) => new Date(b.saleDate).getTime() - new Date(a.saleDate).getTime()).map(w => {
                                 const status = getWarrantyStatus(w);
                                 return (
-                                <div key={w.id} className="p-3 bg-bg-tertiary rounded-lg">
-                                    <div className="flex justify-between items-start">
-                                        <div>
-                                            <p className="font-medium text-text-primary">{w.productName}</p>
-                                            <p className="font-mono text-xs text-text-muted">SN: {w.serialNumber}</p>
-                                            {(w.saleCategory || w.vehicleNumber) && (
-                                                <p className="text-xs text-text-muted mt-0.5">
-                                                    {[w.saleCategory, w.vehicleModel, w.vehicleNumber].filter(Boolean).join(' · ')}
-                                                </p>
-                                            )}
+                                    <div key={w.id} className="p-3 bg-bg-tertiary rounded-lg">
+                                        <div className="flex justify-between items-start">
+                                            <div>
+                                                <p className="font-medium text-text-primary">{w.productName}</p>
+                                                <p className="font-mono text-xs text-text-muted">SN: {w.serialNumber}</p>
+                                                {(w.saleCategory || w.vehicleNumber) && (
+                                                    <p className="text-xs text-text-muted mt-0.5">
+                                                        {[w.saleCategory, w.vehicleModel, w.vehicleNumber].filter(Boolean).join(' · ')}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <span className={`px-2 py-1 text-xs font-bold rounded-full ${status.className}`}>
+                                                {status.text}
+                                            </span>
                                         </div>
-                                        <span className={`px-2 py-1 text-xs font-bold rounded-full ${status.className}`}>
-                                            {status.text}
-                                        </span>
+                                        <div className="grid grid-cols-3 gap-2 text-xs mt-2 pt-2 border-t border-border-color/50">
+                                            <div><span className="text-text-muted">Sale:</span> {new Date(w.saleDate).toLocaleDateString()}</div>
+                                            <div><span className="text-text-muted">Guarantee End:</span> {new Date(w.guaranteeEndDate).toLocaleDateString()}</div>
+                                            <div><span className="text-text-muted">Warranty End:</span> {new Date(w.warrantyEndDate).toLocaleDateString()}</div>
+                                        </div>
                                     </div>
-                                    <div className="grid grid-cols-3 gap-2 text-xs mt-2 pt-2 border-t border-border-color/50">
-                                       <div><span className="text-text-muted">Sale:</span> {new Date(w.saleDate).toLocaleDateString()}</div>
-                                       <div><span className="text-text-muted">Guarantee End:</span> {new Date(w.guaranteeEndDate).toLocaleDateString()}</div>
-                                       <div><span className="text-text-muted">Warranty End:</span> {new Date(w.warrantyEndDate).toLocaleDateString()}</div>
-                                    </div>
-                                </div>
-                            )}) : (
+                                );
+                            }) : (
                                 <EmptyState icon={<IconShieldCheck />} title="No Warranty Records" message="Warranty logs appear when items with serial numbers are sold." />
                             )}
                         </div>
+                    )}
+
+                    {activeTab === 'profile' && (
+                        <form onSubmit={handleSaveProfile} className="space-y-4 max-w-2xl">
+                            <p className="text-xs text-text-muted">
+                                Updating contact details here updates the master customer record while keeping all linked sales, service jobs, warranties, and vouchers attached. Historical printed invoices preserve the snapshot recorded at the time of sale.
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-name">
+                                        Customer Name <span className="text-red-500">*</span>
+                                    </label>
+                                    <input
+                                        id="edit-cust-name"
+                                        type="text"
+                                        value={profileName}
+                                        onChange={e => setProfileName(e.target.value)}
+                                        className="form-input"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-phone">
+                                        Phone Number (10 digits)
+                                    </label>
+                                    <input
+                                        id="edit-cust-phone"
+                                        type="tel"
+                                        value={profilePhone}
+                                        onChange={e => {
+                                            setProfilePhone(e.target.value);
+                                            if (phoneError) setPhoneError('');
+                                        }}
+                                        className={`form-input ${phoneError ? 'has-error' : ''}`}
+                                        placeholder="10-digit mobile"
+                                        maxLength={15}
+                                    />
+                                    {phoneError && <p className="text-xs text-red-500 mt-1">{phoneError}</p>}
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-gstin">
+                                        GSTIN
+                                    </label>
+                                    <input
+                                        id="edit-cust-gstin"
+                                        type="text"
+                                        value={profileGstin}
+                                        onChange={e => setProfileGstin(e.target.value.toUpperCase())}
+                                        className="form-input uppercase"
+                                        placeholder="15-character GSTIN"
+                                        maxLength={15}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-cat">
+                                        Default Category
+                                    </label>
+                                    <select
+                                        id="edit-cust-cat"
+                                        value={profileSaleCategory}
+                                        onChange={e => setProfileSaleCategory(e.target.value)}
+                                        className="form-input"
+                                    >
+                                        <option value="">Select Category</option>
+                                        {saleCategories.map(cat => (
+                                            <option key={cat} value={cat}>{cat}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-address">
+                                    Billing Address
+                                </label>
+                                <textarea
+                                    id="edit-cust-address"
+                                    value={profileAddress}
+                                    onChange={e => setProfileAddress(e.target.value)}
+                                    className="form-input"
+                                    rows={2}
+                                    placeholder="Billing address..."
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-vno">
+                                        Vehicle / Equipment Number
+                                    </label>
+                                    <input
+                                        id="edit-cust-vno"
+                                        type="text"
+                                        value={profileVehicleNumber}
+                                        onChange={e => setProfileVehicleNumber(e.target.value)}
+                                        className="form-input"
+                                        placeholder="e.g. DL-01-AB-1234"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-vmodel">
+                                        Vehicle / Model
+                                    </label>
+                                    <input
+                                        id="edit-cust-vmodel"
+                                        type="text"
+                                        value={profileVehicleModel}
+                                        onChange={e => setProfileVehicleModel(e.target.value)}
+                                        className="form-input"
+                                        placeholder="e.g. Maruti Swift"
+                                    />
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="edit-cust-notes">
+                                    Notes
+                                </label>
+                                <textarea
+                                    id="edit-cust-notes"
+                                    value={profileNotes}
+                                    onChange={e => setProfileNotes(e.target.value)}
+                                    className="form-input"
+                                    rows={2}
+                                    placeholder="Notes..."
+                                />
+                            </div>
+
+                            <div className="flex items-center justify-between pt-2">
+                                <button type="submit" className="btn-primary text-sm" disabled={!isProfileDirty}>
+                                    Save Profile
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDeleteConfirm(true)}
+                                    className="btn-secondary text-sm text-negative flex items-center gap-1"
+                                >
+                                    <IconTrash className="h-4 w-4" /> Delete Customer
+                                </button>
+                            </div>
+                        </form>
                     )}
 
                     {activeTab === 'pricing' && (
@@ -356,25 +629,16 @@ export const CustomerDetailModal: React.FC<{
                             </div>
                             <button
                                 type="button"
-                                onClick={() => {
-                                    const profile: CustomerProfile = {
-                                        id: customer.id,
-                                        name: customer.name,
-                                        phone: customer.phone,
-                                        creditLimit: creditLimit ? Number(creditLimit) : undefined,
-                                        customPrices: Object.entries(customPrices)
-                                            .filter(([, v]) => v && Number(v) > 0)
-                                            .map(([productTypeId, price]) => ({ productTypeId, price: Number(price) })),
-                                    };
-                                    upsertCustomerProfile(profile);
-                                }}
+                                onClick={handleSavePricing}
                                 className="btn-primary text-sm"
+                                disabled={!isPricingDirty}
                             >
                                 Save Pricing Profile
                             </button>
                         </div>
                     )}
                 </div>
+
                 <ModalFooter>
                     {onStartSale && (
                         <button
@@ -390,6 +654,25 @@ export const CustomerDetailModal: React.FC<{
                     )}
                     <button type="button" onClick={onClose} className="btn-secondary ml-auto">Close</button>
                 </ModalFooter>
-        </Modal>
+            </Modal>
+
+            {showDeleteConfirm && (
+                <ConfirmationModal
+                    title="Delete Customer"
+                    message={
+                        transactions.length > 0 || serviceJobs.length > 0
+                            ? `Delete ${customer.name} from the customer directory? Historical invoices (${transactions.length}) and service jobs (${serviceJobs.length}) will keep their recorded snapshot details.`
+                            : `Delete ${customer.name} from the customer directory? This cannot be undone.`
+                    }
+                    confirmText="Delete Customer"
+                    onConfirm={() => {
+                        deleteCustomer(customer.id);
+                        setShowDeleteConfirm(false);
+                        onClose();
+                    }}
+                    onCancel={() => setShowDeleteConfirm(false)}
+                />
+            )}
+        </>
     );
 };

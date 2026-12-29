@@ -13,6 +13,7 @@ import { ToastProvider, useToast } from './context/ToastContext.tsx';
 import { ToastContainer } from './components/Toast.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { NotificationProvider } from './context/NotificationContext.tsx';
+import { ModalManagerProvider } from './context/ModalManagerContext.tsx';
 import { LockScreen } from './components/LockScreen.tsx';
 import { ForcePasswordChange } from './components/ForcePasswordChange.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -231,9 +232,11 @@ const App: React.FC = () => {
     return (
         <ErrorBoundary>
             <ThemeProvider>
-                <AuthProvider>
-                    <AuthenticatedApp />
-                </AuthProvider>
+                <ModalManagerProvider>
+                    <AuthProvider>
+                        <AuthenticatedApp />
+                    </AuthProvider>
+                </ModalManagerProvider>
             </ThemeProvider>
         </ErrorBoundary>
     );

@@ -356,7 +356,8 @@ export const SalesPage: React.FC = () => {
                         setSelectedTransaction(null);
                         setIsQuickPrint(false);
                     }}
-                    onEdit={selectedTransaction.type === 'Sale' && selectedTransaction.status !== 'Quotation' ? handleReturnClick : handleEditClick}
+                    onReturn={selectedTransaction.type === 'Sale' && selectedTransaction.status !== 'Quotation' ? handleReturnClick : undefined}
+                    onEdit={selectedTransaction.type === 'Sale' && selectedTransaction.status !== 'Quotation' ? undefined : handleEditClick}
                     onDelete={handleDeleteTransaction}
                     autoPrint={isQuickPrint}
                 />

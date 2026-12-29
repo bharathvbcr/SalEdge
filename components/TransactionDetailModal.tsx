@@ -15,12 +15,13 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 interface TransactionDetailModalProps {
     transaction: Transaction;
     onClose: () => void;
-    onEdit: (transaction: Transaction) => void;
+    onEdit?: (transaction: Transaction) => void;
+    onReturn?: (transaction: Transaction) => void;
     onDelete?: (transaction: Transaction) => void;
     autoPrint?: boolean;
 }
 
-export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ transaction, onEdit, onClose, onDelete, autoPrint = false }) => {
+export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ transaction, onEdit, onReturn, onClose, onDelete, autoPrint = false }) => {
     const { config } = useConfig();
     const { userRole } = useAuth();
     const { productTypes } = useMasterData();
@@ -591,14 +592,28 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 <ModalFooter className="print-hidden flex-wrap">
                     <div className="flex gap-2 flex-wrap">
                     {isQuotation ? (
-                        <button type="button" onClick={() => onEdit(tx)} className="btn-success">
-                            Convert to Sale
-                        </button>
+                        onEdit && (
+                            <button type="button" onClick={() => onEdit(tx)} className="btn-success">
+                                Convert to Sale
+                            </button>
+                        )
                     ) : (
                         <>
-                            <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
-                                Edit Sale
-                            </button>
+                            {tx.type === 'Sale' && onReturn && (
+                                <button type="button" onClick={() => onReturn(tx)} className="btn-secondary">
+                                    Process Return
+                                </button>
+                            )}
+                            {tx.type === 'Return' && onEdit && (
+                                <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
+                                    Edit Return
+                                </button>
+                            )}
+                            {tx.type === 'Sale' && onEdit && (
+                                <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
+                                    Edit Sale
+                                </button>
+                            )}
                             {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
                                 <>
                                     <button

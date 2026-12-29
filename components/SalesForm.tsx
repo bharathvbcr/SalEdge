@@ -22,10 +22,12 @@ import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { MobileScanModal } from './MobileScanModal.tsx';
 import { Modal } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { useModalClose, ModalCloseReason } from '../context/ModalManagerContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { CartItem, Payment, CustomerData, WizardStep, SaleTotals, PricingMode } from './sales/types.ts';
 import { SalesFormWizard } from './sales/SalesFormWizard.tsx';
-import { SalesFormCustomerSection } from './sales/SalesFormCustomerSection.tsx';
+import { SalesFormCustomerSection, InlineNewCustomerDraft } from './sales/SalesFormCustomerSection.tsx';
+import { normalizeCustomerPhone } from '../utils/customerMigration.ts';
 import { SalesFormCartSection } from './sales/SalesFormCartSection.tsx';
 import { SalesFormPaymentSection } from './sales/SalesFormPaymentSection.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
@@ -33,6 +35,25 @@ import { ShortcutsCheatsheet } from './sales/ShortcutsCheatsheet.tsx';
 
 const getProductName = (productType: ProductType): string =>
     productType ? `${productType.brandName} ${productType.name}` : 'Unknown Product';
+
+const GuardedCloseButton: React.FC<{
+    onFallbackClose: () => void;
+    className?: string;
+    ariaLabel?: string;
+    children: React.ReactNode;
+}> = ({ onFallbackClose, className, ariaLabel, children }) => {
+    const modalClose = useModalClose();
+    return (
+        <button
+            type="button"
+            onClick={() => modalClose ? modalClose.requestClose('close-button') : onFallbackClose()}
+            className={className}
+            aria-label={ariaLabel}
+        >
+            {children}
+        </button>
+    );
+};
 
 interface SalesFormProps {
     inventory: InventoryItem[];
@@ -56,7 +77,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 }) => {
     const { config, defaultFirm } = useConfig();
     const { paymentVouchers } = useAppData();
-    const { getCustomerProfile } = useMasterData();
+    const { customers, addCustomer, getCustomerById, getCustomerProfile } = useMasterData();
     const searchInputRef = useRef<HTMLInputElement>(null);
     const [selectedFirmId, setSelectedFirmId] = useState(config.preferences.defaultFirmId);
     const [viewMode, setViewMode] = useState(initialViewMode);
@@ -81,6 +102,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const [saleDate, setSaleDate] = useState(new Date().toISOString().split('T')[0]);
     const [invoiceNumber, setInvoiceNumber] = useState('');
+    const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>(undefined);
     const [customerName, setCustomerName] = useState('');
     const [customerPhone, setCustomerPhone] = useState('');
     const [customerSearchQuery, setCustomerSearchQuery] = useState('');
@@ -96,9 +118,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const [creditLimitWarning, setCreditLimitWarning] = useState<string | null>(null);
     const [selectedCustomerData, setSelectedCustomerData] = useState<CustomerData | null>(null);
     const customerProfile = useMemo(() => {
+        if (selectedCustomerId) return getCustomerById(selectedCustomerId);
         if (!customerName || !customerPhone) return undefined;
         return getCustomerProfile(makeCustomerId(customerName, customerPhone));
-    }, [customerName, customerPhone, getCustomerProfile]);
+    }, [selectedCustomerId, customerName, customerPhone, getCustomerById, getCustomerProfile]);
     const [phoneError, setPhoneError] = useState('');
     const [showValidation, setShowValidation] = useState(false);
     const [taxRegime, setTaxRegime] = useState<'Regular' | 'Composition'>(activeFirm?.financials.taxRegime ?? 'Regular');
@@ -119,11 +142,12 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const { addToast } = useToast();
     const mobileQueueLoaded = useRef(false);
     const draftLoaded = useRef(false);
+    const submittedRef = useRef(false);
     // Set the moment the user (or a restored draft) deliberately chooses a
     // payment amount, so total changes stop snapping it back to full.
     const paymentTouchedRef = useRef(false);
 
-    const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
+    const customerIndex = useMemo(() => buildCustomerIndex(transactions, customers), [transactions, customers]);
     const customerSuggestions = useMemo(
         () => searchCustomers(customerIndex, customerSearchQuery),
         [customerIndex, customerSearchQuery]
@@ -133,6 +157,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         const sourceTransaction = transactionToEdit || transactionToReturn;
         if (sourceTransaction) {
             setSelectedFirmId(sourceTransaction.firmId);
+            setSelectedCustomerId(sourceTransaction.customerId);
             setCustomerName(sourceTransaction.customerName);
             setCustomerPhone(sourceTransaction.customerPhone || '');
             setCustomerSearchQuery(sourceTransaction.customerName);
@@ -200,11 +225,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             const draft = loadValidatedSaleDraft();
             if (customerPrefill) {
                 draftLoaded.current = true;
+                setSelectedCustomerId(customerPrefill.customerId);
                 setCustomerName(customerPrefill.customerName);
                 setCustomerPhone(customerPrefill.customerPhone);
                 setCustomerSearchQuery(customerPrefill.customerPhone
                     ? `${customerPrefill.customerName} (${customerPrefill.customerPhone})`
                     : customerPrefill.customerName);
+                if (customerPrefill.customerGst) setCustomerGst(customerPrefill.customerGst);
+                if (customerPrefill.billingAddress) setBillingAddress(customerPrefill.billingAddress);
                 if (customerPrefill.vehicleNumber) setVehicleNumber(customerPrefill.vehicleNumber);
                 if (customerPrefill.vehicleModel) setVehicleModel(customerPrefill.vehicleModel);
                 if (customerPrefill.saleCategory) setSaleCategory(customerPrefill.saleCategory);
@@ -214,6 +242,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 draftLoaded.current = true;
                 setSelectedFirmId(draft.selectedFirmId);
                 setSaleDate(draft.saleDate);
+                setSelectedCustomerId(draft.customerId);
                 setCustomerName(draft.customerName);
                 setCustomerPhone(draft.customerPhone);
                 setCustomerSearchQuery(draft.customerName || draft.customerPhone);
@@ -295,28 +324,33 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     }, [total, transactionToEdit, viewMode, payments.length]);
 
     useEffect(() => {
-        if (customerName && customerPhone) {
-            const idKey = `${customerName.toLowerCase().trim()}|${customerPhone.trim()}`;
-            const relevantVouchers = paymentVouchers.filter(v => v.partyType === 'Customer' && v.partyId === idKey);
+        if (selectedCustomerId || (customerName && customerPhone)) {
+            const idKey = customerName && customerPhone ? `${customerName.toLowerCase().trim()}|${customerPhone.trim()}` : '';
+            const matchingTxns = transactions.filter(t =>
+                selectedCustomerId
+                    ? t.customerId === selectedCustomerId
+                    : (t.customerName === customerName && t.customerPhone === customerPhone)
+            );
+            const relevantVouchers = paymentVouchers.filter(v =>
+                v.partyType === 'Customer' && (
+                    (selectedCustomerId && v.partyId === selectedCustomerId) ||
+                    (idKey && v.partyId === idKey)
+                )
+            );
             const financials = computeCustomerFinancials(
-                transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone),
+                matchingTxns,
                 relevantVouchers,
                 loyaltySettings
             );
-            const customerTransactions = transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone && t.status !== 'Quotation');
-            if (customerTransactions.length > 0) {
-                const lastSeen = [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date;
-                let usedPoints = 0;
-                customerTransactions.forEach(t => {
-                    usedPoints += (t.redeemedPoints || 0);
-                });
-                if (transactionToEdit?.redeemedPoints) usedPoints -= transactionToEdit.redeemedPoints;
-                // Shared aggregation: returns claw points back via financials;
-                // only THIS transaction's pending redemption is excluded.
+            const customerTransactions = matchingTxns.filter(t => t.status !== 'Quotation');
+            const profile = selectedCustomerId ? getCustomerById(selectedCustomerId) : (idKey ? getCustomerProfile(idKey) : undefined);
+            if (customerTransactions.length > 0 || profile) {
+                const lastSeen = customerTransactions.length > 0
+                    ? [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date
+                    : ((profile && 'createdAt' in profile && typeof profile.createdAt === 'string' && profile.createdAt) || new Date().toISOString());
                 const loyaltyPoints = Math.max(0, financials.loyaltyPoints + (transactionToEdit?.redeemedPoints ?? 0));
                 const tier = getCustomerTier(financials.totalSpent, loyaltySettings.tiers);
                 const tierDiscountPercent = getTierDiscountPercent(tier, loyaltySettings);
-                const profile = getCustomerProfile(makeCustomerId(customerName, customerPhone));
                 setSelectedCustomerData({ totalSpent: financials.totalSpent, totalDue: financials.totalDue, lastSeen, loyaltyPoints, tier, creditLimit: profile?.creditLimit, tierDiscountPercent });
                 if (tierDiscountPercent > 0 && !transactionToEdit && overallDiscount.value === 0 && !finalPriceLocked) {
                     setOverallDiscount({ type: 'percentage', value: tierDiscountPercent });
@@ -328,7 +362,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         } else {
             setSelectedCustomerData(null);
         }
-    }, [customerName, customerPhone, transactions, paymentVouchers, transactionToEdit, loyaltySettings, getCustomerProfile, overallDiscount.value, finalPriceLocked]);
+    }, [selectedCustomerId, customerName, customerPhone, transactions, paymentVouchers, transactionToEdit, loyaltySettings, getCustomerById, getCustomerProfile, overallDiscount.value, finalPriceLocked]);
 
     const handleOverallDiscountChange: React.Dispatch<React.SetStateAction<{ type: 'percentage' | 'fixed'; value: number }>> = (updater) => {
         setPricingMode('discount-drives');
@@ -396,6 +430,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const handleCustomerSearchChange = (value: string) => {
         setCustomerSearchQuery(value);
+        setSelectedCustomerId(undefined);
         const digits = value.replace(/\D/g, '');
         if (/^\d{10}$/.test(digits)) {
             const match = findCustomerByPhone(customerIndex, digits);
@@ -413,10 +448,15 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     };
 
     const applyCustomerRecord = (customer: CustomerRecord) => {
+        setSelectedCustomerId(customer.id);
         setCustomerName(customer.name);
         setCustomerPhone(customer.phone);
         setCustomerSearchQuery(customer.phone ? `${customer.name} (${customer.phone})` : customer.name);
-        if (customer.gst) setCustomerGst(customer.gst);
+        if (customer.gst) {
+            setCustomerGst(customer.gst);
+            const stateCode = getStateCodeFromGSTIN(customer.gst);
+            if (stateCode) setPlaceOfSupply(stateCode);
+        }
         if (customer.address) setBillingAddress(customer.address);
         if (customer.vehicleNo) setVehicleNumber(customer.vehicleNo);
         if (customer.vehicleModel) setVehicleModel(customer.vehicleModel);
@@ -424,7 +464,49 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         setShowCustomerSuggestions(false);
     };
 
+    const handleCreateInlineCustomer = (draft: InlineNewCustomerDraft): boolean => {
+        const normalizedPhone = normalizeCustomerPhone(draft.phone);
+        if (normalizedPhone) {
+            const duplicate = customers.find(c => normalizeCustomerPhone(c.phone) === normalizedPhone);
+            if (duplicate) {
+                addToast(`A customer (${duplicate.name}) already uses phone ${normalizedPhone}. Selecting existing profile.`, 'info');
+                applyCustomerRecord({
+                    id: duplicate.id,
+                    name: duplicate.name,
+                    phone: duplicate.phone,
+                    gst: duplicate.gstin,
+                    address: duplicate.address,
+                    vehicleNo: duplicate.vehicleNumber,
+                    vehicleModel: duplicate.vehicleModel,
+                    saleCategory: duplicate.saleCategory,
+                });
+                return true;
+            }
+        }
+        const created = addCustomer({
+            name: draft.name,
+            phone: normalizedPhone,
+            address: draft.address || undefined,
+            gstin: draft.gstin || undefined,
+            vehicleNumber: draft.vehicleNumber || undefined,
+            vehicleModel: draft.vehicleModel || undefined,
+            saleCategory: draft.saleCategory || undefined,
+        });
+        applyCustomerRecord({
+            id: created.id,
+            name: created.name,
+            phone: created.phone,
+            gst: created.gstin,
+            address: created.address,
+            vehicleNo: created.vehicleNumber,
+            vehicleModel: created.vehicleModel,
+            saleCategory: created.saleCategory,
+        });
+        return true;
+    };
+
     const handleWalkInPreset = () => {
+        setSelectedCustomerId(undefined);
         setCustomerName('Walk-in');
         setCustomerPhone('');
         setCustomerSearchQuery('Walk-in');
@@ -531,13 +613,13 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     // interval — a steadily-typed sale was never saved.) Flush on unmount,
     // tab close and backgrounding so at most a few seconds of typing is lost.
     const draftSnapshotRef = useRef({
-        selectedFirmId, saleDate, customerName, customerPhone, customerGst, billingAddress,
+        selectedFirmId, saleDate, selectedCustomerId, customerName, customerPhone, customerGst, billingAddress,
         vehicleNumber, vehicleModel, saleCategory, placeOfSupply, cart, payments, notes,
         wizardStep, overallDiscount, finalPriceOverride, finalPriceLocked, pricingMode,
         clubBuybackWithDiscount,
     });
     draftSnapshotRef.current = {
-        selectedFirmId, saleDate, customerName, customerPhone, customerGst, billingAddress,
+        selectedFirmId, saleDate, selectedCustomerId, customerName, customerPhone, customerGst, billingAddress,
         vehicleNumber, vehicleModel, saleCategory, placeOfSupply, cart, payments, notes,
         wizardStep, overallDiscount, finalPriceOverride, finalPriceLocked, pricingMode,
         clubBuybackWithDiscount,
@@ -546,11 +628,13 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     useEffect(() => {
         if (!isNewSale || viewMode) return;
         const writeDraft = () => {
+            if (submittedRef.current) return;
             const snap = draftSnapshotRef.current;
             if (!snap.cart || snap.cart.length === 0) return;
             saveSaleDraft({
                 savedAt: new Date().toISOString(), selectedFirmId: snap.selectedFirmId,
-                saleDate: snap.saleDate, customerName: snap.customerName, customerPhone: snap.customerPhone,
+                saleDate: snap.saleDate, customerId: snap.selectedCustomerId,
+                customerName: snap.customerName, customerPhone: snap.customerPhone,
                 customerGst: snap.customerGst, billingAddress: snap.billingAddress,
                 vehicleNumber: snap.vehicleNumber, vehicleModel: snap.vehicleModel,
                 saleCategory: snap.saleCategory, placeOfSupply: snap.placeOfSupply,
@@ -696,6 +780,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
             type: isReturn ? 'Return' as const : 'Sale' as const,
             originalTransactionId: transactionToReturn?.id,
+            customerId: selectedCustomerId,
             customerName, customerPhone, customerGst, billingAddress, vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {
@@ -731,6 +816,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
+        submittedRef.current = true;
         clearSaleDraft();
         if (finalPayments.length > 0) {
             saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
@@ -752,14 +838,27 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const pendingFinalDue = useMemo(() => Math.abs(total) - payments.reduce((s, p) => s + (Number(p.amount) || 0), 0), [payments, total]);
 
     useKeyboardShortcuts(useMemo(() => [
-        { key: '/', handler: () => searchInputRef.current?.focus(), enabled: useWizard && wizardStep === 0 && !viewMode },
-        { key: 'Enter', ctrlOrMeta: true, handler: () => handleSave('sale'), enabled: !viewMode },
-        { key: 'Escape', handler: () => { if (useWizard && wizardStep > 0) setWizardStep(s => (s - 1) as WizardStep); else onClose(); }, enabled: true },
-        { key: '1', handler: () => goToStep(0), enabled: useWizard },
-        { key: '2', handler: () => goToStep(1), enabled: useWizard },
-        { key: '3', handler: () => goToStep(2), enabled: useWizard },
+        { key: '/', handler: () => searchInputRef.current?.focus(), enabled: useWizard && wizardStep === 0 && !viewMode && !saveConfirm && !showScanModal },
+        { key: 'Enter', ctrlOrMeta: true, handler: () => handleSave('sale'), enabled: !viewMode && !saveConfirm && !showScanModal },
+        { key: '1', handler: () => goToStep(0), enabled: useWizard && !saveConfirm && !showScanModal },
+        { key: '2', handler: () => goToStep(1), enabled: useWizard && !saveConfirm && !showScanModal },
+        { key: '3', handler: () => goToStep(2), enabled: useWizard && !saveConfirm && !showScanModal },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [useWizard, wizardStep, viewMode]));
+    ], [useWizard, wizardStep, viewMode, saveConfirm, showScanModal]));
+
+    const isFormDirty = !viewMode && (
+        cart.length > 0 ||
+        Boolean(notes.trim()) ||
+        Boolean(customerName.trim() && customerName !== 'Walk-in')
+    );
+
+    const handleBeforeClose = useCallback((reason: ModalCloseReason): boolean => {
+        if (reason === 'escape' && useWizard && wizardStep > 0) {
+            setWizardStep(s => (s - 1) as WizardStep);
+            return false;
+        }
+        return true;
+    }, [useWizard, wizardStep]);
 
     useEffect(() => {
         if (useWizard && wizardStep === 0 && !viewMode) {
@@ -789,9 +888,12 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         <SalesFormCustomerSection
             saleDate={saleDate} setSaleDate={setSaleDate}
             invoiceNumber={invoiceNumber} setInvoiceNumber={setInvoiceNumber}
+            selectedCustomerId={selectedCustomerId}
             customerName={customerName} customerPhone={customerPhone}
             customerSearchQuery={customerSearchQuery} onCustomerSearchChange={handleCustomerSearchChange}
-            onSelectCustomer={applyCustomerRecord} customerSuggestions={customerSuggestions}
+            onSelectCustomer={applyCustomerRecord}
+            onCreateCustomer={handleCreateInlineCustomer}
+            customerSuggestions={customerSuggestions}
             showSuggestions={showCustomerSuggestions} setShowSuggestions={setShowCustomerSuggestions}
             phoneError={phoneError} customerNameError={customerNameError} saleCategory={saleCategory} setSaleCategory={setSaleCategory}
             saleCategories={saleCategories} categoryLabels={categoryLabels}
@@ -845,7 +947,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     return (
         <>
-            <Modal onClose={onClose} size="full" className="max-w-7xl h-[95vh] !max-h-[95vh]" ariaLabel="Sales Form">
+            <Modal
+                onClose={onClose}
+                size="full"
+                className="max-w-7xl h-[95vh] !max-h-[95vh]"
+                ariaLabel="Sales Form"
+                isDirty={isFormDirty}
+                dirtyTitle="Close Unfinished Sale?"
+                dirtyMessage="You have unsaved entries in this sale form. Your progress will be saved as a draft so you can resume later."
+                onBeforeClose={handleBeforeClose}
+            >
                 <header className="flex justify-between items-center p-4 border-b border-border-color">
                     <h2 className="text-xl font-bold text-text-primary">
                         {viewMode ? 'View Transaction Details' : (transactionToEdit ? 'Edit Transaction' : (isReturnMode ? 'Process Sales Return' : 'New Sale'))}
@@ -861,7 +972,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                                 </div>
                             </div>
                             <ShortcutsCheatsheet />
-                            <button onClick={onClose} className="btn-icon" aria-label="Close"><IconX className="h-5 w-5" /></button>
+                            <GuardedCloseButton onFallbackClose={onClose} className="btn-icon" ariaLabel="Close">
+                                <IconX className="h-5 w-5" />
+                            </GuardedCloseButton>
                         </div>
                         {config.firms.length > 1 && <SharedStockHint />}
                     </div>
@@ -890,7 +1003,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 </main>
 
                 <footer className="flex justify-between items-center gap-3 p-4 bg-bg-tertiary border-t border-border-color rounded-b-xl">
-                    <button type="button" onClick={onClose} className="btn-secondary">Close</button>
+                    <GuardedCloseButton onFallbackClose={onClose} className="btn-secondary">Close</GuardedCloseButton>
                     {viewMode ? (
                         <div className="flex gap-3">
                             {onViewReceipt && transactionToEdit && (

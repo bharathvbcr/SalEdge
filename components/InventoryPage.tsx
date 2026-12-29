@@ -25,6 +25,7 @@ import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { consumeInventorySearchRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
+import { clearStockTakeDraft, hasStockTakeDraft } from '../utils/stockTakeDraft.ts';
 
 // --- Product Form Modal Component ---
 const ProductFormModal: React.FC<{
@@ -209,7 +210,18 @@ export const InventoryPage: React.FC = () => {
     const [itemForHistory, setItemForHistory] = useState<InventoryItem | null>(null);
     const [itemToPrintBarcode, setItemToPrintBarcode] = useState<InventoryItem | null>(null);
     const [isStockTakeOpen, setStockTakeOpen] = useState(false);
+    const [pendingStockTakeDraftPrompt, setPendingStockTakeDraftPrompt] = useState(false);
+    const [restoreStockTakeDraft, setRestoreStockTakeDraft] = useState(false);
     const [activeTab, setActiveTab] = useState<'stock' | 'scrap' | 'suppliers'>('stock');
+
+    const tryOpenStockTake = () => {
+        if (hasStockTakeDraft()) {
+            setPendingStockTakeDraftPrompt(true);
+        } else {
+            setRestoreStockTakeDraft(false);
+            setStockTakeOpen(true);
+        }
+    };
     const { addToast } = useToast();
 
     const applyInventorySearchIntent = useCallback(() => {
@@ -427,7 +439,7 @@ export const InventoryPage: React.FC = () => {
                             >
                                 Low Stock
                             </button>
-                            <button onClick={() => setStockTakeOpen(true)} className="btn-secondary flex-shrink-0">
+                            <button onClick={tryOpenStockTake} className="btn-secondary flex-shrink-0">
                                 <IconAdjustments className="h-4 w-4" /> Stock Take
                             </button>
                             <button onClick={() => handleOpenProductForm()} className="btn-primary flex-shrink-0">
@@ -722,7 +734,35 @@ export const InventoryPage: React.FC = () => {
                     />
                 );
             })()}
-            {isStockTakeOpen && <StockTakeModal onClose={() => setStockTakeOpen(false)} />}
+            {isStockTakeOpen && (
+                <StockTakeModal
+                    restoreDraft={restoreStockTakeDraft}
+                    onClose={() => {
+                        setStockTakeOpen(false);
+                        setRestoreStockTakeDraft(false);
+                    }}
+                />
+            )}
+            {pendingStockTakeDraftPrompt && (
+                <ConfirmationModal
+                    title="Resume Unfinished Stock Take?"
+                    message="You have an unfinished stock take draft. Resume where you left off or start fresh?"
+                    variant="default"
+                    confirmText="Resume Draft"
+                    cancelText="Start Fresh"
+                    onConfirm={() => {
+                        setPendingStockTakeDraftPrompt(false);
+                        setRestoreStockTakeDraft(true);
+                        setStockTakeOpen(true);
+                    }}
+                    onCancel={() => {
+                        clearStockTakeDraft();
+                        setPendingStockTakeDraftPrompt(false);
+                        setRestoreStockTakeDraft(false);
+                        setStockTakeOpen(true);
+                    }}
+                />
+            )}
         </div>
     );
 };

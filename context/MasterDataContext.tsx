@@ -1,9 +1,12 @@
 
 import React, { createContext, useContext, ReactNode, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
-import { ProductType, Supplier, CustomerProfile } from '../types.ts';
+import { ProductType, Supplier, CustomerProfile, CustomerMaster } from '../types.ts';
 import { INITIAL_PRODUCT_TYPES } from '../constants.ts';
 import { useToast } from './ToastContext.tsx';
+import { generateCustomerId, normalizeCustomerPhone } from '../utils/customerMigration.ts';
+
+export type NewCustomerInput = Omit<CustomerMaster, 'id' | 'createdAt' | 'updatedAt'>;
 
 interface MasterDataContextType {
     isLoading: boolean;
@@ -15,6 +18,12 @@ interface MasterDataContextType {
     addSupplier: (newSupplier: Omit<Supplier, 'id'>) => Supplier;
     updateSupplier: (updatedSupplier: Supplier) => void;
     deleteSupplier: (supplierId: string) => void;
+    customers: CustomerMaster[];
+    addCustomer: (newCustomer: NewCustomerInput) => CustomerMaster;
+    updateCustomer: (updatedCustomer: CustomerMaster) => void;
+    deleteCustomer: (customerId: string) => void;
+    getCustomerById: (id: string) => CustomerMaster | undefined;
+    replaceCustomers: (nextCustomers: CustomerMaster[]) => void;
     customerProfiles: CustomerProfile[];
     upsertCustomerProfile: (profile: CustomerProfile) => void;
     getCustomerProfile: (id: string) => CustomerProfile | undefined;
@@ -26,24 +35,101 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
     const { addToast } = useToast();
     const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', INITIAL_PRODUCT_TYPES);
     const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>('suppliers', []);
+    const [customers, setCustomers, custLoading] = useApiStorage<CustomerMaster[]>('customers', []);
     const [customerProfiles, setCustomerProfiles, cpLoading] = useApiStorage<CustomerProfile[]>('customerProfiles', []);
 
-    const isLoading = ptLoading || supLoading || cpLoading;
+    const isLoading = ptLoading || supLoading || custLoading || cpLoading;
+
+    const addCustomer = useCallback((newCustomer: NewCustomerInput): CustomerMaster => {
+        const now = new Date().toISOString();
+        const customer: CustomerMaster = {
+            ...newCustomer,
+            id: generateCustomerId(),
+            name: newCustomer.name.trim(),
+            phone: normalizeCustomerPhone(newCustomer.phone),
+            gstin: newCustomer.gstin?.trim().toUpperCase() || undefined,
+            address: newCustomer.address?.trim() || undefined,
+            vehicleNumber: newCustomer.vehicleNumber?.trim() || undefined,
+            vehicleModel: newCustomer.vehicleModel?.trim() || undefined,
+            saleCategory: newCustomer.saleCategory || undefined,
+            notes: newCustomer.notes?.trim() || undefined,
+            createdAt: now,
+            updatedAt: now,
+        };
+        setCustomers(prev => [customer, ...prev]);
+        addToast(`Customer "${customer.name}" added!`, 'success');
+        return customer;
+    }, [setCustomers, addToast]);
+
+    const updateCustomer = useCallback((updatedCustomer: CustomerMaster) => {
+        const normalized: CustomerMaster = {
+            ...updatedCustomer,
+            name: updatedCustomer.name.trim(),
+            phone: normalizeCustomerPhone(updatedCustomer.phone),
+            gstin: updatedCustomer.gstin?.trim().toUpperCase() || undefined,
+            address: updatedCustomer.address?.trim() || undefined,
+            vehicleNumber: updatedCustomer.vehicleNumber?.trim() || undefined,
+            vehicleModel: updatedCustomer.vehicleModel?.trim() || undefined,
+            saleCategory: updatedCustomer.saleCategory || undefined,
+            notes: updatedCustomer.notes?.trim() || undefined,
+            updatedAt: new Date().toISOString(),
+        };
+        setCustomers(prev => prev.map(c => c.id === normalized.id ? normalized : c));
+        addToast('Customer details updated!', 'success');
+    }, [setCustomers, addToast]);
+
+    const deleteCustomer = useCallback((customerId: string) => {
+        setCustomers(prev => prev.filter(c => c.id !== customerId));
+        addToast('Customer deleted!', 'warning');
+    }, [setCustomers, addToast]);
+
+    const getCustomerById = useCallback(
+        (id: string) => customers.find(c => c.id === id),
+        [customers]
+    );
+
+    const replaceCustomers = useCallback((nextCustomers: CustomerMaster[]) => {
+        setCustomers(nextCustomers);
+    }, [setCustomers]);
 
     const upsertCustomerProfile = useCallback((profile: CustomerProfile) => {
-        setCustomerProfiles(prev => {
-            const idx = prev.findIndex(p => p.id === profile.id);
-            if (idx >= 0) {
-                const updated = [...prev];
-                updated[idx] = profile;
-                return updated;
-            }
-            return [...prev, profile];
-        });
+        const existingMaster = customers.find(c => c.id === profile.id);
+        if (existingMaster) {
+            setCustomers(prev => prev.map(c => c.id === profile.id ? {
+                ...c,
+                creditLimit: profile.creditLimit,
+                customPrices: profile.customPrices,
+                notes: profile.notes ?? c.notes,
+                updatedAt: new Date().toISOString(),
+            } : c));
+        } else {
+            setCustomerProfiles(prev => {
+                const idx = prev.findIndex(p => p.id === profile.id);
+                if (idx >= 0) {
+                    const updated = [...prev];
+                    updated[idx] = profile;
+                    return updated;
+                }
+                return [...prev, profile];
+            });
+        }
         addToast('Customer profile saved!', 'success');
-    }, [setCustomerProfiles, addToast]);
+    }, [customers, setCustomers, setCustomerProfiles, addToast]);
 
-    const getCustomerProfile = useCallback((id: string) => customerProfiles.find(p => p.id === id), [customerProfiles]);
+    const getCustomerProfile = useCallback((id: string): CustomerProfile | undefined => {
+        const master = customers.find(c => c.id === id);
+        if (master) {
+            return {
+                id: master.id,
+                name: master.name,
+                phone: master.phone,
+                creditLimit: master.creditLimit,
+                customPrices: master.customPrices,
+                notes: master.notes,
+            };
+        }
+        return customerProfiles.find(p => p.id === id);
+    }, [customers, customerProfiles]);
 
     const addProductType = useCallback((newProductType: Omit<ProductType, 'id'>) => {
         const product: ProductType = {
@@ -91,11 +177,13 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
         isLoading,
         productTypes, addProductType, updateProductType, deleteProductType,
         suppliers, addSupplier, updateSupplier, deleteSupplier,
+        customers, addCustomer, updateCustomer, deleteCustomer, getCustomerById, replaceCustomers,
         customerProfiles, upsertCustomerProfile, getCustomerProfile,
     }), [
         isLoading,
         productTypes, addProductType, updateProductType, deleteProductType,
         suppliers, addSupplier, updateSupplier, deleteSupplier,
+        customers, addCustomer, updateCustomer, deleteCustomer, getCustomerById, replaceCustomers,
         customerProfiles, upsertCustomerProfile, getCustomerProfile,
     ]);
 

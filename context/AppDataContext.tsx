@@ -13,6 +13,7 @@ import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import { migrateCustomerData } from '../utils/customerMigration.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
@@ -75,7 +76,7 @@ const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
 
 export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
-    const { productTypes } = useMasterData();
+    const { productTypes, customers, customerProfiles, replaceCustomers, isLoading: masterLoading } = useMasterData();
     const { config } = useConfig();
     const { userRole } = useAuth();
 
@@ -133,6 +134,30 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         // idempotent, so no loop is possible.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [txLoading, setTransactions]);
+
+    // One-shot idempotent backfill linking legacy transactions, service jobs,
+    // warranty logs, and customer vouchers to stable CustomerMaster IDs while
+    // preserving historical invoice display snapshots.
+    const customerMigrationRanRef = React.useRef(false);
+    useEffect(() => {
+        if (masterLoading || isLoading || customerMigrationRanRef.current) return;
+        customerMigrationRanRef.current = true;
+        const result = migrateCustomerData({
+            customers,
+            customerProfiles,
+            transactions,
+            serviceJobs,
+            warrantyLogs,
+            paymentVouchers,
+        });
+        if (!result.changed) return;
+        if (result.customersChanged) replaceCustomers(result.customers);
+        if (result.transactionsChanged) setTransactions(result.transactions);
+        if (result.serviceJobsChanged) setServiceJobs(result.serviceJobs);
+        if (result.warrantyLogsChanged) setWarrantyLogs(result.warrantyLogs);
+        if (result.paymentVouchersChanged) setPaymentVouchers(result.paymentVouchers);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [masterLoading, isLoading]);
 
     const addAuditLog = useCallback((log: Omit<AuditLog, 'id' | 'date'>) => {
         const entry: AuditLog = {
@@ -410,7 +435,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
                     newLogs.push({
                         transactionId: transaction.id, inventoryId: item.id, productName: item.name,
-                        serialNumber: serial, customerName: transaction.customerName, customerPhone: transaction.customerPhone || '',
+                        serialNumber: serial,
+                        customerId: transaction.customerId,
+                        customerName: transaction.customerName, customerPhone: transaction.customerPhone || '',
                         saleDate: transaction.date,
                         saleCategory: transaction.saleCategory,
                         vehicleNumber: transaction.vehicleNumber,
