@@ -12,7 +12,7 @@ import {
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
 
-const ALLOWED_KEYS = new Set([
+export const ALLOWED_KEYS = new Set([
     'inventory',
     'scrapInventory',
     'serviceJobs',
@@ -23,6 +23,9 @@ const ALLOWED_KEYS = new Set([
     'purchases',
     'purchaseInvoiceQueue',
     'paymentVouchers',
+    'dailyCloses',
+    'monthlyCloses',
+    'yearlyCloses',
     'productTypes',
     'suppliers',
     'customerProfiles',
