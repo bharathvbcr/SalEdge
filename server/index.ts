@@ -22,8 +22,12 @@ import {
     putDataHandler,
     bulkImportHandler,
     resetDataHandler,
+    listSnapshotsHandler,
+    restoreSnapshotHandler,
     createBackupHandler,
     listBackupsHandler,
+    downloadBackupHandler,
+    stageRestoreHandler,
 } from './routes/data.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
@@ -156,6 +160,8 @@ app.post('/api/users', authMiddleware, adminMiddleware, createUserHandler);
 app.patch('/api/users/:id', authMiddleware, adminMiddleware, updateUserHandler);
 
 app.get('/api/data', authMiddleware, getAllDataHandler);
+app.get('/api/data/snapshots', authMiddleware, adminMiddleware, listSnapshotsHandler);
+app.post('/api/data/snapshots/:key/restore', authMiddleware, adminMiddleware, restoreSnapshotHandler);
 app.get('/api/data/:key', authMiddleware, getDataHandler);
 app.put('/api/data/:key', authMiddleware, putDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
@@ -172,6 +178,8 @@ app.post('/api/einvoice/ewaybill', authMiddleware, generateEWayBillHandler);
 
 app.post('/api/backup', authMiddleware, adminMiddleware, createBackupHandler);
 app.get('/api/backup', authMiddleware, adminMiddleware, listBackupsHandler);
+app.get('/api/backup/:name', authMiddleware, adminMiddleware, downloadBackupHandler);
+app.post('/api/backup/:name/stage-restore', authMiddleware, adminMiddleware, stageRestoreHandler);
 
 app.post('/api/ai/extract-purchase-invoice', authMiddleware, adminMiddleware, extractPurchaseInvoiceHandler);
 app.post('/api/ai/insights', authMiddleware, adminMiddleware, insightsHandler);
@@ -226,6 +234,45 @@ function listenServer(createServer: () => Server, port: number): Promise<Server>
 }
 
 let activeServer: Server | null = null;
+let scheduledBackupTimer: ReturnType<typeof setInterval> | null = null;
+let scheduledBackupInFlight = false;
+let shuttingDown = false;
+
+function resolveScheduledBackupIntervalMs(): number {
+    const rawMs = process.env.BACKUP_SCHEDULE_INTERVAL_MS?.trim();
+    if (rawMs) {
+        const parsed = Number.parseInt(rawMs, 10);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+
+    const rawMinutes = process.env.BACKUP_INTERVAL_MINUTES?.trim().toLowerCase();
+    if (rawMinutes !== undefined && rawMinutes !== '') {
+        if (rawMinutes === 'false' || rawMinutes === '0') return 0;
+        const parsed = Number.parseFloat(rawMinutes);
+        return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 60_000) : 0;
+    }
+
+    // Default to every 6 hours in production; disabled by default in dev watch mode.
+    return isDevMode ? 0 : 6 * 60 * 60 * 1000;
+}
+
+function startScheduledBackupTimer(): void {
+    const intervalMs = resolveScheduledBackupIntervalMs();
+    if (intervalMs <= 0) return;
+
+    scheduledBackupTimer = setInterval(() => {
+        if (shuttingDown || scheduledBackupInFlight) return;
+        scheduledBackupInFlight = true;
+        void backupDatabase('scheduled')
+            .catch(err => {
+                console.warn('[backup] Scheduled backup failed:', err instanceof Error ? err.message : err);
+            })
+            .finally(() => {
+                scheduledBackupInFlight = false;
+            });
+    }, intervalMs);
+    scheduledBackupTimer.unref();
+}
 
 async function startServer() {
     listeningPort = await resolveApiPort();
@@ -249,6 +296,7 @@ async function startServer() {
         console.log(`SalEdge API server running on http://localhost:${listeningPort}`);
     }
 
+    startScheduledBackupTimer();
     logNetworkAccess(mobilePort, mobileProtocol);
     void ensureSemanticLayerRunning().catch(err => {
         console.warn('[semantic] startup error:', err instanceof Error ? err.message : err);
@@ -260,34 +308,65 @@ void startServer().catch(err => {
     process.exit(1);
 });
 
-function gracefulShutdown(signal: string) {
-    console.log(`${signal} received — shutting down`);
-    let exiting = false;
-    const exit = () => { if (!exiting) { exiting = true; process.exit(0); } };
+function closeHttpServer(server: Server | null, drainTimeoutMs = 5000): Promise<void> {
+    if (!server || !server.listening) return Promise.resolve();
+    return new Promise(resolve => {
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve();
+        };
+        const timer = setTimeout(() => {
+            server.closeIdleConnections?.();
+            finish();
+        }, drainTimeoutMs);
+        timer.unref();
 
-    shutdownSemanticLayer();
-
-    // Production builds persist one last online backup before closing.
-    const finish = () => {
-        try { closeDb(); } catch { /* already closed */ }
-        exit();
-    };
-
-    if (!isDevMode) {
-        const forceExit = setTimeout(exit, 8000);
-        forceExit.unref();
-        backupDatabase('shutdown')
-            .then(finish)
-            .catch(err => {
-                console.warn('[shutdown] final backup skipped:', err instanceof Error ? err.message : err);
-                finish();
-            });
-        return;
-    }
-
-    try { closeDb(); } catch { /* already closed */ }
-    exit();
+        server.close(() => finish());
+        server.closeIdleConnections?.();
+    });
 }
 
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+async function gracefulShutdown(signal: string): Promise<void> {
+    if (shuttingDown) {
+        console.log(`${signal} received — shutdown already in progress`);
+        return;
+    }
+    shuttingDown = true;
+    console.log(`${signal} received — shutting down`);
+
+    if (scheduledBackupTimer) {
+        clearInterval(scheduledBackupTimer);
+        scheduledBackupTimer = null;
+    }
+
+    const forceExit = setTimeout(() => {
+        console.error('[shutdown] Timed out waiting for clean shutdown; forcing exit');
+        process.exit(1);
+    }, 10_000);
+    forceExit.unref();
+
+    try {
+        shutdownSemanticLayer();
+        await closeHttpServer(activeServer, 5000);
+        activeServer = null;
+
+        // Production builds (or explicit opt-in) persist one verified shutdown backup before closing SQLite.
+        if (!isDevMode || process.env.BSMS_SHUTDOWN_BACKUP === 'true') {
+            try {
+                await backupDatabase('shutdown');
+            } catch (err) {
+                console.warn('[shutdown] final backup skipped:', err instanceof Error ? err.message : err);
+            }
+        }
+    } finally {
+        try { closeDb(); } catch { /* already closed */ }
+        clearTimeout(forceExit);
+        process.exit(0);
+    }
+}
+
+process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });
+process.on('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });

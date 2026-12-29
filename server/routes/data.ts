@@ -1,4 +1,6 @@
 import { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
 import {
     getData,
     getAllData,
@@ -7,8 +9,13 @@ import {
     clearAllData,
     putDataStrict,
     createDataSnapshot,
-    listBackups,
+    listDataSnapshots,
+    restoreDataSnapshot,
+    getBackupStatus,
     backupDatabase,
+    resolveBackupFilePath,
+    stageBackupRestore,
+    readBackupManifest,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
 
@@ -151,21 +158,59 @@ export function resetDataHandler(req: Request, res: Response): void {
 }
 
 // ---------------------------------------------------------------------------
-// Backups
+// Pre-reset snapshots
+// ---------------------------------------------------------------------------
+
+export function listSnapshotsHandler(_req: Request, res: Response): void {
+    res.json({ snapshots: listDataSnapshots() });
+}
+
+export function restoreSnapshotHandler(req: Request, res: Response): void {
+    const key = req.params.key;
+    const actor = req.user?.username ?? 'unknown';
+    const result = restoreDataSnapshot(key, ALLOWED_KEYS, actor);
+    if (result.ok === false) {
+        res.status(result.status).json({ error: result.error });
+        return;
+    }
+
+    appendAuditLog({
+        userId: req.user?.userId,
+        username: actor,
+        role: req.user?.role ?? 'system',
+        action: 'SNAPSHOT_RESTORED',
+        entityType: 'AppData',
+        entityId: key,
+        details: `Restored ${result.restoredCollections.length} collection(s) from ${key}; prior state saved to ${result.safetySnapshotKey}`,
+    });
+
+    res.json(result);
+}
+
+// ---------------------------------------------------------------------------
+// Backups & staged cold restore
 // ---------------------------------------------------------------------------
 
 export async function createBackupHandler(req: Request, res: Response): Promise<void> {
     try {
-        const file = await backupDatabase();
+        const file = await backupDatabase('manual');
+        const name = path.basename(file);
+        const manifest = readBackupManifest();
         appendAuditLog({
             userId: req.user?.userId,
             username: req.user?.username ?? 'unknown',
             role: req.user?.role ?? 'system',
             action: 'BACKUP_CREATED',
             entityType: 'Database',
+            entityId: name,
             details: file,
         });
-        res.status(201).json({ ok: true, file });
+        res.status(201).json({
+            ok: true,
+            file,
+            backup: manifest.entries[name] ?? null,
+            exportStatus: manifest.exportStatus,
+        });
     } catch (err) {
         console.error('[backup] failed:', err instanceof Error ? err.message : err);
         res.status(500).json({ error: 'Backup failed' });
@@ -173,5 +218,64 @@ export async function createBackupHandler(req: Request, res: Response): Promise<
 }
 
 export function listBackupsHandler(_req: Request, res: Response): void {
-    res.json({ backups: listBackups() });
+    res.json(getBackupStatus());
+}
+
+export function downloadBackupHandler(req: Request, res: Response): void {
+    const name = req.params.name;
+    const resolved = resolveBackupFilePath(name);
+    if (!resolved) {
+        res.status(400).json({ error: 'Invalid backup filename' });
+        return;
+    }
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        res.status(404).json({ error: 'Backup file not found' });
+        return;
+    }
+
+    const manifest = readBackupManifest();
+    const sha256 = manifest.entries[name]?.sha256;
+
+    appendAuditLog({
+        userId: req.user?.userId,
+        username: req.user?.username ?? 'unknown',
+        role: req.user?.role ?? 'system',
+        action: 'BACKUP_DOWNLOADED',
+        entityType: 'Database',
+        entityId: name,
+        details: `Downloaded backup ${name}`,
+    });
+
+    res.setHeader('Content-Type', 'application/x-sqlite3');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    if (sha256) {
+        res.setHeader('X-Backup-SHA256', sha256);
+    }
+    res.sendFile(resolved);
+}
+
+export function stageRestoreHandler(req: Request, res: Response): void {
+    const name = req.params.name;
+    const actor = req.user?.username ?? 'unknown';
+    const result = stageBackupRestore(name, actor);
+    if (result.ok === false) {
+        res.status(result.status).json({ error: result.error });
+        return;
+    }
+
+    appendAuditLog({
+        userId: req.user?.userId,
+        username: actor,
+        role: req.user?.role ?? 'system',
+        action: 'BACKUP_RESTORE_STAGED',
+        entityType: 'Database',
+        entityId: name,
+        details: `Staged cold restore from ${name} (sha256: ${result.pendingRestore.sha256.slice(0, 12)}…)`,
+    });
+
+    res.json({
+        ok: true,
+        pendingRestore: result.pendingRestore,
+        message: 'Restore staged. Restart the server to apply the database restore.',
+    });
 }

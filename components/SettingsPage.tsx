@@ -7,7 +7,16 @@ import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
 import { IconSun, IconMoon, IconX } from './icons.tsx';
-import { api, aiTestConnection, aiOllamaModels, aiSemanticStatus } from '../utils/api.ts';
+import {
+    api,
+    aiTestConnection,
+    aiOllamaModels,
+    aiSemanticStatus,
+    type BackupItem,
+    type BackupExportStatus,
+    type PendingRestoreInfo,
+    type DataSnapshotItem,
+} from '../utils/api.ts';
 import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
@@ -53,14 +62,37 @@ export const SettingsPage: React.FC = () => {
     const [gspKeyDraft, setGspKeyDraft] = useState('');
     const [savingGsp, setSavingGsp] = useState(false);
     const [secretStatus, setSecretStatus] = useState<Record<string, { set: boolean; preview: string | null }>>({});
-    const [backups, setBackups] = useState<{ name: string; sizeBytes: number; createdAt: string }[]>([]);
+    const [backups, setBackups] = useState<BackupItem[]>([]);
+    const [exportStatus, setExportStatus] = useState<BackupExportStatus | null>(null);
+    const [pendingRestore, setPendingRestore] = useState<PendingRestoreInfo | null>(null);
+    const [snapshots, setSnapshots] = useState<DataSnapshotItem[]>([]);
     const [creatingBackup, setCreatingBackup] = useState(false);
+    const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
+    const [stageRestoreTarget, setStageRestoreTarget] = useState<BackupItem | null>(null);
+    const [stagingRestore, setStagingRestore] = useState(false);
+    const [restoreSnapshotTarget, setRestoreSnapshotTarget] = useState<DataSnapshotItem | null>(null);
+    const [restoringSnapshot, setRestoringSnapshot] = useState(false);
     const isAdmin = userRole === 'admin';
+
+    const refreshBackupState = async () => {
+        try {
+            const [backupResp, snapResp] = await Promise.all([
+                api.listBackups(),
+                api.listSnapshots(),
+            ]);
+            setBackups(backupResp.backups);
+            setExportStatus(backupResp.exportStatus);
+            setPendingRestore(backupResp.pendingRestore);
+            setSnapshots(snapResp.snapshots);
+        } catch {
+            /* admin-only */
+        }
+    };
 
     useEffect(() => {
         if (!isAdmin) return;
         api.listSecrets().then(({ configured }) => setSecretStatus(configured)).catch(() => { /* admin-only */ });
-        api.listBackups().then(({ backups: list }) => setBackups(list)).catch(() => { /* admin-only */ });
+        void refreshBackupState();
     }, [isAdmin]);
 
     const handleSaveGspCredentials = async () => {
@@ -83,14 +115,69 @@ export const SettingsPage: React.FC = () => {
     const handleCreateBackup = async () => {
         setCreatingBackup(true);
         try {
-            const { file } = await api.createBackup();
-            addToast(`Backup created: ${file.split('/').pop()}`, 'success');
-            const { backups: list } = await api.listBackups();
-            setBackups(list);
+            const result = await api.createBackup();
+            const fileName = result.file.split(/[/\\]/).pop() || result.file;
+            if (result.exportStatus?.enabled && result.exportStatus.lastStatus === 'error') {
+                addToast(`Local backup verified (${fileName}), but off-host export failed: ${result.exportStatus.lastError}`, 'warning');
+            } else {
+                addToast(`Verified backup created: ${fileName}`, 'success');
+            }
+            await refreshBackupState();
         } catch (err) {
             addToast(err instanceof Error ? err.message : 'Backup failed', 'error');
         } finally {
             setCreatingBackup(false);
+        }
+    };
+
+    const handleDownloadBackup = async (backup: BackupItem) => {
+        setDownloadingBackup(backup.name);
+        try {
+            const blob = await api.downloadBackup(backup.name);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = backup.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            addToast(`Downloaded ${backup.name}`, 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Download failed', 'error');
+        } finally {
+            setDownloadingBackup(null);
+        }
+    };
+
+    const handleConfirmStageRestore = async () => {
+        if (!stageRestoreTarget) return;
+        setStagingRestore(true);
+        try {
+            const res = await api.stageRestore(stageRestoreTarget.name);
+            setPendingRestore(res.pendingRestore);
+            addToast(res.message, 'success');
+            setStageRestoreTarget(null);
+            await refreshBackupState();
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to stage restore', 'error');
+        } finally {
+            setStagingRestore(false);
+        }
+    };
+
+    const handleConfirmRestoreSnapshot = async () => {
+        if (!restoreSnapshotTarget) return;
+        setRestoringSnapshot(true);
+        try {
+            const res = await api.restoreSnapshot(restoreSnapshotTarget.key);
+            addToast(`Restored ${res.restoredCollections.length} collection(s) from snapshot. Reloading…`, 'success');
+            setRestoreSnapshotTarget(null);
+            api.invalidateHydration();
+            window.setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to restore snapshot', 'error');
+            setRestoringSnapshot(false);
         }
     };
 
@@ -733,23 +820,194 @@ export const SettingsPage: React.FC = () => {
                     </SettingsSection>
 
                     {isAdmin && (
-                        <SettingsSection title="Data & Backups" description="Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown.">
-                            <div className="flex items-center justify-between gap-4">
+                        <SettingsSection
+                            title="Data & Backups"
+                            description="Integrity-verified SQLite backups with separate retention tiers (manual, scheduled, shutdown), optional off-host export, staged cold restore, and in-place pre-reset snapshots."
+                        >
+                            {/* Off-host export status */}
+                            {exportStatus && (
+                                <div
+                                    className={`p-3 rounded-lg border text-xs ${
+                                        !exportStatus.enabled
+                                            ? 'bg-bg-secondary/60 border-border-color text-text-muted'
+                                            : exportStatus.lastStatus === 'error'
+                                                ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
+                                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                    }`}
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="font-semibold">
+                                            Off-Host Export:{' '}
+                                            {!exportStatus.enabled
+                                                ? 'Not configured'
+                                                : exportStatus.lastStatus === 'ok'
+                                                    ? 'Healthy'
+                                                    : exportStatus.lastStatus === 'error'
+                                                        ? 'Warning (local backup preserved)'
+                                                        : 'Ready'}
+                                        </span>
+                                        {exportStatus.exportDir && (
+                                            <span className="font-mono text-[11px] opacity-90 break-all">{exportStatus.exportDir}</span>
+                                        )}
+                                    </div>
+                                    {!exportStatus.enabled && (
+                                        <p className="mt-1 opacity-80">Set <code className="font-mono">BACKUP_EXPORT_DIR</code> to automatically copy verified backups and SHA-256 checksums to a USB drive, NAS, or cloud-synced folder.</p>
+                                    )}
+                                    {exportStatus.enabled && exportStatus.lastSuccessAt && (
+                                        <p className="mt-1 opacity-80">Last exported: {new Date(exportStatus.lastSuccessAt).toLocaleString()} ({exportStatus.lastExportedFile})</p>
+                                    )}
+                                    {exportStatus.enabled && exportStatus.lastStatus === 'error' && exportStatus.lastError && (
+                                        <p className="mt-1 font-mono text-[11px]">Last error: {exportStatus.lastError}</p>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Pending or failed staged restore banner */}
+                            {pendingRestore && (
+                                <div
+                                    className={`p-3 rounded-lg border text-xs ${
+                                        pendingRestore.status === 'pending'
+                                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                                            : 'bg-red-500/10 border-red-500/40 text-red-300'
+                                    }`}
+                                >
+                                    {pendingRestore.status === 'pending' ? (
+                                        <>
+                                            <p className="font-semibold">Cold Restore Staged — Restart Required</p>
+                                            <p className="mt-1">
+                                                Backup <span className="font-mono">{pendingRestore.backupName}</span> was verified and staged by {pendingRestore.stagedBy} on {new Date(pendingRestore.stagedAt).toLocaleString()}.
+                                                Restart the SalEdge server to apply this restore before HTTP traffic opens. A pre-restore safety copy of the current database will be saved automatically.
+                                            </p>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="font-semibold">Previous Staged Restore Aborted (Live Database Preserved)</p>
+                                            <p className="mt-1">
+                                                Target <span className="font-mono">{pendingRestore.backupName}</span> failed startup verification: {pendingRestore.error || 'Unknown error'}.
+                                            </p>
+                                        </>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-3">
                                 <p className="text-sm text-text-muted">{backups.length === 0 ? 'No server backups yet.' : `${backups.length} backup file(s) on disk.`}</p>
                                 <button onClick={handleCreateBackup} disabled={creatingBackup} className="btn-primary btn-sm disabled:opacity-50">
                                     {creatingBackup ? 'Backing up…' : 'Create Backup Now'}
                                 </button>
                             </div>
+
                             {backups.length > 0 && (
-                                <ul className="text-xs text-text-muted space-y-1 max-h-32 overflow-y-auto">
-                                    {backups.map(b => (
-                                        <li key={b.name} className="flex justify-between font-mono">
-                                            <span>{b.name}</span>
-                                            <span>{(b.sizeBytes / 1024).toFixed(0)} KB</span>
-                                        </li>
-                                    ))}
+                                <ul className="divide-y divide-border-color border border-border-color rounded-lg max-h-64 overflow-y-auto">
+                                    {backups.map(b => {
+                                        const tierClass =
+                                            b.label === 'manual'
+                                                ? 'bg-blue-500/15 text-blue-400 border-blue-500/30'
+                                                : b.label === 'scheduled'
+                                                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                                    : b.label === 'pre-restore'
+                                                        ? 'bg-purple-500/15 text-purple-400 border-purple-500/30'
+                                                        : 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+                                        const isStaged = pendingRestore?.status === 'pending' && pendingRestore.backupName === b.name;
+                                        return (
+                                            <li key={b.name} className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                                <div className="min-w-0 flex-1 space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${tierClass}`}>
+                                                            {b.label}
+                                                        </span>
+                                                        {b.verified ? (
+                                                            <span
+                                                                className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                                                                title={b.sha256 ? `SHA-256: ${b.sha256}` : 'Verified'}
+                                                            >
+                                                                Verified {b.sha256 ? `· ${b.sha256.slice(0, 8)}` : ''}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/10 text-amber-400 border-amber-500/30">
+                                                                Unverified
+                                                            </span>
+                                                        )}
+                                                        {b.exported && (
+                                                            <span
+                                                                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                                                    b.exported.ok
+                                                                        ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                                                                        : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                                                }`}
+                                                                title={b.exported.ok ? b.exported.destination : b.exported.error}
+                                                            >
+                                                                {b.exported.ok ? 'Exported' : 'Export Failed'}
+                                                            </span>
+                                                        )}
+                                                        {isStaged && (
+                                                            <span className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/20 text-amber-300 border-amber-500/40">
+                                                                Staged
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="font-mono text-text-primary truncate" title={b.name}>{b.name}</div>
+                                                    <div className="text-[11px] text-text-muted">
+                                                        {new Date(b.createdAt).toLocaleString()} · {(b.sizeBytes / 1024).toFixed(0)} KB
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-2 shrink-0">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDownloadBackup(b)}
+                                                        disabled={downloadingBackup === b.name}
+                                                        className="btn-secondary btn-sm text-xs disabled:opacity-50"
+                                                    >
+                                                        {downloadingBackup === b.name ? 'Downloading…' : 'Download'}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setStageRestoreTarget(b)}
+                                                        disabled={stagingRestore}
+                                                        className="btn-secondary btn-sm text-xs border-amber-500/40 text-amber-400 hover:bg-amber-500/10 disabled:opacity-50"
+                                                    >
+                                                        Stage Restore
+                                                    </button>
+                                                </div>
+                                            </li>
+                                        );
+                                    })}
                                 </ul>
                             )}
+
+                            {/* Pre-Reset Snapshots */}
+                            <div className="border-t border-border-color pt-4 mt-4 space-y-2">
+                                <div>
+                                    <h4 className="text-sm font-bold text-text-primary">Pre-Reset Snapshots</h4>
+                                    <p className="text-xs text-text-muted">
+                                        Automatic in-database snapshots captured before imports or resets. Restore business collections in place without restarting the server.
+                                    </p>
+                                </div>
+                                {snapshots.length === 0 ? (
+                                    <p className="text-xs text-text-muted italic">No pre-reset snapshots available yet.</p>
+                                ) : (
+                                    <ul className="divide-y divide-border-color border border-border-color rounded-lg max-h-48 overflow-y-auto">
+                                        {snapshots.map(snap => (
+                                            <li key={snap.key} className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="font-medium text-text-primary truncate">{snap.reason}</div>
+                                                    <div className="text-[11px] text-text-muted">
+                                                        {new Date(snap.at).toLocaleString()} · {snap.collectionCount} collection(s)
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRestoreSnapshotTarget(snap)}
+                                                    disabled={restoringSnapshot}
+                                                    className="btn-secondary btn-sm text-xs shrink-0 disabled:opacity-50"
+                                                >
+                                                    Restore
+                                                </button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
                         </SettingsSection>
                     )}
                     
@@ -858,6 +1116,25 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             {isResetModalOpen && <ConfirmationModal title="Reset Application" message="Are you sure you want to delete ALL data? This is irreversible." confirmText="Yes, Delete Everything" onConfirm={confirmResetApp} onCancel={() => setResetModalOpen(false)} />}
+            {stageRestoreTarget && (
+                <ConfirmationModal
+                    title="Stage Cold Database Restore"
+                    message={`Stage "${stageRestoreTarget.name}" for full database restore? The backup will be verified now and applied automatically on the next server restart before HTTP traffic opens. A pre-restore safety copy of the current database will be saved first.`}
+                    confirmText={stagingRestore ? 'Staging…' : 'Stage Restore'}
+                    onConfirm={handleConfirmStageRestore}
+                    onCancel={() => setStageRestoreTarget(null)}
+                />
+            )}
+            {restoreSnapshotTarget && (
+                <ConfirmationModal
+                    title="Restore Pre-Reset Snapshot"
+                    message={`Restore ${restoreSnapshotTarget.collectionCount} business collection(s) from "${restoreSnapshotTarget.reason}" (${new Date(restoreSnapshotTarget.at).toLocaleString()})? A safety snapshot of your current data will be saved first, and the app will reload in place without restarting the server.`}
+                    variant="default"
+                    confirmText={restoringSnapshot ? 'Restoring…' : 'Restore Snapshot'}
+                    onConfirm={handleConfirmRestoreSnapshot}
+                    onCancel={() => setRestoreSnapshotTarget(null)}
+                />
+            )}
             {showImportConfirm && (
                 <ConfirmationModal
                     title="Import Legacy Data"
