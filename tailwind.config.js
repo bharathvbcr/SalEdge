@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+    darkMode: 'class',
     content: [
         './index.html',
         './index.tsx',
@@ -11,7 +12,7 @@ export default {
     theme: {
         extend: {
             colors: {
-                'brand-red': '#D32F2F',
+                'brand-red': 'rgb(var(--brand-red-rgb) / <alpha-value>)',
                 'bg-primary': 'var(--bg-primary)',
                 'bg-secondary': 'var(--bg-secondary)',
                 'bg-tertiary': 'var(--bg-tertiary)',

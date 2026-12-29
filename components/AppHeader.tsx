@@ -55,14 +55,14 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ activePage, onMenuClick, o
             <div className="flex items-center gap-1 flex-shrink-0">
                 <AiChatPanel onNavigate={onNavigate} />
                 <button
-                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                    onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
                     className="btn-icon"
-                    aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                    title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+                    aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+                    title={theme === 'light' ? 'Dark mode' : 'Light mode'}
                 >
-                    {theme === 'dark'
-                        ? <IconSun className="h-5 w-5" />
-                        : <IconMoon className="h-5 w-5" />
+                    {theme === 'light'
+                        ? <IconMoon className="h-5 w-5" />
+                        : <IconSun className="h-5 w-5" />
                     }
                 </button>
                 {activePage !== 'Mobile' && (

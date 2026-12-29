@@ -46,7 +46,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
                                 {unreadCount > 0 && (
                                     <button onClick={markAllRead} className="btn-link text-xs">Mark all read</button>
                                 )}
-                                <button onClick={() => setIsOpen(false)} className="p-1 hover:bg-bg-tertiary rounded"><IconX className="h-4 w-4" /></button>
+                                <button type="button" onClick={() => setIsOpen(false)} className="btn-icon" aria-label="Close notifications"><IconX className="h-4 w-4" /></button>
                             </div>
                         </div>
                         {notifications.length === 0 ? (
@@ -75,9 +75,11 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
                                                 </div>
                                             </div>
                                             <button
+                                                type="button"
                                                 onClick={(e) => { e.stopPropagation(); dismissNotification(n.id); }}
-                                                className="text-text-muted hover:text-red-500 text-xs"
-                                            >✕</button>
+                                                className="btn-icon flex-shrink-0 text-text-muted hover:text-negative"
+                                                aria-label={`Dismiss ${n.title}`}
+                                            ><IconX className="h-4 w-4" /></button>
                                         </div>
                                     </li>
                                 ))}
