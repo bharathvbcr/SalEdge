@@ -9,7 +9,7 @@ import { PageHeader } from './PageHeader.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
-import { DEFAULT_BATTERY_HSN } from '../indianGST.ts';
+import { GstFilingPanel } from './GstFilingPanel.tsx';
 import {
     computeReceivablesAging,
     computePayablesAging,
@@ -26,7 +26,17 @@ import { computeDayBook } from '../utils/periodSummary.ts';
 import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { DailyCloseSection } from './DailyCloseSection.tsx';
 import { WeeklySummarySection, AnnualSummarySection, MonthlyYearlyCloseSection } from './MonthlyYearlyCloseSection.tsx';
-import { computeGstr3b, exportProfitLossCsv, exportAgingCsv, exportGstr3bCsv } from '../utils/gstReports.ts';
+import {
+    buildGstr1Report,
+    computeGstr3b,
+    exportAgingCsv,
+    exportGstr1CsvBundle,
+    exportGstr1Json,
+    exportGstr3bCsv,
+    exportProfitLossCsv,
+    Gstr1Report,
+    Gstr3bSummary,
+} from '../utils/gstReports.ts';
 import {
     computeMonthlySales,
     computeSeasonalYoY,
@@ -66,20 +76,20 @@ export const ReportsPage: React.FC = () => {
 
     usePageIntent(applyReportsFilterIntent);
 
-    const { filteredTransactions, filteredExpenses, periodDays } = useMemo(() => {
+    const { filteredTransactions, periodTransactions, periodPurchases, filteredExpenses, periodDays } = useMemo(() => {
         const range = getReportDateRange(filter);
-        const firmFiltered = transactions.filter(t => {
-            const inPeriod = filterByDateRange([t], range).length > 0;
-            const inFirm = firmFilter === 'all' || t.firmId === firmFilter;
-            return inPeriod && inFirm;
-        });
+        const inRangeTransactions = filterByDateRange(transactions, range);
+        const inRangePurchases = filterByDateRange(purchases, range);
+        const firmFiltered = inRangeTransactions.filter(t => firmFilter === 'all' || t.firmId === firmFilter);
 
         return {
             filteredTransactions: firmFiltered,
+            periodTransactions: inRangeTransactions,
+            periodPurchases: inRangePurchases,
             filteredExpenses: filterByDateRange(expenses, range),
             periodDays: range.periodDays,
         };
-    }, [transactions, expenses, filter, firmFilter]);
+    }, [transactions, purchases, expenses, filter, firmFilter]);
 
     const salesReport = useMemo(() => {
         const totalRevenue = filteredTransactions.reduce((sum, t) => sum + t.total, 0);
@@ -301,146 +311,56 @@ export const ReportsPage: React.FC = () => {
         downloadCSV(data, `sales-by-category-${filter}-${new Date().toISOString().split('T')[0]}.csv`);
     };
 
-    const handleGSTR1Export = () => {
-        const salesTransactions = filteredTransactions.filter(t =>
-            (t.status === 'Paid' || t.status === 'Due') && t.type !== 'Return'
-        );
-        // Credit notes (CDNR / Table 9B): dropping them overstates filed
-        // liability — same defect class the GSTR-3B summary had.
-        const creditNotes = filteredTransactions.filter(t =>
-            (t.status === 'Paid' || t.status === 'Due') && t.type === 'Return'
-        );
+    const selectedFirm = useMemo(
+        () => config.firms.find(f => f.id === firmFilter),
+        [config.firms, firmFilter]
+    );
+    const canExportGstr1 = Boolean(
+        selectedFirm &&
+        selectedFirm.financials.taxRegime === 'Regular' &&
+        selectedFirm.shopDetails.gstin?.trim()
+    );
 
-        if (salesTransactions.length === 0 && creditNotes.length === 0) {
-            addToast('No sales transactions to export for GSTR-1.', 'warning');
+    const handleExportGstr1CsvReport = (report: Gstr1Report) => {
+        if (report.eligibleTransactionCount === 0) {
+            addToast('No eligible Regular-regime transactions to export for GSTR-1.', 'warning');
             return;
         }
-
-        // B2B - Invoices with customer GSTIN
-        const b2bData = salesTransactions.filter(t => t.customerGst).map(t => {
-            const firm = config.firms.find(f => f.id === t.firmId);
-            const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
-            const buyerStateCode = t.placeOfSupply || t.customerGst?.substring(0, 2) || sellerStateCode;
-            return {
-                'GSTIN of Recipient': t.customerGst,
-                'Receiver Name': t.customerName,
-                'Invoice Number': t.invoiceNumber || t.id,
-                'Invoice Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
-                'Invoice Value': t.total.toFixed(2),
-                'Place of Supply': buyerStateCode,
-                'Reverse Charge': 'N',
-                'Applicable % of Tax Rate': '',
-                'Invoice Type': 'Regular',
-                'E-Commerce GSTIN': '',
-                'Rate': firm?.financials.gstRate || 0,
-                'Taxable Value': (t.total - t.taxAmount).toFixed(2),
-                'Cess Amount': '0',
-            };
-        });
-
-        // B2CS - B2C Small (without GSTIN, typically local sales < 2.5L per customer)
-        const b2csData = salesTransactions.filter(t => !t.customerGst).map(t => {
-            const firm = config.firms.find(f => f.id === t.firmId);
-            const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
-            const buyerStateCode = t.placeOfSupply || sellerStateCode;
-            const isInterstate = sellerStateCode !== buyerStateCode;
-            return {
-                'Type': isInterstate ? 'OE' : 'INTR', // OE = Other State, INTR = Intrastate
-                'Place of Supply': buyerStateCode,
-                'Applicable % of Tax Rate': '',
-                'Rate': firm?.financials.gstRate || 0,
-                'Taxable Value': (t.total - t.taxAmount).toFixed(2),
-                'Cess Amount': '0',
-                'E-Commerce GSTIN': '',
-            };
-        });
-
-        // HSN Summary - Group by HSN code
-        const hsnSummary: { [hsn: string]: { hsn: string; description: string; qty: number; taxableValue: number; totalValue: number; rate: number } } = {};
-
-        salesTransactions.forEach(t => {
-            const firm = config.firms.find(f => f.id === t.firmId);
-            t.items.forEach(item => {
-                if (item.isBuyback) return;
-
-                // Try to find HSN from item or product type
-                const productType = productTypes.find(pt => `${pt.brandName} ${pt.name}` === item.name);
-                const hsn = item.hsnCode || productType?.hsnCode || DEFAULT_BATTERY_HSN;
-
-                if (!hsnSummary[hsn]) {
-                    hsnSummary[hsn] = {
-                        hsn,
-                        description: item.name,
-                        qty: 0,
-                        taxableValue: 0,
-                        totalValue: 0,
-                        rate: firm?.financials.gstRate || 18
-                    };
-                }
-
-                const itemGross = item.price * item.quantity;
-                const itemDiscount = item.discount ?
-                    (item.discount.type === 'percentage' ? itemGross * (item.discount.value / 100) : item.discount.value * item.quantity) : 0;
-                const itemNet = itemGross - itemDiscount;
-
-                hsnSummary[hsn].qty += item.quantity;
-                hsnSummary[hsn].taxableValue += itemNet;
-                hsnSummary[hsn].totalValue += itemNet * (1 + (firm?.financials.gstRate || 18) / 100);
-            });
-        });
-
-        const hsnData = Object.values(hsnSummary).map(h => ({
-            'HSN': h.hsn,
-            'Description': h.description,
-            'UQC': 'NOS',
-            'Total Quantity': h.qty,
-            'Total Value': h.totalValue.toFixed(2),
-            'Taxable Value': h.taxableValue.toFixed(2),
-            'Integrated Tax Amount': '0',
-            'Central Tax Amount': (h.taxableValue * (h.rate / 200)).toFixed(2),
-            'State/UT Tax Amount': (h.taxableValue * (h.rate / 200)).toFixed(2),
-            'Cess Amount': '0',
-        }));
-
-        // CDNR — credit note rows carry NEGATIVE values so the filed totals
-        // net against the B2B/B2CS invoices they reverse.
-        const cdnrData = creditNotes.map(t => {
-            const firm = config.firms.find(f => f.id === t.firmId);
-            const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
-            const buyerStateCode = t.placeOfSupply || sellerStateCode;
-            return {
-                'GSTIN of Recipient': t.customerGst || '',
-                'Receiver Name': t.customerName,
-                'Note Number': t.invoiceNumber || t.id,
-                'Note Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
-                'Place of Supply': buyerStateCode,
-                'Note Type': 'Credit Note',
-                'Original Invoice No.': t.originalTransactionId || '',
-                'Rate': firm?.financials.gstRate || 0,
-                'Taxable Value': (-(t.total - t.taxAmount)).toFixed(2),
-                'Cess Amount': '0',
-            };
-        });
-
-        // Download all three as separate files
-        if (b2bData.length > 0) {
-            downloadCSV(b2bData, `GSTR1_B2B_${filter}_${new Date().toISOString().split('T')[0]}.csv`);
-        }
-        if (b2csData.length > 0) {
-            downloadCSV(b2csData, `GSTR1_B2CS_${filter}_${new Date().toISOString().split('T')[0]}.csv`);
-        }
-        if (hsnData.length > 0) {
-            downloadCSV(hsnData, `GSTR1_HSN_${filter}_${new Date().toISOString().split('T')[0]}.csv`);
-        }
-        if (cdnrData.length > 0) {
-            downloadCSV(cdnrData, `GSTR1_CDNR_${filter}_${new Date().toISOString().split('T')[0]}.csv`);
-        }
-
-        addToast(`GSTR-1 export complete — B2B: ${b2bData.length}, B2CS: ${b2csData.length}, HSN: ${hsnData.length}, Credit Notes: ${cdnrData.length}`, 'success');
+        exportGstr1CsvBundle(report, filter);
+        addToast(
+            `GSTR-1 CSV export complete (${report.gstin}) — B2B: ${report.b2b.length}, B2CS: ${report.b2cs.length}, CDNR: ${report.cdnr.length}, HSN: ${report.hsn.length}`,
+            'success'
+        );
     };
 
-    const handleGSTR3BExport = () => {
-        exportGstr3bCsv(gstr3b, filter);
+    const handleExportGstr1JsonReport = (report: Gstr1Report) => {
+        if (report.eligibleTransactionCount === 0) {
+            addToast('No eligible Regular-regime transactions to export for GSTR-1.', 'warning');
+            return;
+        }
+        exportGstr1Json(report, filter);
+        addToast(`GSTR-1 JSON exported for ${report.gstin} (period ${report.filingPeriod}).`, 'success');
+    };
+
+    const handleGSTR1Export = () => {
+        if (!selectedFirm) {
+            addToast('Select a single Regular-regime firm with a GSTIN before exporting GSTR-1.', 'warning');
+            return;
+        }
+        if (selectedFirm.financials.taxRegime !== 'Regular') {
+            addToast('Composition-regime firms are excluded from GSTR-1 exports.', 'warning');
+            return;
+        }
+        if (!selectedFirm.shopDetails.gstin?.trim()) {
+            addToast('Configure a GSTIN for this firm in Settings before exporting GSTR-1.', 'warning');
+            return;
+        }
+        const report = buildGstr1Report(periodTransactions, selectedFirm, productTypes);
+        handleExportGstr1CsvReport(report);
+    };
+
+    const handleGSTR3BExport = (summaryOverride?: Gstr3bSummary) => {
+        exportGstr3bCsv(summaryOverride ?? gstr3b, filter);
     };
 
     const handlePnLExport = () => {
@@ -471,10 +391,16 @@ export const ReportsPage: React.FC = () => {
                     </select>
                     <div className="page-toolbar-actions">
                         <div className="btn-group">
-                            <button type="button" onClick={handleGSTR1Export} className="btn-secondary text-sm">
+                            <button
+                                type="button"
+                                onClick={handleGSTR1Export}
+                                disabled={!canExportGstr1}
+                                title={canExportGstr1 ? 'Export GSTR-1 CSVs for selected GSTIN' : 'Select a single Regular-regime firm with a GSTIN'}
+                                className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
                                 <IconDownload className="h-4 w-4" /> GSTR-1
                             </button>
-                            <button type="button" onClick={handleGSTR3BExport} className="btn-secondary text-sm">
+                            <button type="button" onClick={() => handleGSTR3BExport()} className="btn-secondary text-sm">
                                 <IconDownload className="h-4 w-4" /> GSTR-3B
                             </button>
                         </div>
@@ -642,11 +568,26 @@ export const ReportsPage: React.FC = () => {
                 </div>
             </div>
 
+            {/* Dedicated Per-GSTIN GSTR-1 Reconciliation & Filing Panel */}
+            <GstFilingPanel
+                firms={config.firms}
+                selectedFirmId={firmFilter}
+                onSelectFirmId={setFirmFilter}
+                periodTransactions={periodTransactions}
+                periodPurchases={periodPurchases}
+                productTypes={productTypes}
+                periodLabel={filter}
+                currencySymbol={currencySymbol}
+                onExportGstr1Csv={handleExportGstr1CsvReport}
+                onExportGstr1Json={handleExportGstr1JsonReport}
+                onExportGstr3bCsv={handleGSTR3BExport}
+            />
+
             {/* GSTR-3B Summary */}
             <div className="card-section-padded">
                 <div className="flex justify-between items-center mb-4">
                     <h3 className="text-lg font-bold text-text-primary">GSTR-3B Summary</h3>
-                    <button onClick={handleGSTR3BExport} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
+                    <button onClick={() => handleGSTR3BExport()} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                     <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
@@ -665,7 +606,13 @@ export const ReportsPage: React.FC = () => {
             <div className="card-section-padded">
                 <div className="flex justify-between items-center mb-4">
                     <h3 className="text-lg font-bold text-text-primary">GSTR-1 HSN-wise Summary</h3>
-                    <button onClick={handleGSTR1Export} className="text-sm text-blue-600 hover:underline font-medium">Export CSV →</button>
+                    <button
+                        onClick={handleGSTR1Export}
+                        disabled={!canExportGstr1}
+                        className="text-sm text-blue-600 hover:underline font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                        Export CSV →
+                    </button>
                 </div>
                 {hsnSummary.length > 0 ? (
                     <div className="table-wrap rounded-lg border border-border-color overflow-hidden">
@@ -674,6 +621,7 @@ export const ReportsPage: React.FC = () => {
                                 <tr>
                                     <th scope="col">HSN</th>
                                     <th scope="col">Description</th>
+                                    <th scope="col" className="text-right">Rate</th>
                                     <th scope="col" className="text-right">Qty</th>
                                     <th scope="col" className="text-right">Taxable Value</th>
                                     <th scope="col" className="text-right">CGST</th>
@@ -684,9 +632,10 @@ export const ReportsPage: React.FC = () => {
                             </thead>
                             <tbody>
                                 {hsnSummary.map(row => (
-                                    <tr key={row.hsn}>
+                                    <tr key={`${row.hsn}-${row.rate ?? 0}`}>
                                         <td className="font-mono">{row.hsn}</td>
                                         <td>{row.description}</td>
+                                        <td className="text-right">{row.rate ?? 0}%</td>
                                         <td className="text-right">{row.qty}</td>
                                         <td className="text-right">{currencySymbol}{row.taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                                         <td className="text-right">{currencySymbol}{row.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
