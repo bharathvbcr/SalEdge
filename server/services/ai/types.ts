@@ -12,6 +12,10 @@ export interface ResolvedAiSettings {
     semanticLayerUrl: string;
 }
 
+export interface AiProviderCallOptions {
+    sessionId?: string;
+}
+
 export interface AiProvider {
     testConnection(): Promise<{ ok: boolean; message: string }>;
     extractPurchaseInvoice(
@@ -19,8 +23,8 @@ export interface AiProvider {
         mimeType: string,
         catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] },
     ): Promise<PurchaseExtractionResult>;
-    generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string): Promise<AiInsightsResult>;
-    chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext): Promise<AiChatResult>;
+    generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string, options?: AiProviderCallOptions): Promise<AiInsightsResult>;
+    chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext, options?: AiProviderCallOptions): Promise<AiChatResult>;
 }
 
 export type { AiSettings, AiBusinessSnapshot, AiInsightsResult, PurchaseExtractionResult };

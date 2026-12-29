@@ -27,6 +27,10 @@ class PipelineRequest:
     system_prompt: str = "You are a helpful assistant."
     session_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    domains: list[str] | None = None
+    cache_scope: str | None = None
+    allow_template_cache: bool = False
+    skip_cache: bool = False
 
 
 @dataclass(slots=True)
@@ -38,6 +42,18 @@ class PipelineResponse:
     semantic_latency_ms: float
     total_latency_ms: float
     diagnostics: dict[str, Any]
+    entry_id: str | None = None
+    cache_tier: str | None = None
+    template: dict[str, Any] | None = None
+
+
+_DOMAIN_ALIASES: dict[str, str] = {
+    "sales-profitability": "sales",
+    "sales-trend": "sales",
+    "top-products": "sales",
+    "action_context": "actions",
+    "action-context": "actions",
+}
 
 
 class SemanticOrchestrator:
@@ -85,13 +101,134 @@ class SemanticOrchestrator:
         self.router.set_prototype_embeddings(np.stack([e.vector for e in proto_embs]))
 
     @staticmethod
-    def _context_key(chunks: list[DocumentChunk]) -> str | None:
-        """Fingerprint the RAG context so a cache hit is only valid for the same
-        underlying data. Order-independent over chunk text."""
-        if not chunks:
+    def _normalize_domain(raw: str | None) -> str | None:
+        if not raw:
             return None
-        joined = "".join(sorted(c.text for c in chunks))
-        return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+        cleaned = str(raw).strip().lower()
+        if not cleaned:
+            return None
+        return _DOMAIN_ALIASES.get(cleaned, cleaned)
+
+    @classmethod
+    def _extract_chunk_domain(cls, chunk: DocumentChunk) -> str | None:
+        meta = chunk.metadata or {}
+        if meta.get("cache_domain"):
+            return cls._normalize_domain(str(meta["cache_domain"]))
+        if meta.get("domain"):
+            return cls._normalize_domain(str(meta["domain"]))
+        if meta.get("type") == "action_context":
+            return "actions"
+        return None
+
+    @classmethod
+    def _extract_domains(
+        cls,
+        request: PipelineRequest,
+        selected_chunks: list[DocumentChunk],
+    ) -> list[str]:
+        if request.domains:
+            normalized = [cls._normalize_domain(d) for d in request.domains]
+            return sorted({d for d in normalized if d})
+
+        source = selected_chunks if selected_chunks else request.rag_chunks
+        domains: set[str] = set()
+        for chunk in source:
+            dom = cls._extract_chunk_domain(chunk)
+            if dom:
+                domains.add(dom)
+        return sorted(domains)
+
+    @staticmethod
+    def _prompt_hash(system_prompt: str) -> str:
+        return hashlib.sha256((system_prompt or "").encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def _template_context_key(cls, system_prompt: str) -> str:
+        return f"tpl:{cls._prompt_hash(system_prompt)}"
+
+    @classmethod
+    def _context_key(
+        cls,
+        chunks: list[DocumentChunk],
+        system_prompt: str = "",
+        session_id: str | None = None,
+        cache_scope: str | None = None,
+    ) -> str:
+        """Build a task- and session-scoped Tier 1 context key.
+
+        Always includes ``system_prompt`` and ``session_id`` so empty-context
+        requests with different prompts or sessions never collide. Domain-tagged
+        business snapshot / action chunks rely on domain invalidation + short
+        fallback TTL instead of hashing raw live numeric blobs; untagged chunks
+        and chat history turns are still hashed for safety.
+        """
+        parts: list[str] = [
+            f"p={cls._prompt_hash(system_prompt)}",
+            f"s={session_id or ''}",
+        ]
+
+        scope = cache_scope
+        if not scope:
+            periods = sorted(
+                {
+                    str(c.metadata.get("period"))
+                    for c in chunks
+                    if c.metadata and c.metadata.get("period")
+                }
+            )
+            if periods:
+                scope = "|".join(periods)
+        if scope:
+            parts.append(f"scope={scope}")
+
+        history_texts: list[str] = []
+        untagged_texts: list[str] = []
+        for chunk in chunks:
+            meta = chunk.metadata or {}
+            ctype = meta.get("type")
+            if ctype == "chat_history":
+                history_texts.append(chunk.text)
+            elif cls._extract_chunk_domain(chunk) is not None or ctype in ("business_snapshot", "action_context"):
+                # Domain-tagged live data is invalidated via /v1/cache/invalidate.
+                continue
+            else:
+                untagged_texts.append(chunk.text)
+
+        if history_texts:
+            h_hash = hashlib.sha256("\x01".join(history_texts).encode("utf-8")).hexdigest()[:16]
+            parts.append(f"hist={h_hash}")
+
+        if untagged_texts:
+            u_hash = hashlib.sha256("\x01".join(sorted(untagged_texts)).encode("utf-8")).hexdigest()[:16]
+            parts.append(f"raw={u_hash}")
+
+        raw_key = "|".join(parts)
+        return "exact:" + hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
+
+    def store_template(
+        self,
+        query: str,
+        system_prompt: str,
+        template: dict[str, Any],
+        domains: list[str] | None = None,
+    ) -> str:
+        """Store a parameterized Tier 2 intent template indexed by query embedding."""
+        emb = self.embedder.embed(query)
+        template_key = self._template_context_key(system_prompt)
+        norm_domains = sorted({d for d in (self._normalize_domain(x) for x in (domains or [])) if d})
+        metadata = {
+            "cache_tier": "template",
+            "context_key": template_key,
+            "domains": norm_domains,
+            "template": template,
+        }
+        return self.cache.store(
+            query_text=query,
+            response_text="",
+            embedding=emb.vector,
+            metadata=metadata,
+            ttl_seconds=self.cache.ttl_seconds,
+        )
 
     def run(self, request: PipelineRequest) -> PipelineResponse:
         t_total = time.perf_counter()
@@ -105,38 +242,86 @@ class SemanticOrchestrator:
         ood = self.embedder.ood_score(emb.norm) if self.enable_ood_penalty else 0.0
         diagnostics["ood_score"] = ood
 
-        context_key = self._context_key(request.rag_chunks)
-        diagnostics["context_key"] = context_key or "none"
-
-        cache_result = self.cache.lookup(
-            emb.vector,
-            ood_score=ood,
-            ood_gamma=self.ood_gamma,
-            ood_delta=self.ood_delta,
-            context_key=context_key,
+        context_key = self._context_key(
+            request.rag_chunks,
+            system_prompt=request.system_prompt,
+            session_id=request.session_id,
+            cache_scope=request.cache_scope,
         )
-        diagnostics["cache_ms"] = cache_result.latency_ms
-        diagnostics["cache_similarity"] = cache_result.similarity
-        diagnostics["effective_threshold"] = cache_result.effective_threshold
-        self.metrics.observe_cache_lookup_latency(cache_result.latency_ms)
-        self.metrics.set_threshold(cache_result.effective_threshold)
+        diagnostics["context_key"] = context_key
 
-        if cache_result.hit and cache_result.response is not None:
-            self.metrics.record_cache_hit()
-            semantic_ms = (time.perf_counter() - t_semantic) * 1000
-            if semantic_ms > self.latency_budget_ms:
-                self.metrics.record_budget_violation()
-            return PipelineResponse(
-                text=cache_result.response,
-                cache_hit=True,
-                model_id="cache",
-                complexity_score=0.0,
-                semantic_latency_ms=semantic_ms,
-                total_latency_ms=(time.perf_counter() - t_total) * 1000,
-                diagnostics=diagnostics,
+        if not request.skip_cache:
+            # Tier 1: task-, session-, and domain-scoped exact cache
+            cache_result = self.cache.lookup(
+                emb.vector,
+                ood_score=ood,
+                ood_gamma=self.ood_gamma,
+                ood_delta=self.ood_delta,
+                context_key=context_key,
+                cache_tier="exact",
             )
+            diagnostics["cache_ms"] = cache_result.latency_ms
+            diagnostics["cache_similarity"] = cache_result.similarity
+            diagnostics["effective_threshold"] = cache_result.effective_threshold
+            self.metrics.observe_cache_lookup_latency(cache_result.latency_ms)
+            self.metrics.set_threshold(cache_result.effective_threshold)
 
-        self.metrics.record_cache_miss()
+            if cache_result.hit and cache_result.response is not None:
+                self.metrics.record_cache_hit()
+                diagnostics["cache_tier"] = "exact"
+                diagnostics["cache_entry_id"] = cache_result.entry_id
+                semantic_ms = (time.perf_counter() - t_semantic) * 1000
+                if semantic_ms > self.latency_budget_ms:
+                    self.metrics.record_budget_violation()
+                return PipelineResponse(
+                    text=cache_result.response,
+                    cache_hit=True,
+                    model_id="cache",
+                    complexity_score=0.0,
+                    semantic_latency_ms=semantic_ms,
+                    total_latency_ms=(time.perf_counter() - t_total) * 1000,
+                    diagnostics=diagnostics,
+                    entry_id=cache_result.entry_id,
+                    cache_tier="exact",
+                )
+
+            # Tier 2: parameterized intent template cache (single-turn deterministic only)
+            if request.allow_template_cache:
+                template_key = self._template_context_key(request.system_prompt)
+                tpl_result = self.cache.lookup(
+                    emb.vector,
+                    ood_score=ood,
+                    ood_gamma=self.ood_gamma,
+                    ood_delta=self.ood_delta,
+                    context_key=template_key,
+                    cache_tier="template",
+                )
+                diagnostics["template_cache_ms"] = tpl_result.latency_ms
+                diagnostics["template_similarity"] = tpl_result.similarity
+                if tpl_result.hit and isinstance(tpl_result.metadata.get("template"), dict):
+                    self.metrics.record_cache_hit()
+                    diagnostics["cache_tier"] = "template"
+                    diagnostics["cache_similarity"] = tpl_result.similarity
+                    diagnostics["cache_entry_id"] = tpl_result.entry_id
+                    semantic_ms = (time.perf_counter() - t_semantic) * 1000
+                    if semantic_ms > self.latency_budget_ms:
+                        self.metrics.record_budget_violation()
+                    return PipelineResponse(
+                        text=tpl_result.response or "",
+                        cache_hit=True,
+                        model_id="template-cache",
+                        complexity_score=0.0,
+                        semantic_latency_ms=semantic_ms,
+                        total_latency_ms=(time.perf_counter() - t_total) * 1000,
+                        diagnostics=diagnostics,
+                        entry_id=tpl_result.entry_id,
+                        cache_tier="template",
+                        template=tpl_result.metadata.get("template"),
+                    )
+
+            self.metrics.record_cache_miss()
+        else:
+            diagnostics["cache_skipped"] = True
 
         route = self.router.route(request.query, emb.vector)
         diagnostics["route_ms"] = route.latency_ms
@@ -179,11 +364,16 @@ class SemanticOrchestrator:
         diagnostics["inference_ms"] = infer_ms
         self.metrics.observe_inference_latency(route.model_id, infer_ms)
 
+        domains = self._extract_domains(request, compression.selected_chunks)
+        diagnostics["domains"] = domains
         store_metadata = {
             "model": route.model_id,
             "session": request.session_id,
             "context_key": context_key,
+            "cache_tier": "exact",
+            "domains": domains,
         }
+        entry_ttl = self.cache.tier1_ttl_seconds if domains else self.cache.ttl_seconds
         if self.async_cache_write:
             fut = self._executor.submit(
                 self.cache.store,
@@ -191,6 +381,7 @@ class SemanticOrchestrator:
                 response_text,
                 emb.vector,
                 store_metadata,
+                entry_ttl,
             )
             fut.add_done_callback(self._log_store_failure)
         else:
@@ -199,6 +390,7 @@ class SemanticOrchestrator:
                 response_text,
                 emb.vector,
                 store_metadata,
+                entry_ttl,
             )
 
         return PipelineResponse(

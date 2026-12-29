@@ -1,12 +1,55 @@
 import type { AiActionContext, AiBusinessSnapshot, AiChatMessage } from '../../../types.ts';
 import type { SemanticRagChunk } from './semanticLayerClient.js';
 
+export type SemanticCacheDomain = 'sales' | 'inventory' | 'receivables' | 'payables' | 'actions';
+
+const SNAPSHOT_CHUNK_TO_CACHE_DOMAIN: Record<string, SemanticCacheDomain> = {
+    'sales-profitability': 'sales',
+    'sales-trend': 'sales',
+    'top-products': 'sales',
+    'inventory': 'inventory',
+    'receivables': 'receivables',
+    'payables': 'payables',
+};
+
+const DATA_KEY_TO_CACHE_DOMAINS: Record<string, SemanticCacheDomain[]> = {
+    transactions: ['sales', 'receivables', 'actions'],
+    inventory: ['inventory'],
+    scrapInventory: ['inventory'],
+    inventoryLogs: ['inventory'],
+    warrantyLogs: ['inventory'],
+    productTypes: ['inventory', 'sales'],
+    purchases: ['payables', 'inventory', 'actions'],
+    purchaseInvoiceQueue: ['payables'],
+    expenses: ['sales', 'actions'],
+    serviceJobs: ['sales', 'actions'],
+    paymentVouchers: ['receivables', 'payables', 'actions'],
+    customerProfiles: ['receivables', 'actions'],
+    suppliers: ['payables', 'actions'],
+    config: ['sales', 'inventory', 'receivables', 'payables', 'actions'],
+    appNotifications: [],
+    notificationSyncKey: [],
+};
+
+export function mapDataKeysToCacheDomains(keys: string[]): SemanticCacheDomain[] {
+    const domains = new Set<SemanticCacheDomain>();
+    for (const key of keys) {
+        const mapped = DATA_KEY_TO_CACHE_DOMAINS[key];
+        if (mapped) {
+            for (const domain of mapped) {
+                domains.add(domain);
+            }
+        }
+    }
+    return [...domains].sort();
+}
+
 /**
  * The business snapshot is split into one chunk per domain (rather than a single
  * opaque JSON blob) so the semantic layer's relevance compressor can keep only
  * the domains a query actually needs. Each chunk carries a natural-language
- * headline (for the bi-encoder) and the period/as-of context (so it is
- * self-contained and the cache fingerprint changes when the data changes).
+ * headline (for the bi-encoder), the period/as-of context, and its canonical
+ * cache_domain tag for write-triggered invalidation.
  */
 function domainChunk(
     domain: string,
@@ -14,10 +57,11 @@ function domainChunk(
     period: string,
     data: unknown,
 ): SemanticRagChunk {
+    const cacheDomain = SNAPSHOT_CHUNK_TO_CACHE_DOMAIN[domain] ?? domain;
     return {
         id: `snapshot-${domain}`,
         text: `${headline} (period ${period}):\n${JSON.stringify(data, null, 2)}`,
-        metadata: { type: 'business_snapshot', domain, period },
+        metadata: { type: 'business_snapshot', domain, cache_domain: cacheDomain, period },
     };
 }
 
@@ -59,7 +103,7 @@ export function buildActionContextRagChunk(actionContext: AiActionContext): Sema
     return {
         id: 'action-context',
         text: `Action context (allowed pages, parties, categories, balances):\n${JSON.stringify(actionContext, null, 2)}`,
-        metadata: { type: 'action_context' },
+        metadata: { type: 'action_context', cache_domain: 'actions' },
     };
 }
 

@@ -1,10 +1,18 @@
+import crypto from 'node:crypto';
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
 import { CHAT_SYSTEM, INSIGHTS_SYSTEM, buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
-import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
+import { parseJsonFromText, parseChatResponseText, validateChatResponse, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import { buildChatRagChunks, buildInsightsRagChunks } from './ragChunks.js';
-import { checkSemanticLayerHealth, semanticLayerQuery } from './semanticLayerClient.js';
+import {
+    checkSemanticLayerHealth,
+    semanticLayerFeedback,
+    semanticLayerQuery,
+    semanticLayerStoreTemplate,
+    type SemanticQueryResponse,
+} from './semanticLayerClient.js';
+import { extractIntentTemplate, hydrateTemplate } from './templateCache.js';
 import { clearOllamaModelCache, isVisionCapableModel, resolveOllamaModels, type ResolvedOllamaModels } from './ollamaModels.js';
-import type { AiProvider, ResolvedAiSettings } from './types.js';
+import type { AiProvider, AiProviderCallOptions, ResolvedAiSettings } from './types.js';
 
 interface OllamaChatResponse {
     message?: { content?: string };
@@ -52,6 +60,30 @@ async function resolveModels(settings: ResolvedAiSettings): Promise<ResolvedOlla
         visionModel: settings.ollamaVisionModel,
         textModel: settings.ollamaTextModel,
     });
+}
+
+function readSimilarity(result: SemanticQueryResponse): number {
+    const raw = result.diagnostics?.cache_similarity;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+}
+
+function submitCacheFeedback(baseUrl: string, result: SemanticQueryResponse, wasValid: boolean): void {
+    const entryId = result.entry_id;
+    if (!entryId) return;
+    void semanticLayerFeedback(baseUrl, {
+        entry_id: entryId,
+        was_valid: wasValid,
+        similarity: readSimilarity(result),
+    });
+}
+
+function deriveMultiTurnSessionId(messages: AiChatMessage[], explicitSessionId?: string): string {
+    if (explicitSessionId?.trim()) return explicitSessionId.trim();
+    const historySignature = messages
+        .slice(0, -1)
+        .map(m => `${m.role}:${m.content}`)
+        .join('\x01');
+    return `session-${crypto.createHash('sha256').update(historySignature).digest('hex').slice(0, 16)}`;
 }
 
 async function withSemanticFallback<T>(
@@ -130,17 +162,46 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
             return validatePurchaseExtraction(parseJsonFromText(text));
         },
 
-        async generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string): Promise<AiInsightsResult> {
+        async generateInsights(
+            snapshot: AiBusinessSnapshot,
+            periodLabel: string,
+            options?: AiProviderCallOptions,
+        ): Promise<AiInsightsResult> {
             const models = await resolveModels(settings);
+            const sessionId = options?.sessionId?.trim() || 'insights';
+            const cleanQuery = `Period: ${periodLabel} — actionable battery-shop business insights`;
+            const chunks = buildInsightsRagChunks(snapshot);
             return withSemanticFallback(
                 settings,
                 models,
                 async () => {
                     const result = await semanticLayerQuery(settings.semanticLayerUrl, {
-                        query: `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`,
-                        rag_chunks: buildInsightsRagChunks(snapshot),
+                        query: cleanQuery,
+                        rag_chunks: chunks,
                         system_prompt: INSIGHTS_SYSTEM,
+                        session_id: sessionId,
+                        cache_scope: periodLabel,
+                        allow_template_cache: false,
                     });
+                    if (result.cache_hit) {
+                        try {
+                            const parsed = validateInsights(parseJsonFromText(result.response));
+                            submitCacheFeedback(settings.semanticLayerUrl, result, true);
+                            return parsed;
+                        } catch {
+                            submitCacheFeedback(settings.semanticLayerUrl, result, false);
+                            const fresh = await semanticLayerQuery(settings.semanticLayerUrl, {
+                                query: cleanQuery,
+                                rag_chunks: chunks,
+                                system_prompt: INSIGHTS_SYSTEM,
+                                session_id: sessionId,
+                                cache_scope: periodLabel,
+                                allow_template_cache: false,
+                                skip_cache: true,
+                            });
+                            return validateInsights(parseJsonFromText(fresh.response));
+                        }
+                    }
                     return validateInsights(parseJsonFromText(result.response));
                 },
                 async () => {
@@ -154,23 +215,108 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
             );
         },
 
-        async chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext): Promise<AiChatResult> {
+        async chat(
+            messages: AiChatMessage[],
+            snapshot: AiBusinessSnapshot,
+            actionContext: AiActionContext,
+            options?: AiProviderCallOptions,
+        ): Promise<AiChatResult> {
             if (messages.length === 0) {
                 throw new Error('At least one message is required.');
             }
 
             const models = await resolveModels(settings);
+            const latest = (messages[messages.length - 1]?.content ?? '').trim();
+            const isSingleTurn = messages.length === 1;
+            const sessionId = isSingleTurn
+                ? (options?.sessionId?.trim() || 'single-turn')
+                : deriveMultiTurnSessionId(messages, options?.sessionId);
+            const chunks = buildChatRagChunks(snapshot, actionContext, messages);
+
             return withSemanticFallback(
                 settings,
                 models,
                 async () => {
-                    const latest = messages[messages.length - 1]?.content ?? '';
                     const result = await semanticLayerQuery(settings.semanticLayerUrl, {
-                        query: `${latest}\n\nRespond with JSON only:`,
-                        rag_chunks: buildChatRagChunks(snapshot, actionContext, messages),
+                        query: latest,
+                        rag_chunks: chunks,
                         system_prompt: CHAT_SYSTEM,
+                        session_id: sessionId,
+                        cache_scope: snapshot.period,
+                        allow_template_cache: isSingleTurn,
                     });
-                    return parseChatResponseText(result.response);
+
+                    // Tier 2 template cache hit: hydrate live snapshot slots & verify guards.
+                    if (result.cache_hit && result.cache_tier === 'template') {
+                        const hydrated = hydrateTemplate(result.template, snapshot, actionContext);
+                        if (hydrated.ok === true) {
+                            submitCacheFeedback(settings.semanticLayerUrl, result, true);
+                            return hydrated.result;
+                        }
+                        // Only penalize corrupted/invalid templates; polarity shifts just bypass template.
+                        const failReason = 'reason' in hydrated ? hydrated.reason : 'invalid_template';
+                        if (failReason === 'invalid_template' || failReason === 'unsafe_action' || failReason === 'validation_failed') {
+                            submitCacheFeedback(settings.semanticLayerUrl, result, false);
+                        }
+                        const fresh = await semanticLayerQuery(settings.semanticLayerUrl, {
+                            query: latest,
+                            rag_chunks: chunks,
+                            system_prompt: CHAT_SYSTEM,
+                            session_id: sessionId,
+                            cache_scope: snapshot.period,
+                            allow_template_cache: false,
+                            skip_cache: true,
+                        });
+                        const freshParsed = parseChatResponseText(fresh.response);
+                        if (isSingleTurn) {
+                            const tpl = extractIntentTemplate(latest, freshParsed, snapshot, actionContext);
+                            if (tpl) {
+                                void semanticLayerStoreTemplate(settings.semanticLayerUrl, {
+                                    query: latest,
+                                    system_prompt: CHAT_SYSTEM,
+                                    template: tpl as unknown as Record<string, unknown>,
+                                    domains: tpl.domains,
+                                });
+                            }
+                        }
+                        return freshParsed;
+                    }
+
+                    // Tier 1 exact cache hit: validate JSON strictly and report feedback.
+                    if (result.cache_hit) {
+                        try {
+                            const parsed = validateChatResponse(parseJsonFromText(result.response));
+                            submitCacheFeedback(settings.semanticLayerUrl, result, true);
+                            return parsed;
+                        } catch {
+                            submitCacheFeedback(settings.semanticLayerUrl, result, false);
+                            const fresh = await semanticLayerQuery(settings.semanticLayerUrl, {
+                                query: latest,
+                                rag_chunks: chunks,
+                                system_prompt: CHAT_SYSTEM,
+                                session_id: sessionId,
+                                cache_scope: snapshot.period,
+                                allow_template_cache: false,
+                                skip_cache: true,
+                            });
+                            return parseChatResponseText(fresh.response);
+                        }
+                    }
+
+                    // Cache miss: parse inference response and extract a Tier 2 template if single-turn.
+                    const parsed = parseChatResponseText(result.response);
+                    if (isSingleTurn) {
+                        const tpl = extractIntentTemplate(latest, parsed, snapshot, actionContext);
+                        if (tpl) {
+                            void semanticLayerStoreTemplate(settings.semanticLayerUrl, {
+                                query: latest,
+                                system_prompt: CHAT_SYSTEM,
+                                template: tpl as unknown as Record<string, unknown>,
+                                domains: tpl.domains,
+                            });
+                        }
+                    }
+                    return parsed;
                 },
                 async () => {
                     const prompt = buildChatPrompt(snapshot, actionContext, messages);
