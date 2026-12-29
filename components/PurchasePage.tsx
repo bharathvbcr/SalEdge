@@ -3,7 +3,8 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { Purchase, PurchaseItem, ProductType, PaymentMethod, PurchaseInvoiceUpload } from '../types.ts';
+import { Purchase, PurchaseItem, ProductType, PaymentMethod, PurchaseInvoiceUpload, Supplier } from '../types.ts';
+import { INDIAN_STATES, getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.ts';
 import { IconPlus, IconShoppingBag, IconTrash, IconChevronDown, IconUpload, IconDownload } from './icons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
@@ -46,17 +47,34 @@ const PurchaseFormModal: React.FC<{
     const { addToast } = useToast();
     const isEdit = !!existingPurchase;
     
-    const [formData, setFormData] = useState({
-        firmId: existingPurchase?.firmId || initialDraft?.firmId || config.preferences.defaultFirmId || '',
-        supplierId: existingPurchase?.supplierId || '',
-        supplierInvoiceNumber: existingPurchase?.supplierInvoiceNumber || initialDraft?.supplierInvoiceNumber || '',
-        date: existingPurchase?.date?.split('T')[0] || new Date().toISOString().split('T')[0],
-        status: (existingPurchase?.status || 'Received') as 'Received' | 'Ordered',
-        paymentStatus: (existingPurchase?.paymentStatus || 'Due') as 'Paid' | 'Due' | 'Partial',
-        paidAmount: existingPurchase?.paidAmount || 0,
-        paymentMethod: (existingPurchase?.paymentMethod || 'Bank Transfer') as PaymentMethod,
-        paymentDueDate: existingPurchase?.paymentDueDate?.split('T')[0] || '',
-        notes: existingPurchase?.notes || initialDraft?.notes || ''
+    const deriveGstMeta = useCallback((firmId: string, supplierId: string) => {
+        const firm = config.firms.find(f => f.id === firmId);
+        const supplier = suppliers.find(s => s.id === supplierId);
+        const supplierState = getStateCodeFromGSTIN(supplier?.gstin || '');
+        const firmState = getStateCodeFromGSTIN(firm?.shopDetails.gstin || '');
+        const placeOfSupply = supplierState || firmState || '';
+        const isInterstate = !!(supplierState && firmState && isInterstateTransaction(supplierState, firmState));
+        return { placeOfSupply, isInterstate };
+    }, [config.firms, suppliers]);
+
+    const [formData, setFormData] = useState(() => {
+        const initialFirmId = existingPurchase?.firmId || initialDraft?.firmId || config.preferences.defaultFirmId || '';
+        const initialSupplierId = existingPurchase?.supplierId || '';
+        const derived = deriveGstMeta(initialFirmId, initialSupplierId);
+        return {
+            firmId: initialFirmId,
+            supplierId: initialSupplierId,
+            supplierInvoiceNumber: existingPurchase?.supplierInvoiceNumber || initialDraft?.supplierInvoiceNumber || '',
+            date: existingPurchase?.date?.split('T')[0] || new Date().toISOString().split('T')[0],
+            status: (existingPurchase?.status || 'Received') as 'Received' | 'Ordered',
+            paymentStatus: (existingPurchase?.paymentStatus || 'Due') as 'Paid' | 'Due' | 'Partial',
+            paidAmount: existingPurchase?.paidAmount || 0,
+            paymentMethod: (existingPurchase?.paymentMethod || 'Bank Transfer') as PaymentMethod,
+            paymentDueDate: existingPurchase?.paymentDueDate?.split('T')[0] || '',
+            notes: existingPurchase?.notes || initialDraft?.notes || '',
+            placeOfSupply: existingPurchase?.placeOfSupply ?? derived.placeOfSupply,
+            isInterstate: typeof existingPurchase?.isInterstate === 'boolean' ? existingPurchase.isInterstate : derived.isInterstate,
+        };
     });
 
     // Search state for Supplier
@@ -109,12 +127,22 @@ const PurchaseFormModal: React.FC<{
     const [pendingPrefill, setPendingPrefill] = useState<PurchaseOcrPrefill | null>(null);
 
     const applyOcrPrefill = (prefill: PurchaseOcrPrefill) => {
-        setFormData(prev => ({
-            ...prev,
-            supplierId: prefill.supplierId || prev.supplierId,
-            supplierInvoiceNumber: prefill.supplierInvoiceNumber || prev.supplierInvoiceNumber,
-            date: prefill.date?.split('T')[0] || prev.date,
-        }));
+        setFormData(prev => {
+            const nextSupplierId = prefill.supplierId || prev.supplierId;
+            const derived = deriveGstMeta(prev.firmId, nextSupplierId);
+            const nextPlaceOfSupply = prefill.placeOfSupply ?? derived.placeOfSupply;
+            const nextIsInterstate = typeof prefill.isInterstate === 'boolean'
+                ? prefill.isInterstate
+                : derived.isInterstate;
+            return {
+                ...prev,
+                supplierId: nextSupplierId,
+                supplierInvoiceNumber: prefill.supplierInvoiceNumber || prev.supplierInvoiceNumber,
+                date: prefill.date?.split('T')[0] || prev.date,
+                placeOfSupply: nextPlaceOfSupply,
+                isInterstate: nextIsInterstate,
+            };
+        });
         if (prefill.supplierId) {
             const supplier = suppliers.find(s => s.id === prefill.supplierId);
             if (supplier) setSupplierSearch(supplier.name);
@@ -141,10 +169,11 @@ const PurchaseFormModal: React.FC<{
         }
         setIsExtracting(true);
         try {
+            const currentFirm = config.firms.find(f => f.id === formData.firmId);
             const prefill = await extractPurchaseFromImage(
                 invoiceImage,
                 config.preferences.aiSettings,
-                { suppliers, productTypes },
+                { suppliers, productTypes, firmGstin: currentFirm?.shopDetails.gstin },
             );
             if (hasExtracted && items.length > 0) {
                 setPendingPrefill(prefill);
@@ -176,9 +205,11 @@ const PurchaseFormModal: React.FC<{
                 gstin: unmatchedSupplier.gstin,
             });
             const updatedSuppliers = [...suppliers, created];
+            const currentFirm = config.firms.find(f => f.id === formData.firmId);
             const prefill = rematchExtractionPrefill(lastExtraction!, {
                 suppliers: updatedSuppliers,
                 productTypes,
+                firmGstin: currentFirm?.shopDetails.gstin,
             });
             applyOcrPrefill(prefill);
             addToast(`Created supplier "${created.name}" and re-matched.`, 'success');
@@ -193,9 +224,11 @@ const PurchaseFormModal: React.FC<{
         try {
             const created = addProductType(productDraftFromExtractionRow(item.row));
             const updatedProducts = [...productTypes, created];
+            const currentFirm = config.firms.find(f => f.id === formData.firmId);
             const prefill = rematchExtractionPrefill(lastExtraction!, {
                 suppliers,
                 productTypes: updatedProducts,
+                firmGstin: currentFirm?.shopDetails.gstin,
             });
             applyOcrPrefill(prefill);
             addToast(`Created product "${created.brandName} ${created.name}" and re-matched.`, 'success');
@@ -217,14 +250,53 @@ const PurchaseFormModal: React.FC<{
         );
     }, [productTypes, productSearch]);
 
-    const handleSelectSupplier = (supplier: any) => {
-        setFormData({ ...formData, supplierId: supplier.id });
+    const handleFirmChange = (newFirmId: string) => {
+        const firm = config.firms.find(f => f.id === newFirmId);
+        const supplier = suppliers.find(s => s.id === formData.supplierId);
+        const supplierState = getStateCodeFromGSTIN(supplier?.gstin || '');
+        const firmState = getStateCodeFromGSTIN(firm?.shopDetails.gstin || '');
+        const nextPlaceOfSupply = supplierState || formData.placeOfSupply || firmState || '';
+        const nextIsInterstate = !!(nextPlaceOfSupply && firmState && isInterstateTransaction(nextPlaceOfSupply, firmState));
+        setFormData(prev => ({
+            ...prev,
+            firmId: newFirmId,
+            placeOfSupply: nextPlaceOfSupply,
+            isInterstate: nextIsInterstate,
+        }));
+    };
+
+    const handleSelectSupplier = (supplier: Supplier) => {
+        const derived = deriveGstMeta(formData.firmId, supplier.id);
+        setFormData(prev => ({
+            ...prev,
+            supplierId: supplier.id,
+            placeOfSupply: derived.placeOfSupply,
+            isInterstate: derived.isInterstate,
+        }));
         setSupplierSearch(supplier.name);
         setShowSupplierDropdown(false);
     };
 
+    const handlePlaceOfSupplyChange = (nextPlaceOfSupply: string) => {
+        const firm = config.firms.find(f => f.id === formData.firmId);
+        const firmState = getStateCodeFromGSTIN(firm?.shopDetails.gstin || '');
+        setFormData(prev => ({
+            ...prev,
+            placeOfSupply: nextPlaceOfSupply,
+            isInterstate: nextPlaceOfSupply && firmState
+                ? isInterstateTransaction(nextPlaceOfSupply, firmState)
+                : prev.isInterstate,
+        }));
+    };
+
     const handleSelectProduct = (product: ProductType) => {
-        setNewItem({ ...newItem, productTypeId: product.id });
+        const hsnRate = getGstRateForHsn(product.hsnCode);
+        setNewItem(prev => ({
+            ...prev,
+            productTypeId: product.id,
+            hsnCode: product.hsnCode,
+            taxRate: hsnRate ?? 18,
+        }));
         setProductSearch(`${product.brandName} ${product.name}`);
         setShowProductDropdown(false);
     };
@@ -294,9 +366,11 @@ const PurchaseFormModal: React.FC<{
 
         const serialNumbers = serialSlots.filter(Boolean);
 
-        const totalExclTax = price * quantity;
-        const taxAmount = totalExclTax * (taxRate / 100);
-        const total = totalExclTax + taxAmount;
+        const totalExclTax = roundPaise(price * quantity);
+        const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
+        const total = roundPaise(totalExclTax + taxAmount);
+        const split = splitTaxAmount(taxAmount, formData.isInterstate);
+        const selectedProduct = productTypes.find(p => p.id === newItem.productTypeId);
 
         const item: PurchaseItem = {
             productTypeId: newItem.productTypeId,
@@ -311,10 +385,14 @@ const PurchaseFormModal: React.FC<{
             serialNumbers: formData.status === 'Received'
                 ? serialSlots
                 : serialNumbers,
+            hsnCode: newItem.hsnCode || selectedProduct?.hsnCode,
+            cgstAmount: split.cgst,
+            sgstAmount: split.sgst,
+            igstAmount: split.igst,
         };
 
         setItems([...items, item]);
-        setNewItem({ quantity: 1, taxRate: 18, type: 'New', unitPrice: undefined, mrp: undefined, batchNumber: '' });
+        setNewItem({ quantity: 1, taxRate: 18, type: 'New', unitPrice: undefined, mrp: undefined, batchNumber: '', hsnCode: undefined });
         setNewItemSerials(['']);
         setProductSearch('');
     };
@@ -333,12 +411,28 @@ const PurchaseFormModal: React.FC<{
     };
 
     const totals = useMemo(() => {
-        return items.reduce((acc, item) => ({
-            subtotal: acc.subtotal + (item.unitPrice * item.quantity),
-            tax: acc.tax + item.taxAmount,
-            total: acc.total + item.total
-        }), { subtotal: 0, tax: 0, total: 0 });
-    }, [items]);
+        const acc = items.reduce((sum, item) => {
+            const lineSubtotal = roundPaise(item.unitPrice * item.quantity);
+            const lineTax = roundPaise(item.taxAmount);
+            const split = splitTaxAmount(lineTax, formData.isInterstate);
+            return {
+                subtotal: sum.subtotal + lineSubtotal,
+                tax: sum.tax + lineTax,
+                cgst: sum.cgst + split.cgst,
+                sgst: sum.sgst + split.sgst,
+                igst: sum.igst + split.igst,
+                total: sum.total + roundPaise(lineSubtotal + lineTax),
+            };
+        }, { subtotal: 0, tax: 0, cgst: 0, sgst: 0, igst: 0, total: 0 });
+        return {
+            subtotal: roundPaise(acc.subtotal),
+            tax: roundPaise(acc.tax),
+            cgst: roundPaise(acc.cgst),
+            sgst: roundPaise(acc.sgst),
+            igst: roundPaise(acc.igst),
+            total: roundPaise(acc.total),
+        };
+    }, [items, formData.isInterstate]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -361,12 +455,33 @@ const PurchaseFormModal: React.FC<{
             }
         }
 
+        const reconciledItems: PurchaseItem[] = items.map(item => {
+            const lineSubtotal = roundPaise(item.unitPrice * item.quantity);
+            const taxAmount = roundPaise(item.taxAmount);
+            const split = splitTaxAmount(taxAmount, formData.isInterstate);
+            const pt = productTypes.find(p => p.id === item.productTypeId);
+            return {
+                ...item,
+                taxAmount,
+                total: roundPaise(lineSubtotal + taxAmount),
+                hsnCode: item.hsnCode || pt?.hsnCode,
+                cgstAmount: split.cgst,
+                sgstAmount: split.sgst,
+                igstAmount: split.igst,
+            };
+        });
+
         const payload = {
             ...formData,
+            placeOfSupply: formData.placeOfSupply || undefined,
+            isInterstate: formData.isInterstate,
             entryDate: existingPurchase?.entryDate || new Date().toISOString(),
-            items,
+            items: reconciledItems,
             subtotal: totals.subtotal,
             totalTax: totals.tax,
+            totalCgst: totals.cgst,
+            totalSgst: totals.sgst,
+            totalIgst: totals.igst,
             totalAmount: totals.total,
             paidAmount: Number(formData.paidAmount),
             paymentDueDate: formData.paymentStatus !== 'Paid' && formData.paymentDueDate ? formData.paymentDueDate : undefined,
@@ -405,7 +520,7 @@ const PurchaseFormModal: React.FC<{
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                         <div>
                             <label className="block text-xs font-medium text-text-muted mb-1">Billing Firm</label>
-                            <select value={formData.firmId} onChange={e => setFormData({...formData, firmId: e.target.value})} className="form-input">
+                            <select value={formData.firmId} onChange={e => handleFirmChange(e.target.value)} className="form-input">
                                 {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
                             </select>
                             {config.firms.length > 1 && <SharedStockHint className="mt-1" />}
@@ -449,6 +564,41 @@ const PurchaseFormModal: React.FC<{
                         <div>
                             <label className="block text-xs font-medium text-text-muted mb-1">Invoice Date</label>
                             <input type="date" value={formData.date} onChange={e => setFormData({...formData, date: e.target.value})} className="form-input" />
+                        </div>
+                    </div>
+
+                    {/* GST Supply Details */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                        <div>
+                            <label htmlFor="purchase-place-of-supply" className="block text-xs font-medium text-text-muted mb-1">
+                                Place of Supply (Supplier State)
+                            </label>
+                            <select
+                                id="purchase-place-of-supply"
+                                value={formData.placeOfSupply}
+                                onChange={e => handlePlaceOfSupplyChange(e.target.value)}
+                                className="form-input"
+                            >
+                                <option value="">Select state...</option>
+                                {INDIAN_STATES.map(state => (
+                                    <option key={state.code} value={state.code}>
+                                        {state.code} - {state.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="flex items-center justify-between bg-bg-primary/50 border border-border-color rounded-lg px-3 py-2.5">
+                            <label className="flex items-center gap-2 text-sm font-medium text-text-primary cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={formData.isInterstate}
+                                    onChange={e => setFormData(prev => ({ ...prev, isInterstate: e.target.checked }))}
+                                />
+                                <span>Interstate Supply (IGST)</span>
+                            </label>
+                            <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${formData.isInterstate ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300' : 'bg-bg-tertiary text-text-muted'}`}>
+                                {formData.isInterstate ? 'IGST' : 'CGST + SGST'}
+                            </span>
                         </div>
                     </div>
 
@@ -712,6 +862,14 @@ const PurchaseFormModal: React.FC<{
                         <div className="w-1/3 space-y-2 text-right">
                             <div className="flex justify-between text-text-secondary"><span>Subtotal:</span> <span>{activeFirm?.financials.currencySymbol}{totals.subtotal.toFixed(2)}</span></div>
                             <div className="flex justify-between text-text-secondary"><span>Total Tax:</span> <span>{activeFirm?.financials.currencySymbol}{totals.tax.toFixed(2)}</span></div>
+                            {formData.isInterstate ? (
+                                <div className="flex justify-between text-xs text-text-muted"><span>IGST:</span> <span>{activeFirm?.financials.currencySymbol}{totals.igst.toFixed(2)}</span></div>
+                            ) : (
+                                <>
+                                    <div className="flex justify-between text-xs text-text-muted"><span>CGST:</span> <span>{activeFirm?.financials.currencySymbol}{totals.cgst.toFixed(2)}</span></div>
+                                    <div className="flex justify-between text-xs text-text-muted"><span>SGST:</span> <span>{activeFirm?.financials.currencySymbol}{totals.sgst.toFixed(2)}</span></div>
+                                </>
+                            )}
                             <div className="flex justify-between font-bold text-lg text-text-primary"><span>Total Amount:</span> <span>{activeFirm?.financials.currencySymbol}{totals.total.toFixed(2)}</span></div>
                             
                             <div className="pt-4 space-y-2">
@@ -864,10 +1022,11 @@ export const PurchasePage: React.FC = () => {
         }
         setScanningUploadId(upload.id);
         try {
+            const uploadFirm = config.firms.find(f => f.id === upload.firmId);
             const prefill = await extractPurchaseFromImage(
                 upload.image,
                 config.preferences.aiSettings,
-                { suppliers, productTypes },
+                { suppliers, productTypes, firmGstin: uploadFirm?.shopDetails.gstin },
             );
             openNewPurchase(upload, prefill);
             if (prefill.warnings.length > 0) {
@@ -889,10 +1048,11 @@ export const PurchasePage: React.FC = () => {
         setBatchScanning(true);
         setScanningUploadId(first.id);
         try {
+            const firstFirm = config.firms.find(f => f.id === first.firmId);
             const prefill = await extractPurchaseFromImage(
                 first.image,
                 config.preferences.aiSettings,
-                { suppliers, productTypes },
+                { suppliers, productTypes, firmGstin: firstFirm?.shopDetails.gstin },
             );
             openNewPurchase(first, prefill);
             addToast(

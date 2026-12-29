@@ -35,6 +35,7 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
         suppliers,
         productTypes,
         defaultFirmId: config.preferences.defaultFirmId || config.firms[0]?.id || '',
+        firms: config.firms,
     };
 
     const duplicates = useMemo(

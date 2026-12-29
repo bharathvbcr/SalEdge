@@ -4,10 +4,12 @@ import { computeSaleTotals, extractGstFromFinalMulti } from '../utils/salePricin
 import { CartItem } from '../components/sales/types.ts';
 import { computeBalances } from '../utils/bankingBalances.ts';
 import { computeDayBook, computePeriodSummary } from '../utils/periodSummary.ts';
-import { computeGstr3b } from '../utils/gstReports.ts';
+import { computeGstr3b, buildGstr3bCsvRows } from '../utils/gstReports.ts';
 import { isValidSaleDraft } from '../utils/saleDraft.ts';
-import { parsePurchaseJson } from '../utils/purchaseImport.ts';
-import type { Transaction } from '../types.ts';
+import { parsePurchaseCsv, parsePurchaseJson } from '../utils/purchaseImport.ts';
+import { exportPurchasesCsv, exportPurchasesJson } from '../utils/purchaseExport.ts';
+import { filterByDateRange, getReportDateRange } from '../utils/reportPeriods.ts';
+import type { Firm, Purchase, Supplier, Transaction } from '../types.ts';
 
 // ---------------------------------------------------------------------------
 // Canonical return convention (credit notes): total > 0, taxAmount > 0,
@@ -185,6 +187,93 @@ describe('audit fixes: GSTR-3B credit-note netting', () => {
         }]);
         assert.equal(summary.netTaxPayable, -180);
     });
+
+    it('reports interstate purchase (MH 27 -> KA 29) Rs 28,000 tax as ITC IGST in summary and CSV', () => {
+        const purchase: Purchase = {
+            id: 'P-INT', supplierId: 'S-MH', firmId: 'F-KA', supplierInvoiceNumber: 'MH-001',
+            date: '2026-06-15', entryDate: '2026-06-15T10:00:00Z',
+            status: 'Received', paymentStatus: 'Due', paidAmount: 0,
+            isInterstate: true, placeOfSupply: '27',
+            items: [{
+                productTypeId: 'PT1', type: 'New', quantity: 10, unitPrice: 10000, mrp: 14000,
+                taxRate: 28, taxAmount: 28000, total: 128000,
+                hsnCode: '8507', cgstAmount: 0, sgstAmount: 0, igstAmount: 28000,
+            }],
+            subtotal: 100000, totalTax: 28000, totalCgst: 0, totalSgst: 0, totalIgst: 28000, totalAmount: 128000,
+        };
+        const summary = computeGstr3b([], [purchase]);
+        assert.equal(summary.inputTaxCredit, 28000);
+        assert.equal(summary.itcCgst, 0);
+        assert.equal(summary.itcSgst, 0);
+        assert.equal(summary.itcIgst, 28000);
+
+        const rows = buildGstr3bCsvRows(summary);
+        const sgstIdx = rows.findIndex(r => r.Section === 'ITC SGST');
+        const igstIdx = rows.findIndex(r => r.Section === 'ITC IGST');
+        assert.equal(igstIdx, sgstIdx + 1, 'ITC IGST row must appear immediately after ITC SGST');
+        assert.equal(rows[igstIdx].Tax, '28000.00');
+        assert.equal(rows[sgstIdx].Tax, '0.00');
+    });
+
+    it('falls back to supplier vs firm GSTIN state comparison for legacy purchases without isInterstate', () => {
+        const legacyInterstate: Purchase = {
+            id: 'P-LEG', supplierId: 'S-MH', firmId: 'F-KA', supplierInvoiceNumber: 'LEG-001',
+            date: '2026-06-10', entryDate: '2026-06-10T10:00:00Z',
+            status: 'Received', paymentStatus: 'Paid', paidAmount: 128000,
+            items: [{
+                productTypeId: 'PT1', type: 'New', quantity: 10, unitPrice: 10000, mrp: 14000,
+                taxRate: 28, taxAmount: 28000, total: 128000,
+            }],
+            subtotal: 100000, totalTax: 28000, totalAmount: 128000,
+        };
+        const suppliersById = new Map<string, Supplier>([
+            ['S-MH', { id: 'S-MH', name: 'MH Batteries', contactPerson: 'A', phone: '9', gstin: '27AABCU9603R1ZM' }],
+        ]);
+        const firmsById = new Map<string, Firm>([
+            ['F-KA', {
+                id: 'F-KA',
+                shopDetails: { name: 'KA Shop', address: '', phone: '', email: '', gstin: '29AABCU9603R1ZK' },
+                financials: { taxRegime: 'Regular', gstRate: 18, currencySymbol: '₹' },
+            }],
+        ]);
+        const summary = computeGstr3b([], [legacyInterstate], { suppliersById, firmsById });
+        assert.equal(summary.itcCgst, 0);
+        assert.equal(summary.itcSgst, 0);
+        assert.equal(summary.itcIgst, 28000);
+        assert.equal(summary.inputTaxCredit, 28000);
+    });
+
+    it('excludes prior-year received purchases when period-filtered for last7, month, and prev_month', () => {
+        const refDate = new Date(2026, 5, 15, 12, 0, 0); // 2026-06-15 local
+        const priorYearPurchase: Purchase = {
+            id: 'P-OLD', supplierId: 'S1', firmId: 'F1', supplierInvoiceNumber: 'OLD-2025',
+            date: '2025-05-10T10:00:00', entryDate: '2025-05-10T10:00:00',
+            status: 'Received', paymentStatus: 'Paid', paidAmount: 64000,
+            isInterstate: false, totalCgst: 7000, totalSgst: 7000, totalIgst: 0,
+            items: [{ productTypeId: 'PT1', type: 'New', quantity: 5, unitPrice: 10000, mrp: 13000, taxRate: 28, taxAmount: 14000, total: 64000 }],
+            subtotal: 50000, totalTax: 14000, totalAmount: 64000,
+        };
+        const currentPurchase: Purchase = {
+            id: 'P-CUR', supplierId: 'S1', firmId: 'F1', supplierInvoiceNumber: 'CUR-2026',
+            date: '2026-06-12T10:00:00', entryDate: '2026-06-12T10:00:00',
+            status: 'Received', paymentStatus: 'Due', paidAmount: 0,
+            isInterstate: true, totalCgst: 0, totalSgst: 0, totalIgst: 28000,
+            items: [{ productTypeId: 'PT1', type: 'New', quantity: 10, unitPrice: 10000, mrp: 14000, taxRate: 28, taxAmount: 28000, total: 128000 }],
+            subtotal: 100000, totalTax: 28000, totalAmount: 128000,
+        };
+
+        for (const period of ['last7', 'month'] as const) {
+            const scoped = filterByDateRange([priorYearPurchase, currentPurchase], getReportDateRange(period, refDate));
+            const summary = computeGstr3b([], scoped);
+            assert.equal(summary.inputTaxCredit, 28000, `prior-year bill must not inflate ${period}`);
+            assert.equal(summary.itcIgst, 28000);
+            assert.equal(summary.itcCgst, 0);
+        }
+
+        const prevMonthScoped = filterByDateRange([priorYearPurchase, currentPurchase], getReportDateRange('prev_month', refDate));
+        const prevMonthSummary = computeGstr3b([], prevMonthScoped);
+        assert.equal(prevMonthSummary.inputTaxCredit, 0);
+    });
 });
 
 describe('audit fixes: purchase import validation', () => {
@@ -221,6 +310,55 @@ describe('audit fixes: purchase import validation', () => {
         }]), ctx);
         assert.equal(result.errors.length, 0);
         assert.equal(result.purchases[0].items[0].taxAmount, 28);
+    });
+
+    it('round-trips isInterstate and placeOfSupply through CSV and JSON export/import', () => {
+        const firms: Firm[] = [{
+            id: 'F1',
+            shopDetails: { name: 'KA Shop', address: '', phone: '', email: '', gstin: '29AABCU9603R1ZK' },
+            financials: { taxRegime: 'Regular', gstRate: 18, currencySymbol: '₹' },
+        }];
+        const suppliers: Supplier[] = [
+            { id: 'S1', name: 'Exide Depot', contactPerson: '', phone: '', gstin: '27AABCU9603R1ZM' },
+        ];
+        const productTypes = [{
+            id: 'PT1', brandName: 'Exide', name: 'Battery', category: 'Automotive', hsnCode: '8507',
+            specifications: { capacity: '150Ah', voltage: '12V' },
+        }];
+        const richCtx = { suppliers, productTypes, defaultFirmId: 'F1', firms };
+
+        // Derive interstate automatically from supplier (27) vs firm (29) GSTIN + HSN 8507 -> 28%
+        const imported = parsePurchaseJson(JSON.stringify([{
+            supplierName: 'Exide Depot', supplierInvoiceNumber: 'MH-RT-1', firmId: 'F1', status: 'Ordered',
+            date: '2026-06-15',
+            items: [{ productName: 'Exide Battery', quantity: 1, unitPrice: 10000, mrp: 14000 }],
+        }]), richCtx);
+        assert.equal(imported.errors.length, 0);
+        const draft = imported.purchases[0];
+        assert.equal(draft.isInterstate, true);
+        assert.equal(draft.placeOfSupply, '27');
+        assert.equal(draft.items[0].taxRate, 28);
+        assert.equal(draft.totalIgst, 2800);
+        assert.equal(draft.totalCgst, 0);
+        assert.equal(draft.totalSgst, 0);
+
+        const saved: Purchase = { ...draft, id: 'P-RT-1' };
+
+        // JSON round-trip
+        const jsonExport = exportPurchasesJson([saved], suppliers, productTypes);
+        const fromJson = parsePurchaseJson(jsonExport, { suppliers: [{ id: 'S1', name: 'Exide Depot', contactPerson: '', phone: '' }], productTypes, defaultFirmId: 'F1' });
+        assert.equal(fromJson.errors.length, 0);
+        assert.equal(fromJson.purchases[0].isInterstate, true);
+        assert.equal(fromJson.purchases[0].placeOfSupply, '27');
+        assert.equal(fromJson.purchases[0].totalIgst, 2800);
+
+        // CSV round-trip
+        const csvExport = exportPurchasesCsv([saved], suppliers, productTypes);
+        const fromCsv = parsePurchaseCsv(csvExport, { suppliers: [{ id: 'S1', name: 'Exide Depot', contactPerson: '', phone: '' }], productTypes, defaultFirmId: 'F1' });
+        assert.equal(fromCsv.errors.length, 0);
+        assert.equal(fromCsv.purchases[0].isInterstate, true);
+        assert.equal(fromCsv.purchases[0].placeOfSupply, '27');
+        assert.equal(fromCsv.purchases[0].totalIgst, 2800);
     });
 });
 

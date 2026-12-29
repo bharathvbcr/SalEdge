@@ -66,20 +66,21 @@ export const ReportsPage: React.FC = () => {
 
     usePageIntent(applyReportsFilterIntent);
 
+    const reportDateRange = useMemo(() => getReportDateRange(filter), [filter]);
+
     const { filteredTransactions, filteredExpenses, periodDays } = useMemo(() => {
-        const range = getReportDateRange(filter);
         const firmFiltered = transactions.filter(t => {
-            const inPeriod = filterByDateRange([t], range).length > 0;
+            const inPeriod = filterByDateRange([t], reportDateRange).length > 0;
             const inFirm = firmFilter === 'all' || t.firmId === firmFilter;
             return inPeriod && inFirm;
         });
 
         return {
             filteredTransactions: firmFiltered,
-            filteredExpenses: filterByDateRange(expenses, range),
-            periodDays: range.periodDays,
+            filteredExpenses: filterByDateRange(expenses, reportDateRange),
+            periodDays: reportDateRange.periodDays,
         };
-    }, [transactions, expenses, filter, firmFilter]);
+    }, [transactions, expenses, reportDateRange, firmFilter]);
 
     const salesReport = useMemo(() => {
         const totalRevenue = filteredTransactions.reduce((sum, t) => sum + t.total, 0);
@@ -181,6 +182,31 @@ export const ReportsPage: React.FC = () => {
         return purchases.filter(p => p.firmId === firmFilter);
     }, [purchases, firmFilter]);
 
+    const filteredPurchases = useMemo(
+        () => filterByDateRange(firmPurchases, reportDateRange),
+        [firmPurchases, reportDateRange]
+    );
+
+    const suppliersById = useMemo(
+        () => new Map(suppliers.map(s => [s.id, s])),
+        [suppliers]
+    );
+
+    const firmsById = useMemo(
+        () => new Map(config.firms.map(f => [f.id, f])),
+        [config.firms]
+    );
+
+    const showMultiGstinWarning = useMemo(() => {
+        if (firmFilter !== 'all') return false;
+        const distinctGstins = new Set(
+            config.firms
+                .map(f => f.shopDetails.gstin?.trim().toUpperCase())
+                .filter((g): g is string => Boolean(g))
+        );
+        return distinctGstins.size > 1;
+    }, [firmFilter, config.firms]);
+
     const allFirmTransactions = useMemo(() => {
         if (firmFilter === 'all') return transactions;
         return transactions.filter(t => t.firmId === firmFilter);
@@ -233,8 +259,8 @@ export const ReportsPage: React.FC = () => {
     );
 
     const gstr3b = useMemo(
-        () => computeGstr3b(filteredTransactions, firmPurchases),
-        [filteredTransactions, firmPurchases]
+        () => computeGstr3b(filteredTransactions, filteredPurchases, { suppliersById, firmsById }),
+        [filteredTransactions, filteredPurchases, suppliersById, firmsById]
     );
 
     // Receivables Aging Analysis (legacy alias)
@@ -648,6 +674,11 @@ export const ReportsPage: React.FC = () => {
                     <h3 className="text-lg font-bold text-text-primary">GSTR-3B Summary</h3>
                     <button onClick={handleGSTR3BExport} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
                 </div>
+                {showMultiGstinWarning && (
+                    <div className="mb-4 rounded-lg bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 px-3 py-2 text-sm text-yellow-800 dark:text-yellow-200">
+                        GST returns must be filed separately per GSTIN. Select a single firm above before exporting GSTR-3B.
+                    </div>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                     <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
                     <ReportMetric label="Outward Tax" value={`${currencySymbol}${gstr3b.outwardTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-blue-600" />
@@ -658,6 +689,11 @@ export const ReportsPage: React.FC = () => {
                     <span>CGST out: {currencySymbol}{gstr3b.outwardCgst.toFixed(2)}</span>
                     <span>SGST out: {currencySymbol}{gstr3b.outwardSgst.toFixed(2)}</span>
                     <span>IGST out: {currencySymbol}{gstr3b.outwardIgst.toFixed(2)}</span>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-text-muted">
+                    <span>ITC CGST: {currencySymbol}{gstr3b.itcCgst.toFixed(2)}</span>
+                    <span>ITC SGST: {currencySymbol}{gstr3b.itcSgst.toFixed(2)}</span>
+                    <span>ITC IGST: {currencySymbol}{gstr3b.itcIgst.toFixed(2)}</span>
                 </div>
             </div>
 
