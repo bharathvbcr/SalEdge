@@ -1,4 +1,4 @@
-import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
+import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType, Firm } from '../types.ts';
 import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.ts';
 
 export type AgingBucket = {
@@ -117,12 +117,24 @@ export type HsnSummaryRow = {
 export function computeHsnSummary(
     transactions: Transaction[],
     productTypes: ProductType[],
-    defaultGstRate: number
+    defaultGstRate: number,
+    firms?: Firm[]
 ): HsnSummaryRow[] {
     const hsnMap: Record<string, HsnSummaryRow> = {};
+    const compositionFirmIds = new Set(
+        (firms ?? [])
+            .filter(f => f.financials?.taxRegime === 'Composition')
+            .map(f => f.id)
+    );
 
     transactions
-        .filter(t => (t.status === 'Paid' || t.status === 'Due') && t.type !== 'Return')
+        .filter(
+            t =>
+                (t.status === 'Paid' || t.status === 'Due') &&
+                t.type !== 'Return' &&
+                t.taxRegime !== 'Composition' &&
+                !compositionFirmIds.has(t.firmId)
+        )
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback) return;

@@ -1,5 +1,6 @@
-import { Transaction, Purchase } from '../types.ts';
+import { Transaction, Purchase, Firm, ProductType } from '../types.ts';
 import { roundPaise, splitTaxAmount } from '../indianGST.ts';
+import { computeHsnSummary } from './reports.ts';
 
 export type Gstr3bSummary = {
     outwardTaxable: number;
@@ -16,14 +17,64 @@ export type Gstr3bSummary = {
     nilRatedSupplies: number;
 };
 
+export type Cmp08Summary = {
+    firmId: string;
+    firmName: string;
+    gstin: string;
+    compositionRate: number;
+    grossOutwardTurnover: number;
+    salesReturns: number;
+    netOutwardTurnover: number;
+    taxPayable: number;
+    cgstPayable: number;
+    sgstPayable: number;
+    inputTaxCredit: number;
+    invoiceCount: number;
+    returnCount: number;
+};
+
+export type Gstr1ExportData = {
+    b2bData: Record<string, string | number>[];
+    b2csData: Record<string, string | number>[];
+    hsnData: Record<string, string | number>[];
+    cdnrData: Record<string, string | number>[];
+};
+
+function buildCompositionFirmIds(firms?: Firm[]): Set<string> {
+    const ids = new Set<string>();
+    if (!firms) return ids;
+    for (const firm of firms) {
+        if (firm.financials?.taxRegime === 'Composition') {
+            ids.add(firm.id);
+        }
+    }
+    return ids;
+}
+
+export function isCompositionTransaction(
+    t: Pick<Transaction, 'taxRegime' | 'firmId'>,
+    compositionFirmIds?: Set<string>
+): boolean {
+    if (t.taxRegime === 'Composition') return true;
+    if (compositionFirmIds && compositionFirmIds.has(t.firmId)) return true;
+    return false;
+}
+
 export function computeGstr3b(
     transactions: Transaction[],
-    purchases: Purchase[]
+    purchases: Purchase[],
+    firms?: Firm[]
 ): Gstr3bSummary {
+    const compositionFirmIds = buildCompositionFirmIds(firms);
+
     // Quotations never become supplies; Returns (credit notes) NET against
     // outward taxable supplies instead of being dropped entirely — dropping
     // them overstates the filed liability by the credit-note amount.
-    const billable = transactions.filter(t => t.status === 'Paid' || t.status === 'Due');
+    // Under Section 10(4) of the CGST Act, Composition supplies are excluded
+    // from GSTR-3B and reported via CMP-08 instead.
+    const billable = transactions.filter(
+        t => (t.status === 'Paid' || t.status === 'Due') && !isCompositionTransaction(t, compositionFirmIds)
+    );
 
     let outwardTaxable = 0;
     let outwardTax = 0;
@@ -50,7 +101,11 @@ export function computeGstr3b(
         }
     });
 
-    const receivedPurchases = purchases.filter(p => p.status === 'Received');
+    // Purchases belonging to Composition firms are ineligible for ITC under
+    // Section 10(4) of the CGST Act.
+    const receivedPurchases = purchases.filter(
+        p => p.status === 'Received' && !compositionFirmIds.has(p.firmId)
+    );
     let inputTaxCredit = 0;
     let itcCgst = 0;
     let itcSgst = 0;
@@ -87,6 +142,165 @@ export function computeGstr3b(
         exemptSupplies: 0,
         nilRatedSupplies: 0,
     };
+}
+
+export function computeCmp08(
+    transactions: Transaction[],
+    firm: Firm
+): Cmp08Summary {
+    const rate = firm.financials?.gstRate ?? 1;
+    if (firm.financials?.taxRegime !== 'Composition') {
+        return {
+            firmId: firm.id,
+            firmName: firm.shopDetails.name,
+            gstin: firm.shopDetails.gstin || '',
+            compositionRate: rate,
+            grossOutwardTurnover: 0,
+            salesReturns: 0,
+            netOutwardTurnover: 0,
+            taxPayable: 0,
+            cgstPayable: 0,
+            sgstPayable: 0,
+            inputTaxCredit: 0,
+            invoiceCount: 0,
+            returnCount: 0,
+        };
+    }
+
+    const billable = transactions.filter(
+        t => t.firmId === firm.id && (t.status === 'Paid' || t.status === 'Due')
+    );
+
+    let grossOutwardTurnover = 0;
+    let salesReturns = 0;
+    let invoiceCount = 0;
+    let returnCount = 0;
+
+    billable.forEach(t => {
+        const turnover = t.total - t.taxAmount;
+        if (t.type === 'Return') {
+            salesReturns += turnover;
+            returnCount++;
+        } else {
+            grossOutwardTurnover += turnover;
+            invoiceCount++;
+        }
+    });
+
+    const netOutwardTurnover = roundPaise(grossOutwardTurnover - salesReturns);
+    const taxableTurnover = Math.max(0, netOutwardTurnover);
+    const taxPayable = roundPaise(taxableTurnover * (rate / 100));
+    const split = splitTaxAmount(taxPayable, false);
+
+    return {
+        firmId: firm.id,
+        firmName: firm.shopDetails.name,
+        gstin: firm.shopDetails.gstin || '',
+        compositionRate: rate,
+        grossOutwardTurnover: roundPaise(grossOutwardTurnover),
+        salesReturns: roundPaise(salesReturns),
+        netOutwardTurnover,
+        taxPayable,
+        cgstPayable: split.cgst,
+        sgstPayable: split.sgst,
+        inputTaxCredit: 0,
+        invoiceCount,
+        returnCount,
+    };
+}
+
+export function buildGstr1ExportData(
+    transactions: Transaction[],
+    firms: Firm[],
+    productTypes: ProductType[],
+    defaultGstRate: number
+): Gstr1ExportData {
+    const compositionFirmIds = buildCompositionFirmIds(firms);
+    const regularBillable = transactions.filter(
+        t => (t.status === 'Paid' || t.status === 'Due') && !isCompositionTransaction(t, compositionFirmIds)
+    );
+
+    const salesTransactions = regularBillable.filter(t => t.type !== 'Return');
+    // Credit notes (CDNR / Table 9B): dropping them overstates filed
+    // liability — same defect class the GSTR-3B summary had.
+    const creditNotes = regularBillable.filter(t => t.type === 'Return');
+
+    // B2B - Invoices with customer GSTIN
+    const b2bData = salesTransactions.filter(t => t.customerGst).map(t => {
+        const firm = firms.find(f => f.id === t.firmId);
+        const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
+        const buyerStateCode = t.placeOfSupply || t.customerGst?.substring(0, 2) || sellerStateCode;
+        return {
+            'GSTIN of Recipient': t.customerGst || '',
+            'Receiver Name': t.customerName,
+            'Invoice Number': t.invoiceNumber || t.id,
+            'Invoice Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
+            'Invoice Value': t.total.toFixed(2),
+            'Place of Supply': buyerStateCode,
+            'Reverse Charge': 'N',
+            'Applicable % of Tax Rate': '',
+            'Invoice Type': 'Regular',
+            'E-Commerce GSTIN': '',
+            'Rate': firm?.financials.gstRate ?? defaultGstRate,
+            'Taxable Value': (t.total - t.taxAmount).toFixed(2),
+            'Cess Amount': '0',
+        };
+    });
+
+    // B2CS - B2C Small (without GSTIN, typically local sales < 2.5L per customer)
+    const b2csData = salesTransactions.filter(t => !t.customerGst).map(t => {
+        const firm = firms.find(f => f.id === t.firmId);
+        const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
+        const buyerStateCode = t.placeOfSupply || sellerStateCode;
+        const isInterstate = t.isInterstate ?? (sellerStateCode !== buyerStateCode);
+        return {
+            'Type': isInterstate ? 'OE' : 'INTR', // OE = Other State, INTR = Intrastate
+            'Place of Supply': buyerStateCode,
+            'Applicable % of Tax Rate': '',
+            'Rate': firm?.financials.gstRate ?? defaultGstRate,
+            'Taxable Value': (t.total - t.taxAmount).toFixed(2),
+            'Cess Amount': '0',
+            'E-Commerce GSTIN': '',
+        };
+    });
+
+    // HSN Summary - Reuse computeHsnSummary so GSTR-1 HSN matches on-screen HSN
+    // and never fabricates tax on Composition transactions.
+    const hsnRows = computeHsnSummary(salesTransactions, productTypes, defaultGstRate, firms);
+    const hsnData = hsnRows.map(h => ({
+        'HSN': h.hsn,
+        'Description': h.description,
+        'UQC': 'NOS',
+        'Total Quantity': h.qty,
+        'Total Value': h.totalValue.toFixed(2),
+        'Taxable Value': h.taxableValue.toFixed(2),
+        'Integrated Tax Amount': h.igst.toFixed(2),
+        'Central Tax Amount': h.cgst.toFixed(2),
+        'State/UT Tax Amount': h.sgst.toFixed(2),
+        'Cess Amount': '0',
+    }));
+
+    // CDNR — credit note rows carry NEGATIVE values so the filed totals
+    // net against the B2B/B2CS invoices they reverse.
+    const cdnrData = creditNotes.map(t => {
+        const firm = firms.find(f => f.id === t.firmId);
+        const sellerStateCode = firm?.shopDetails.gstin?.substring(0, 2) || '';
+        const buyerStateCode = t.placeOfSupply || sellerStateCode;
+        return {
+            'GSTIN of Recipient': t.customerGst || '',
+            'Receiver Name': t.customerName,
+            'Note Number': t.invoiceNumber || t.id,
+            'Note Date': new Date(t.date).toLocaleDateString('en-GB').replace(/\//g, '-'),
+            'Place of Supply': buyerStateCode,
+            'Note Type': 'Credit Note',
+            'Original Invoice No.': t.originalTransactionId || '',
+            'Rate': firm?.financials.gstRate ?? defaultGstRate,
+            'Taxable Value': (-(t.total - t.taxAmount)).toFixed(2),
+            'Cess Amount': '0',
+        };
+    });
+
+    return { b2bData, b2csData, hsnData, cdnrData };
 }
 
 export function downloadCSV(data: Record<string, unknown>[], filename: string): void {
@@ -166,4 +380,21 @@ export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): vo
         { Section: 'ITC SGST', TaxableValue: '', Tax: summary.itcSgst.toFixed(2) },
         { Section: '6.1 Net tax payable', TaxableValue: '', Tax: summary.netTaxPayable.toFixed(2) },
     ], `GSTR3B_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
+}
+
+export function exportCmp08Csv(summary: Cmp08Summary, periodLabel: string): void {
+    const halfRate = (summary.compositionRate / 2).toFixed(2);
+    downloadCSV([
+        { Field: 'Firm', Value: summary.firmName, Amount: '' },
+        { Field: 'GSTIN', Value: summary.gstin || 'N/A', Amount: '' },
+        { Field: 'Tax Regime', Value: `Composition (${summary.compositionRate}%)`, Amount: '' },
+        { Field: 'Outward Supplies (Gross Turnover)', Value: `${summary.invoiceCount} invoices`, Amount: summary.grossOutwardTurnover.toFixed(2) },
+        { Field: 'Less: Sales Returns', Value: `${summary.returnCount} returns`, Amount: (-summary.salesReturns).toFixed(2) },
+        { Field: 'Net Outward Turnover', Value: 'Table 3.1', Amount: summary.netOutwardTurnover.toFixed(2) },
+        { Field: `Composition Tax Payable (@ ${summary.compositionRate}%)`, Value: 'CGST + SGST', Amount: summary.taxPayable.toFixed(2) },
+        { Field: `CGST Payable (@ ${halfRate}%)`, Value: 'Central Tax', Amount: summary.cgstPayable.toFixed(2) },
+        { Field: `SGST Payable (@ ${halfRate}%)`, Value: 'State/UT Tax', Amount: summary.sgstPayable.toFixed(2) },
+        { Field: 'Input Tax Credit (ITC)', Value: 'Ineligible u/s 10(4) CGST Act', Amount: '0.00' },
+        { Field: 'Net Tax Payable (Cash)', Value: 'Table 3.3', Amount: summary.taxPayable.toFixed(2) },
+    ], `CMP08_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
 }
