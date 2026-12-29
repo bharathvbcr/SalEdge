@@ -25,7 +25,7 @@ type DailyCloseSectionProps = {
 };
 
 export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter }) => {
-    const { transactions, expenses, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
+    const { transactions, expenses, purchases, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
     const { defaultFirm } = useConfig();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
 
@@ -38,8 +38,8 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
     const [showConfirm, setShowConfirm] = useState(false);
 
     const dayBook = useMemo(
-        () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers),
-        [transactions, expenses, closeDate, firmFilter, paymentVouchers]
+        () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases),
+        [transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases]
     );
 
     const existingClose = useMemo(
@@ -149,7 +149,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
             </div>
 
             <p className="text-xs text-text-muted mb-4">
-                Expected cash = cash received (sales, udhaar receipts) minus cash expenses, adjusted for bank deposits/withdrawals (Contra).
+                Expected cash = cash received (sales, udhaar receipts) minus cash expenses and cash supplier purchases, adjusted for bank deposits/withdrawals (Contra).
             </p>
 
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
