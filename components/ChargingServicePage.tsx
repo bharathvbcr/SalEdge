@@ -60,7 +60,9 @@ export const ChargingServicePage: React.FC = () => {
     const handleUpdateStatus = (jobId: string, newStatus: ServiceJobStatus) => {
         const job = serviceJobs.find(j => j.id === jobId);
         if (job) {
-            if (newStatus === ServiceJobStatus.COMPLETED && !job.chargeAmount) {
+            if (newStatus === ServiceJobStatus.DELIVERED) {
+                handleDeliver(job);
+            } else if (newStatus === ServiceJobStatus.COMPLETED && (job.chargeAmount === undefined || job.chargeAmount === null)) {
                 setJobToSetCharge(job); // Prompt for charge before marking as complete
             } else {
                 updateServiceJob({ ...job, status: newStatus });
