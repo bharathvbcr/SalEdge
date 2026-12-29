@@ -681,7 +681,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         const { taxAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
         const splits = splitTaxAmount(taxAmount, false);
 
-        addTransaction({
+        const created = addTransaction({
             firmId,
             type: 'Sale',
             date: new Date().toISOString(),
@@ -701,6 +701,11 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             status: 'Paid',
             notes: 'Mobile quick sale',
         });
+        if (!created) {
+            hapticError();
+            playScanErrorBeep();
+            return;
+        }
 
         clearSaleQueue();
         setSaleQueue([]);

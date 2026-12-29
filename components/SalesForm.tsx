@@ -42,8 +42,8 @@ interface SalesFormProps {
     transactionToReturn?: Transaction | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>) => void;
-    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => void;
+    onAddSale: (sale: Omit<Transaction, 'id'>) => boolean;
+    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => boolean;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
     onStepChange?: (step: WizardStep) => void;
@@ -598,6 +598,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleUpdateCart = (itemId: string, field: string, value: unknown) => {
         setCart(prev => prev.map(item => {
             if (item.itemId !== itemId) return item;
+            if (field === 'serialNumbers' && item.isSerialUnit) return item;
             const updatedItem = { ...item };
             if (field.startsWith('discount.')) {
                 const [, subField] = field.split('.');
@@ -731,12 +732,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
+        const saved = transactionToEdit
+            ? onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
+            : onAddSale(saleData as Omit<Transaction, 'id'>);
+        if (!saved) return;
         clearSaleDraft();
         if (finalPayments.length > 0) {
             saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
         }
-        if (transactionToEdit) onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
-        else onAddSale(saleData as Omit<Transaction, 'id'>);
     };
 
     const handleConfirmSave = () => {

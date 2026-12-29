@@ -16,6 +16,7 @@ export const CartItemCard: React.FC<{
     const hasSerialError = showValidation && !item.isCustom && item.serialNumbers.some(s => !s.trim());
 
     const handleSerialNumberChange = (index: number, value: string) => {
+        if (item.isSerialUnit) return;
         const newSerials = [...item.serialNumbers];
         newSerials[index] = value;
         onUpdate(item.itemId, 'serialNumbers', newSerials);
@@ -140,11 +141,12 @@ export const CartItemCard: React.FC<{
                             <input
                                 key={index}
                                 type="text"
-                                disabled={readOnly}
+                                disabled={readOnly || item.isSerialUnit}
                                 placeholder={`Serial #${index + 1} ${showValidation ? '(Required)' : ''}`}
                                 value={serial}
                                 onChange={e => handleSerialNumberChange(index, e.target.value)}
                                 className={`form-input text-sm ${showValidation && !serial.trim() ? 'has-error' : ''}`}
+                                title={item.isSerialUnit ? 'Serial number is locked to the selected inventory unit' : undefined}
                             />
                         ))}
                     </div>
