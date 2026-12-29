@@ -163,8 +163,9 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
-        const created = addTransaction(saleData);
+    const handleAddSale = async (saleData: Omit<Transaction, 'id'>) => {
+        const created = await addTransaction(saleData);
+        if (!created) return;
         setFormOpen(false);
         setTransactionToReturn(null);
         refreshQueueCount();
@@ -178,8 +179,9 @@ export const SalesPage: React.FC = () => {
         }
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
+        const ok = await updateTransaction(originalTransaction, updatedSaleData);
+        if (!ok) return;
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);

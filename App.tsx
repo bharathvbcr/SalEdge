@@ -16,7 +16,14 @@ import { NotificationProvider } from './context/NotificationContext.tsx';
 import { LockScreen } from './components/LockScreen.tsx';
 import { ForcePasswordChange } from './components/ForcePasswordChange.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { setStorageConflictHandler, setStorageSaveHandlers, setStorageHydrationHandler } from './hooks/useApiStorage.tsx';
+import {
+    setStorageConflictHandler,
+    setStorageConflictDialogHandler,
+    setStorageSaveHandlers,
+    setStorageHydrationHandler,
+    type StorageConflictDialogPayload,
+} from './hooks/useApiStorage.tsx';
+import { Modal, ModalHeader, ModalFooter } from './components/Modal.tsx';
 import { HydrationWarningBanner } from './components/HydrationWarningBanner.tsx';
 import { AppHeader } from './components/AppHeader.tsx';
 import { LoadingScreen, PageLoadingFallback } from './components/LoadingSpinner.tsx';
@@ -213,18 +220,90 @@ const AuthenticatedApp: React.FC = () => {
 
 const StorageConflictBridge: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
+    const [conflictDialog, setConflictDialog] = useState<StorageConflictDialogPayload | null>(null);
+    const [isRetrying, setIsRetrying] = useState(false);
+
     useEffect(() => {
         setStorageConflictHandler(msg => addToast(msg, 'warning'));
+        setStorageConflictDialogHandler(payload => setConflictDialog(payload));
         setStorageSaveHandlers({
             onError: msg => addToast(msg, 'error'),
             onRecovered: () => addToast('Connection restored — all changes saved.', 'success'),
         });
         return () => {
             setStorageConflictHandler(null);
+            setStorageConflictDialogHandler(null);
             setStorageSaveHandlers({ onError: null, onRecovered: null });
         };
     }, [addToast]);
-    return <>{children}</>;
+
+    const handleRetry = async () => {
+        if (!conflictDialog?.onRetry || isRetrying) return;
+        const retryFn = conflictDialog.onRetry;
+        setIsRetrying(true);
+        setConflictDialog(null);
+        try {
+            await retryFn();
+        } finally {
+            setIsRetrying(false);
+        }
+    };
+
+    return (
+        <>
+            {children}
+            {conflictDialog && (
+                <Modal
+                    onClose={() => setConflictDialog(null)}
+                    size="md"
+                    ariaLabel={conflictDialog.title}
+                >
+                    <ModalHeader
+                        title={conflictDialog.title}
+                        subtitle={
+                            conflictDialog.isConflict
+                                ? 'Latest server state has been loaded to prevent overwriting another device.'
+                                : 'Your changes were not saved to the server.'
+                        }
+                        onClose={() => setConflictDialog(null)}
+                    />
+                    <div className="p-6 space-y-4">
+                        <p className="text-sm text-text-primary">{conflictDialog.message}</p>
+                        {conflictDialog.conflicts && conflictDialog.conflicts.length > 0 && (
+                            <ul className="space-y-2 rounded-lg bg-bg-secondary p-3 border border-border-color">
+                                {conflictDialog.conflicts.map((c, idx) => (
+                                    <li key={`${c.entityId}-${idx}`} className="text-xs text-text-secondary">
+                                        <span className="font-mono font-semibold text-text-primary">{c.entityId}</span>
+                                        {': '}
+                                        {c.reason}
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    </div>
+                    <ModalFooter>
+                        {conflictDialog.onRetry && (
+                            <button
+                                type="button"
+                                onClick={() => void handleRetry()}
+                                disabled={isRetrying}
+                                className="btn-primary"
+                            >
+                                {isRetrying ? 'Retrying…' : 'Retry'}
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setConflictDialog(null)}
+                            className="btn-secondary"
+                        >
+                            Dismiss
+                        </button>
+                    </ModalFooter>
+                </Modal>
+            )}
+        </>
+    );
 };
 
 const App: React.FC = () => {

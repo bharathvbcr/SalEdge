@@ -1,16 +1,40 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
 import { api, ApiError } from '../utils/api.ts';
+import type { ConflictItem } from '../utils/dataPatchTypes.ts';
 
 type ConflictHandler = (message: string) => void;
 type SaveErrorHandler = (message: string, key: string) => void;
 type SaveRecoveredHandler = () => void;
 
+export interface StorageConflictDialogPayload {
+    title: string;
+    message: string;
+    conflicts?: ConflictItem[];
+    isConflict?: boolean;
+    onRetry?: () => Promise<void> | void;
+}
+
+type ConflictDialogHandler = (payload: StorageConflictDialogPayload) => void;
+
 let globalConflictHandler: ConflictHandler | null = null;
+let globalConflictDialogHandler: ConflictDialogHandler | null = null;
 let globalSaveErrorHandler: SaveErrorHandler | null = null;
 let globalSaveRecoveredHandler: SaveRecoveredHandler | null = null;
 
 export function setStorageConflictHandler(handler: ConflictHandler | null): void {
     globalConflictHandler = handler;
+}
+
+export function setStorageConflictDialogHandler(handler: ConflictDialogHandler | null): void {
+    globalConflictDialogHandler = handler;
+}
+
+export function reportStorageConflict(payload: StorageConflictDialogPayload): void {
+    if (globalConflictDialogHandler) {
+        globalConflictDialogHandler(payload);
+    } else {
+        globalConflictHandler?.(payload.message);
+    }
 }
 
 export function setStorageSaveHandlers(handlers: {
@@ -78,7 +102,10 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
-function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean] {
+function useApiStorage<T>(
+    key: string,
+    initialValue: T
+): [T, Dispatch<SetStateAction<T>>, boolean, (data: T, version: number) => void] {
     const [storedValue, setStoredValue] = useState<T>(initialValue);
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
@@ -86,12 +113,14 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     const suppressNextSave = useRef(false);
     const versionRef = useRef<number | undefined>(undefined);
 
-    // One in-flight/queued write at a time; retries replace the queue.
+    // One in-flight/queued write at a time; overlapping edits coalesce into
+    // pendingValueRef and flush sequentially after the in-flight PUT finishes.
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const attemptRef = useRef(0);
     const hasFailedSaveRef = useRef(false);
     const writingRef = useRef(false);
+    const pendingValueRef = useRef<{ hasPending: boolean; value: T }>({ hasPending: false, value: initialValue });
 
     const clearTimers = useCallback(() => {
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -104,18 +133,35 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
     /** Replace local state from the server without triggering an echo-write. */
     const adoptServerValue = useCallback((data: T, version: number) => {
-        suppressNextSave.current = true;
+        clearTimers();
+        pendingValueRef.current.hasPending = false;
+        attemptRef.current = 0;
         versionRef.current = version;
-        setStoredValue(data);
-    }, []);
+        suppressNextSave.current = true;
+        setStoredValue(prev => {
+            if (Object.is(prev, data)) {
+                suppressNextSave.current = false;
+                return prev;
+            }
+            return data;
+        });
+        const channel = getSyncChannel();
+        channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
+    }, [clearTimers, key]);
 
-    const handleConflict = useCallback(async () => {
+    const handleConflict = useCallback(async (err?: ApiError) => {
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
+        if (err && err.conflictData !== undefined && typeof err.conflictVersion === 'number') {
+            adoptServerValue(err.conflictData as T, err.conflictVersion);
+            return;
+        }
         try {
             const fresh = await api.refetchData<T>(key);
             if (fresh) adoptServerValue(fresh.data, fresh.version);
         } catch { /* ignore */ }
     }, [key, adoptServerValue]);
+
+    const flushPendingRef = useRef<() => void>(() => {});
 
     const attemptSave = useCallback((value: T): Promise<boolean> => {
         writingRef.current = true;
@@ -132,12 +178,17 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                     hasFailedSaveRef.current = false;
                     globalSaveRecoveredHandler?.();
                 }
+
+                if (pendingValueRef.current.hasPending) {
+                    flushPendingRef.current();
+                }
                 return true;
             })
             .catch(err => {
                 writingRef.current = false;
                 if (err instanceof ApiError && err.status === 409) {
-                    void handleConflict();
+                    pendingValueRef.current.hasPending = false;
+                    void handleConflict(err);
                     return true; // conflict resolved via reload; stop retrying
                 }
                 throw err;
@@ -162,6 +213,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
         retryTimerRef.current = setTimeout(() => {
             retryTimerRef.current = null;
+            if (writingRef.current) {
+                pendingValueRef.current = { hasPending: true, value };
+                return;
+            }
             attemptSave(value)
                 .then(() => { attemptRef.current = 0; })
                 .catch(() => {
@@ -171,15 +226,29 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         }, RETRY_DELAYS_MS[attempt]);
     }, [attemptSave, key]);
 
+    const flushPending = useCallback(() => {
+        if (writingRef.current || !pendingValueRef.current.hasPending) return;
+        const nextValue = pendingValueRef.current.value;
+        pendingValueRef.current.hasPending = false;
+        attemptSave(nextValue).catch(() => scheduleRetry(nextValue));
+    }, [attemptSave, scheduleRetry]);
+
+    flushPendingRef.current = flushPending;
+
     const persist = useCallback((value: T) => {
         clearTimers();
         attemptRef.current = 0;
+        pendingValueRef.current = { hasPending: true, value };
+
+        // Serialize behind any in-flight PUT so two requests never send the
+        // same versionRef and trigger self-conflicts.
+        if (writingRef.current) return;
 
         saveTimerRef.current = setTimeout(() => {
             saveTimerRef.current = null;
-            attemptSave(value).catch(() => scheduleRetry(value));
+            flushPending();
         }, 400);
-    }, [attemptSave, scheduleRetry, clearTimers]);
+    }, [flushPending, clearTimers]);
 
     // -----------------------------------------------------------------------
     // Load: single shared bulk hydration request seeds value + OCC version.
@@ -236,7 +305,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     // whenever another tab broadcasts a newer version (cross-tab).
     // -----------------------------------------------------------------------
     const refreshIfStale = useCallback(async () => {
-        if (!isReady.current || writingRef.current || saveTimerRef.current || retryTimerRef.current) return;
+        if (!isReady.current || writingRef.current || saveTimerRef.current || retryTimerRef.current || pendingValueRef.current.hasPending) return;
         try {
             const fresh = await api.refetchData<T>(key);
             if (fresh && versionRef.current !== undefined && fresh.version > versionRef.current) {
@@ -279,7 +348,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return () => api.invalidateHydration();
     }, []);
 
-    return [storedValue, setStoredValue, isLoading];
+    return [storedValue, setStoredValue, isLoading, adoptServerValue];
 }
 
 export default useApiStorage;

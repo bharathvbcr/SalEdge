@@ -18,7 +18,7 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
     const [newQuantity, setNewQuantity] = useState(item.stock.toString());
     const [reason, setReason] = useState('');
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!reason.trim()) {
             addToast('A reason for the adjustment is required.', 'warning');
@@ -29,8 +29,8 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
             addToast('Serial-tracked batteries can only be in stock (1) or sold (0).', 'warning');
             return;
         }
-        adjustStock(item.id, qty, reason);
-        onClose();
+        const ok = await adjustStock(item.id, qty, reason);
+        if (ok) onClose();
     };
 
     return (
