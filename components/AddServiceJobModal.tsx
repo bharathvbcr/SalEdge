@@ -5,39 +5,67 @@
 
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { ServiceJob } from '../types.ts';
+import { PaymentMethod, ServiceJob } from '../types.ts';
 import { IconShieldCheck } from './icons.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-import { useAppData } from '../context/AppDataContext.tsx';
+import { StandbyCheckoutInput, useAppData } from '../context/AppDataContext.tsx';
+import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts';
+import { getAvailableStandbyBatteries } from '../utils/standbyPool.ts';
 
 interface AddServiceJobModalProps {
     onClose: () => void;
-    onAdd: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
+    onAdd: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>, standbyCheckout?: StandbyCheckoutInput) => ServiceJob | null;
 }
 
 export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose, onAdd }) => {
-    const { transactions, warrantyLogs } = useAppData();
+    const { transactions, warrantyLogs, standbyBatteries, serviceJobs } = useAppData();
+    const { defaultFirm } = useConfig();
+    const currency = defaultFirm?.financials.currencySymbol || '₹';
     const { addToast } = useToast();
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<any[]>([]);
     const [showDropdown, setShowDropdown] = useState(false);
     const [warrantyAlert, setWarrantyAlert] = useState<{ type: 'valid' | 'expired' | 'info', message: string } | null>(null);
 
+    const defaultEstDate = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
     const [formData, setFormData] = useState({
         customerName: '',
         customerPhone: '',
         vehicleDetails: '',
         issueDescription: '',
-        estimatedCompletionDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+        estimatedCompletionDate: defaultEstDate,
         assignedTo: '',
         priority: 'Medium' as 'Low' | 'Medium' | 'High',
-        loanerItemDetails: '',
-        loanerStatus: 'Given' as 'Given' | 'Returned',
         isWarrantyClaim: false,
         warrantyCompany: '',
     });
+
+    const [selectedStandbyId, setSelectedStandbyId] = useState('');
+    const [standbyDeposit, setStandbyDeposit] = useState('0');
+    const [standbyDailyRate, setStandbyDailyRate] = useState('0');
+    const [standbyPaymentMethod, setStandbyPaymentMethod] = useState<PaymentMethod>('Cash');
+    const [standbyExpectedReturn, setStandbyExpectedReturn] = useState(defaultEstDate);
+
+    const availableStandbyUnits = useMemo(
+        () => getAvailableStandbyBatteries(standbyBatteries, serviceJobs),
+        [standbyBatteries, serviceJobs]
+    );
+
+    const handleStandbySelect = (unitId: string) => {
+        setSelectedStandbyId(unitId);
+        const unit = availableStandbyUnits.find(u => u.id === unitId);
+        if (unit) {
+            setStandbyDeposit(String(unit.defaultDeposit));
+            setStandbyDailyRate(String(unit.defaultDailyRentalRate));
+            setStandbyExpectedReturn(formData.estimatedCompletionDate || defaultEstDate);
+        } else {
+            setStandbyDeposit('0');
+            setStandbyDailyRate('0');
+        }
+    };
 
     const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
 
@@ -124,9 +152,6 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         }
         
         const jobData: any = { ...formData };
-        if (!jobData.loanerItemDetails) {
-            delete jobData.loanerStatus;
-        }
         
         if (formData.isWarrantyClaim) {
             jobData.warrantyClaim = {
@@ -138,8 +163,20 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         delete jobData.isWarrantyClaim;
         delete jobData.warrantyCompany;
 
-        onAdd(jobData);
-        onClose();
+        const standbyCheckout: StandbyCheckoutInput | undefined = selectedStandbyId
+            ? {
+                standbyBatteryId: selectedStandbyId,
+                expectedReturnDate: standbyExpectedReturn || formData.estimatedCompletionDate || defaultEstDate,
+                depositAmount: Math.max(0, Number(standbyDeposit) || 0),
+                depositPaymentMethod: standbyPaymentMethod,
+                dailyRentalRate: Math.max(0, Number(standbyDailyRate) || 0),
+            }
+            : undefined;
+
+        const created = onAdd(jobData, standbyCheckout);
+        if (created) {
+            onClose();
+        }
     };
 
     return (
@@ -192,9 +229,69 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                          </div>
                          <div className="form-group md:col-span-2"><label>Assigned To</label><input type="text" name="assignedTo" value={formData.assignedTo} onChange={handleInputChange} /></div>
                          
-                         <div className="form-group md:col-span-2 border-t border-border-color pt-2 mt-2">
-                             <label className="text-blue-500 font-semibold">Standby Battery (Loaner)</label>
-                             <input type="text" name="loanerItemDetails" value={formData.loanerItemDetails} onChange={handleInputChange} placeholder="e.g. Exide 100Ah (Old) - S/N 123" />
+                         <div className="form-group md:col-span-2 border-t border-border-color pt-3 mt-2 space-y-3">
+                             <label className="text-blue-600 dark:text-blue-400 font-semibold">Standby Battery (Loaner Pool)</label>
+                             <select
+                                 name="standbyBatteryId"
+                                 value={selectedStandbyId}
+                                 onChange={e => handleStandbySelect(e.target.value)}
+                             >
+                                 <option value="">No standby battery issued</option>
+                                 {availableStandbyUnits.map(unit => (
+                                     <option key={unit.id} value={unit.id}>
+                                         {unit.serialNumber} — {unit.label} ({unit.capacity}) · Deposit {currency}{unit.defaultDeposit}
+                                     </option>
+                                 ))}
+                             </select>
+                             {availableStandbyUnits.length === 0 && (
+                                 <p className="text-xs text-text-muted">
+                                     No available standby units in the pool. Add units in the Standby Pool tab to issue loaners.
+                                 </p>
+                             )}
+                             {selectedStandbyId && (
+                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-status-blue-bg border border-status-blue-text/20">
+                                     <div className="form-group mb-0">
+                                         <label>Refundable Deposit ({currency})</label>
+                                         <input
+                                             type="number"
+                                             min="0"
+                                             step="1"
+                                             value={standbyDeposit}
+                                             onChange={e => setStandbyDeposit(e.target.value)}
+                                         />
+                                     </div>
+                                     <div className="form-group mb-0">
+                                         <label>Deposit Payment Method</label>
+                                         <select
+                                             value={standbyPaymentMethod}
+                                             onChange={e => setStandbyPaymentMethod(e.target.value as PaymentMethod)}
+                                         >
+                                             <option value="Cash">Cash</option>
+                                             <option value="UPI">UPI</option>
+                                             <option value="Card">Card</option>
+                                             <option value="Bank Transfer">Bank Transfer</option>
+                                         </select>
+                                     </div>
+                                     <div className="form-group mb-0">
+                                         <label>Daily Rental Rate ({currency}/day)</label>
+                                         <input
+                                             type="number"
+                                             min="0"
+                                             step="1"
+                                             value={standbyDailyRate}
+                                             onChange={e => setStandbyDailyRate(e.target.value)}
+                                         />
+                                     </div>
+                                     <div className="form-group mb-0">
+                                         <label>Expected Return Date</label>
+                                         <input
+                                             type="date"
+                                             value={standbyExpectedReturn}
+                                             onChange={e => setStandbyExpectedReturn(e.target.value)}
+                                         />
+                                     </div>
+                                 </div>
+                             )}
                          </div>
 
                          <div className="form-group md:col-span-2 pt-2">

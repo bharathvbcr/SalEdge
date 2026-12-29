@@ -1,11 +1,17 @@
 
-import React, { useState } from 'react';
-import { ServiceJob, ServiceJobStatus, WarrantyLog } from '../types.ts';
-import { IconDownload } from './icons.tsx';
+import React, { useState, useMemo } from 'react';
+import { PaymentMethod, ServiceJob, ServiceJobStatus } from '../types.ts';
+import { IconDownload, IconAlertTriangle } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { useAppData } from '../context/AppDataContext.tsx';
+import { StandbyReturnInput, useAppData } from '../context/AppDataContext.tsx';
 import { generateWarrantyClaimPdf } from '../utils/warrantyClaimPdf.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { StandbyReturnModal } from './StandbyReturnModal.tsx';
+import {
+    getAvailableStandbyBatteries,
+    hasActiveLoaner,
+    isStandbyLoanerOverdue,
+} from '../utils/standbyPool.ts';
 
 interface ServiceJobDetailModalProps {
     job: ServiceJob;
@@ -15,9 +21,34 @@ interface ServiceJobDetailModalProps {
 
 export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ job, onClose, onUpdate }) => {
     const { defaultFirm, config } = useConfig();
-    const { warrantyLogs } = useAppData();
+    const currency = defaultFirm?.financials.currencySymbol || '₹';
+    const { warrantyLogs, standbyBatteries, serviceJobs, assignStandbyToJob, settleStandbyReturn } = useAppData();
     const [isEditing, setIsEditing] = useState(false);
     const [formData, setFormData] = useState<ServiceJob>(job);
+    const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
+
+    // State for assigning a pool standby battery during edit mode
+    const [assignStandbyId, setAssignStandbyId] = useState('');
+    const [assignDeposit, setAssignDeposit] = useState('0');
+    const [assignDailyRate, setAssignDailyRate] = useState('0');
+    const [assignMethod, setAssignMethod] = useState<PaymentMethod>('Cash');
+    const [assignExpectedReturn, setAssignExpectedReturn] = useState(
+        job.estimatedCompletionDate?.split('T')[0] || new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+    );
+
+    const availableStandbyUnits = useMemo(
+        () => getAvailableStandbyBatteries(standbyBatteries, serviceJobs, formData.id),
+        [standbyBatteries, serviceJobs, formData.id]
+    );
+
+    const handleSelectAssignStandby = (unitId: string) => {
+        setAssignStandbyId(unitId);
+        const unit = availableStandbyUnits.find(u => u.id === unitId);
+        if (unit) {
+            setAssignDeposit(String(unit.defaultDeposit));
+            setAssignDailyRate(String(unit.defaultDailyRentalRate));
+        }
+    };
 
     const linkedWarranty = warrantyLogs.find(w => w.id === formData.warrantyClaim?.warrantyLogId);
 
@@ -38,8 +69,35 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     };
 
     const handleSave = () => {
-        onUpdate(formData);
+        const nextJob: ServiceJob = {
+            ...formData,
+            chargeAmount: formData.chargeAmount !== undefined && String(formData.chargeAmount) !== ''
+                ? Number(formData.chargeAmount)
+                : undefined,
+        };
+        onUpdate(nextJob);
+        if (!nextJob.standbyLoaner && assignStandbyId) {
+            const assigned = assignStandbyToJob(nextJob.id, {
+                standbyBatteryId: assignStandbyId,
+                expectedReturnDate: assignExpectedReturn,
+                depositAmount: Math.max(0, Number(assignDeposit) || 0),
+                depositPaymentMethod: assignMethod,
+                dailyRentalRate: Math.max(0, Number(assignDailyRate) || 0),
+            });
+            if (assigned) {
+                setFormData(assigned);
+                setAssignStandbyId('');
+            }
+        }
         setIsEditing(false);
+    };
+
+    const handleStandbyReturnConfirm = (input: StandbyReturnInput) => {
+        const updated = settleStandbyReturn(input);
+        if (updated) {
+            setFormData(updated);
+            setIsReturnModalOpen(false);
+        }
     };
 
     const handleGenerateClaimPdf = () => {
@@ -67,6 +125,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     );
 
     return (
+        <>
         <Modal onClose={onClose} size="lg" ariaLabel={`Job Details: ${job.id}`}>
             <ModalHeader title={`Job Details: ${job.id}`} onClose={onClose} />
 
@@ -87,12 +146,106 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                                 <option value="High">High</option>
                             </select>
                             <input type="number" name="chargeAmount" value={formData.chargeAmount || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Charge Amount" />
-                            <div className="col-span-2 grid grid-cols-2 gap-4 border-t border-border-color pt-2 mt-2">
-                                <input type="text" name="loanerItemDetails" value={formData.loanerItemDetails || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Loaner Details" />
-                                <select name="loanerStatus" value={formData.loanerStatus || 'Given'} onChange={handleInputChange} className="form-input col-span-1">
-                                    <option value="Given">Given</option>
-                                    <option value="Returned">Returned</option>
-                                </select>
+                            <div className="col-span-2 border-t border-border-color pt-3 mt-2 space-y-3">
+                                <p className="text-xs font-bold uppercase text-blue-600 dark:text-blue-400">Standby Battery (Loaner Pool)</p>
+                                {formData.standbyLoaner ? (
+                                    <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-status-blue-bg border border-status-blue-text/20">
+                                        <div className="col-span-2 text-sm">
+                                            <span className="font-bold">{formData.standbyLoaner.label}</span> · <span className="font-mono">{formData.standbyLoaner.serialNumber}</span>
+                                            <span className="ml-2 text-xs px-2 py-0.5 rounded bg-bg-secondary font-semibold">
+                                                Deposit: {currency}{formData.standbyLoaner.depositAmount} ({formData.standbyLoaner.depositStatus})
+                                            </span>
+                                        </div>
+                                        {hasActiveLoaner(formData) && (
+                                            <>
+                                                <div>
+                                                    <label className="text-xs text-text-muted block mb-1">Expected Return Date</label>
+                                                    <input
+                                                        type="date"
+                                                        value={formData.standbyLoaner.expectedReturnDate?.split('T')[0] || ''}
+                                                        onChange={e => setFormData(prev => ({
+                                                            ...prev,
+                                                            standbyLoaner: prev.standbyLoaner ? { ...prev.standbyLoaner, expectedReturnDate: e.target.value } : undefined,
+                                                        }))}
+                                                        className="form-input"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="text-xs text-text-muted block mb-1">Daily Rental Rate ({currency})</label>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        value={formData.standbyLoaner.dailyRentalRate}
+                                                        onChange={e => setFormData(prev => ({
+                                                            ...prev,
+                                                            standbyLoaner: prev.standbyLoaner ? { ...prev.standbyLoaner, dailyRentalRate: Math.max(0, Number(e.target.value) || 0) } : undefined,
+                                                        }))}
+                                                        className="form-input"
+                                                    />
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <>
+                                        {formData.loanerItemDetails && (
+                                            <div className="grid grid-cols-2 gap-3 p-2.5 rounded bg-bg-tertiary border border-border-color">
+                                                <div>
+                                                    <label className="text-xs text-text-muted block mb-1">Legacy Loaner Record</label>
+                                                    <p className="text-sm font-medium text-text-primary">{formData.loanerItemDetails}</p>
+                                                </div>
+                                                <div>
+                                                    <label className="text-xs text-text-muted block mb-1">Legacy Status</label>
+                                                    <select name="loanerStatus" value={formData.loanerStatus || 'Given'} onChange={handleInputChange} className="form-input">
+                                                        <option value="Given">Given</option>
+                                                        <option value="Returned">Returned</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+                                        )}
+                                        {formData.status !== ServiceJobStatus.DELIVERED && (
+                                            <div className="space-y-3">
+                                                <select
+                                                    value={assignStandbyId}
+                                                    onChange={e => handleSelectAssignStandby(e.target.value)}
+                                                    className="form-input"
+                                                >
+                                                    <option value="">Assign available standby from pool...</option>
+                                                    {availableStandbyUnits.map(u => (
+                                                        <option key={u.id} value={u.id}>
+                                                            {u.serialNumber} — {u.label} ({u.capacity}) · Deposit {currency}{u.defaultDeposit}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                {assignStandbyId && (
+                                                    <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-status-blue-bg border border-status-blue-text/20">
+                                                        <div>
+                                                            <label className="text-xs text-text-muted block mb-1">Deposit ({currency})</label>
+                                                            <input type="number" min="0" value={assignDeposit} onChange={e => setAssignDeposit(e.target.value)} className="form-input" />
+                                                        </div>
+                                                        <div>
+                                                            <label className="text-xs text-text-muted block mb-1">Payment Method</label>
+                                                            <select value={assignMethod} onChange={e => setAssignMethod(e.target.value as PaymentMethod)} className="form-input">
+                                                                <option value="Cash">Cash</option>
+                                                                <option value="UPI">UPI</option>
+                                                                <option value="Card">Card</option>
+                                                                <option value="Bank Transfer">Bank Transfer</option>
+                                                            </select>
+                                                        </div>
+                                                        <div>
+                                                            <label className="text-xs text-text-muted block mb-1">Daily Rate ({currency})</label>
+                                                            <input type="number" min="0" value={assignDailyRate} onChange={e => setAssignDailyRate(e.target.value)} className="form-input" />
+                                                        </div>
+                                                        <div>
+                                                            <label className="text-xs text-text-muted block mb-1">Expected Return</label>
+                                                            <input type="date" value={assignExpectedReturn} onChange={e => setAssignExpectedReturn(e.target.value)} className="form-input" />
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                    </>
+                                )}
                             </div>
                             <div className="col-span-2 border-t border-border-color pt-4 mt-2 space-y-3">
                                 <label className="flex items-center gap-2 text-sm font-semibold">
@@ -132,9 +285,73 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                              {renderField("Est. Completion", formData.estimatedCompletionDate ? new Date(formData.estimatedCompletionDate).toLocaleDateString() : 'N/A')}
                             <div className="col-span-2">{renderField("Issue", formData.issueDescription)}</div>
                             {formData.chargeAmount && renderField("Charge Amount", `${defaultFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount}`)}
-                            {formData.loanerItemDetails && (
+                            {formData.standbyLoaner ? (
+                                <div className="col-span-2 p-3 bg-status-blue-bg rounded-lg border border-status-blue-text/20 space-y-2">
+                                    <div className="flex flex-wrap justify-between items-center gap-2">
+                                        <p className="text-xs font-semibold text-status-blue-text uppercase">Standby Battery (Pool)</p>
+                                        <div className="flex items-center gap-2">
+                                            {isStandbyLoanerOverdue(formData) && (
+                                                <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-status-red-bg text-status-red-text">
+                                                    <IconAlertTriangle className="h-3.5 w-3.5" /> Overdue
+                                                </span>
+                                            )}
+                                            <span className={`text-xs font-bold px-2 py-0.5 rounded ${formData.loanerStatus === 'Returned' ? 'bg-green-200 text-green-800' : 'bg-amber-100 text-amber-800'}`}>
+                                                {formData.loanerStatus || 'Given'}
+                                            </span>
+                                            <span className={`text-xs font-bold px-2 py-0.5 rounded ${
+                                                formData.standbyLoaner.depositStatus === 'Refunded'
+                                                    ? 'bg-status-green-bg text-status-green-text'
+                                                    : formData.standbyLoaner.depositStatus === 'Forfeited'
+                                                        ? 'bg-status-red-bg text-status-red-text'
+                                                        : 'bg-status-blue-bg text-status-blue-text'
+                                            }`}>
+                                                Deposit: {formData.standbyLoaner.depositStatus}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <p className="text-text-primary text-sm font-semibold">
+                                        {formData.standbyLoaner.label} · <span className="font-mono">{formData.standbyLoaner.serialNumber}</span>
+                                        {formData.standbyLoaner.capacity ? ` (${formData.standbyLoaner.capacity})` : ''}
+                                    </p>
+                                    <div className="grid grid-cols-2 gap-2 text-xs text-text-secondary">
+                                        <div>Checked out: <strong>{new Date(formData.standbyLoaner.checkoutDate).toLocaleDateString()}</strong></div>
+                                        <div>Expected return: <strong>{new Date(formData.standbyLoaner.expectedReturnDate).toLocaleDateString()}</strong></div>
+                                        <div>Deposit collected: <strong>{currency}{formData.standbyLoaner.depositAmount.toLocaleString('en-IN')} ({formData.standbyLoaner.depositPaymentMethod})</strong></div>
+                                        <div>Daily rate: <strong>{currency}{formData.standbyLoaner.dailyRentalRate}/day</strong></div>
+                                        {formData.standbyLoaner.returnedDate && (
+                                            <div>Returned on: <strong>{new Date(formData.standbyLoaner.returnedDate).toLocaleDateString()} ({formData.standbyLoaner.returnCondition})</strong></div>
+                                        )}
+                                        {formData.standbyLoaner.rentalFeeCharged ? (
+                                            <div>Rental charged: <strong>{currency}{formData.standbyLoaner.rentalFeeCharged}</strong></div>
+                                        ) : null}
+                                        {formData.standbyLoaner.damageDeduction ? (
+                                            <div>Damage deduction: <strong>{currency}{formData.standbyLoaner.damageDeduction}</strong></div>
+                                        ) : null}
+                                        {formData.standbyLoaner.depositAppliedToService ? (
+                                            <div>Applied to service: <strong>{currency}{formData.standbyLoaner.depositAppliedToService}</strong></div>
+                                        ) : null}
+                                        {formData.standbyLoaner.depositStatus === 'Refunded' && (
+                                            <div>Refunded: <strong>{currency}{(formData.standbyLoaner.depositRefundedAmount ?? 0).toLocaleString('en-IN')}{formData.standbyLoaner.refundPaymentMethod ? ` (${formData.standbyLoaner.refundPaymentMethod})` : ''}</strong></div>
+                                        )}
+                                        {formData.standbyLoaner.forfeitureReason && (
+                                            <div className="col-span-2 text-negative">Forfeiture reason: <strong>{formData.standbyLoaner.forfeitureReason}</strong></div>
+                                        )}
+                                    </div>
+                                    {hasActiveLoaner(formData) && (
+                                        <div className="pt-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsReturnModalOpen(true)}
+                                                className="btn-success px-3 py-1.5 text-xs font-semibold"
+                                            >
+                                                Return Standby & Settle Deposit
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : formData.loanerItemDetails && (
                                 <div className="col-span-2 p-2 bg-blue-50 dark:bg-blue-900/20 rounded border border-blue-100 dark:border-blue-800">
-                                    <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 uppercase">Standby Battery</p>
+                                    <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 uppercase">Standby Battery (Legacy)</p>
                                     <div className="flex justify-between items-center">
                                         <p className="text-text-primary text-sm">{formData.loanerItemDetails}</p>
                                         <span className={`text-xs font-bold px-2 py-0.5 rounded ${formData.loanerStatus === 'Returned' ? 'bg-green-200 text-green-800' : 'bg-red-100 text-red-800'}`}>
@@ -178,5 +395,14 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                     </div>
                 </ModalFooter>
         </Modal>
+        {isReturnModalOpen && formData.standbyLoaner && (
+            <StandbyReturnModal
+                job={formData}
+                markDelivered={false}
+                onConfirm={handleStandbyReturnConfirm}
+                onClose={() => setIsReturnModalOpen(false)}
+            />
+        )}
+    </>
     );
 };

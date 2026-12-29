@@ -15,6 +15,7 @@ import { appendAuditLog } from './audit.js';
 const ALLOWED_KEYS = new Set([
     'inventory',
     'scrapInventory',
+    'standbyBatteries',
     'serviceJobs',
     'transactions',
     'warrantyLogs',
