@@ -1,3 +1,5 @@
+mod keychain;
+
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -197,6 +199,13 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
     let cwd = app_dir(handle)?;
     let data_dir = handle.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+    }
+
+    let keychain_bridge = keychain::start_keychain_bridge();
 
     let db_path = data_dir.join("bsms.sqlite");
     let server_entry = if cfg!(debug_assertions) {
@@ -231,6 +240,12 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
             "DATABASE_PATH",
             db_path.to_string_lossy().into_owned(),
         );
+
+    if let Some(bridge) = keychain_bridge {
+        command
+            .env("BSMS_KEYCHAIN_URL", bridge.url)
+            .env("BSMS_KEYCHAIN_TOKEN", bridge.token);
+    }
 
     command.spawn().map_err(|e| {
         format!(

@@ -1,3 +1,4 @@
+import path from 'path';
 import { Request, Response } from 'express';
 import {
     getData,
@@ -156,7 +157,8 @@ export function resetDataHandler(req: Request, res: Response): void {
 
 export async function createBackupHandler(req: Request, res: Response): Promise<void> {
     try {
-        const file = await backupDatabase();
+        const fullPath = await backupDatabase();
+        const file = path.basename(fullPath);
         appendAuditLog({
             userId: req.user?.userId,
             username: req.user?.username ?? 'unknown',

@@ -11,6 +11,7 @@ import {
 import { checkSemanticLayerHealth } from '../services/ai/semanticLayerClient.js';
 import { getActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
 import { getSecret } from './secrets.js';
+import { UrlValidationError, validateOllamaBaseUrl } from '../security/urlValidation.js';
 import crypto from 'crypto';
 
 // Vision extraction is expensive; identical re-scans ("Re-extract", repeat
@@ -44,16 +45,19 @@ function getAiSettings(body: { aiSettings?: AiSettings }): AiSettings {
     if (!settings) {
         throw new Error('AI settings are required.');
     }
-    // Client-supplied credentials are never trusted — the Gemini key lives
-    // server-side (_secrets store or env). See applyStoredSecret below.
-    return { ...settings, geminiApiKey: undefined };
+    // Client-supplied credentials and semanticLayerUrl overrides are never trusted.
+    return { ...settings, geminiApiKey: undefined, semanticLayerUrl: undefined };
 }
 
-function resolveSettingsSecure(body: { aiSettings?: AiSettings }) {
+async function resolveSettingsSecure(body: { aiSettings?: AiSettings }) {
     const resolved = resolveAiSettings(getAiSettings(body));
-    const stored = getSecret('geminiApiKey');
+    const stored = await getSecret('geminiApiKey');
+    const ollamaBaseUrl = resolved.provider === 'ollama'
+        ? await validateOllamaBaseUrl(resolved.ollamaBaseUrl)
+        : resolved.ollamaBaseUrl;
     return {
         ...resolved,
+        ollamaBaseUrl,
         geminiApiKey: stored ?? (process.env.GEMINI_API_KEY?.trim() || undefined),
     };
 }
@@ -83,7 +87,7 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
             return;
         }
 
-        const resolved = resolveSettingsSecure(req.body);
+        const resolved = await resolveSettingsSecure(req.body);
         if (!assertAiEnabled(resolved, res)) return;
 
         const key = cacheKey(image);
@@ -99,6 +103,10 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         storeCachedExtraction(key, result);
         res.json(result);
     } catch (err) {
+        if (err instanceof UrlValidationError) {
+            res.status(400).json({ error: err.message });
+            return;
+        }
         console.error('AI extract-purchase-invoice error:', err);
         res.status(500).json({ error: 'Invoice extraction failed. Check AI settings and connectivity.' });
     }
@@ -117,7 +125,7 @@ export async function insightsHandler(req: Request, res: Response): Promise<void
             return;
         }
 
-        const resolved = resolveSettingsSecure(req.body);
+        const resolved = await resolveSettingsSecure(req.body);
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
@@ -125,6 +133,10 @@ export async function insightsHandler(req: Request, res: Response): Promise<void
         const result = await provider.generateInsights(businessSnapshot, periodLabel);
         res.json({ ...result, generatedAt: new Date().toISOString() });
     } catch (err) {
+        if (err instanceof UrlValidationError) {
+            res.status(400).json({ error: err.message });
+            return;
+        }
         console.error('AI insights error:', err);
         res.status(500).json({ error: 'Insights generation failed. Check AI settings and connectivity.' });
     }
@@ -132,7 +144,7 @@ export async function insightsHandler(req: Request, res: Response): Promise<void
 
 export async function testConnectionHandler(req: Request, res: Response): Promise<void> {
     try {
-        const resolved = resolveSettingsSecure(req.body);
+        const resolved = await resolveSettingsSecure(req.body);
         if (!resolved.enabled) {
             res.json({ ok: false, message: 'AI assistant is disabled. Enable it in Settings first.' });
             return;
@@ -146,6 +158,10 @@ export async function testConnectionHandler(req: Request, res: Response): Promis
         const result = await provider.testConnection();
         res.json(result);
     } catch (err) {
+        if (err instanceof UrlValidationError) {
+            res.status(400).json({ ok: false, error: err.message, message: err.message });
+            return;
+        }
         console.error('AI test-connection error:', err);
         res.json({ ok: false, message: err instanceof Error ? err.message : 'Connection test failed.' });
     }
@@ -154,22 +170,25 @@ export async function testConnectionHandler(req: Request, res: Response): Promis
 export async function semanticStatusHandler(req: Request, res: Response): Promise<void> {
     try {
         const settings = (req.body as { aiSettings?: AiSettings }).aiSettings;
-        const resolved = settings ? resolveAiSettings(settings) : {
-            semanticLayerEnabled: false,
-            semanticLayerUrl: getActiveSemanticLayerUrl(),
-        } as ReturnType<typeof resolveAiSettings>;
+        const activeUrl = getActiveSemanticLayerUrl();
+        const resolved = settings
+            ? resolveAiSettings({ ...settings, semanticLayerUrl: undefined })
+            : {
+                semanticLayerEnabled: false,
+                semanticLayerUrl: activeUrl,
+            } as ReturnType<typeof resolveAiSettings>;
 
         if (!resolved.semanticLayerEnabled) {
             res.json({
                 enabled: false,
                 available: false,
-                url: resolved.semanticLayerUrl,
+                url: activeUrl,
                 message: 'Smart caching applies only when Ollama is the AI provider.',
             });
             return;
         }
 
-        const health = await checkSemanticLayerHealth(resolved.semanticLayerUrl);
+        const health = await checkSemanticLayerHealth(activeUrl);
         res.json({
             enabled: true,
             available: health.available,
@@ -191,11 +210,13 @@ export async function ollamaModelsHandler(req: Request, res: Response): Promise<
             provider: 'ollama',
         });
 
+        const validatedBaseUrl = await validateOllamaBaseUrl(resolved.ollamaBaseUrl);
+
         // Settings refresh should see newly pulled models, not a stale 30s cache.
-        clearOllamaModelCache(resolved.ollamaBaseUrl);
-        const available = await fetchOllamaModelNames(resolved.ollamaBaseUrl);
+        clearOllamaModelCache(validatedBaseUrl);
+        const available = await fetchOllamaModelNames(validatedBaseUrl);
         const models = await resolveOllamaModels({
-            baseUrl: resolved.ollamaBaseUrl,
+            baseUrl: validatedBaseUrl,
             visionModel: resolved.ollamaVisionModel,
             textModel: resolved.ollamaTextModel,
         });
@@ -211,6 +232,10 @@ export async function ollamaModelsHandler(req: Request, res: Response): Promise<
             },
         });
     } catch (err) {
+        if (err instanceof UrlValidationError) {
+            res.status(400).json({ error: err.message, available: [] });
+            return;
+        }
         console.error('AI ollama-models error:', err);
         res.status(502).json({
             error: 'Could not reach Ollama. Verify it is running at the configured URL.',
@@ -245,13 +270,17 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
             return;
         }
 
-        const resolved = resolveSettingsSecure(req.body);
+        const resolved = await resolveSettingsSecure(req.body);
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
         const result = await provider.chat(messages, businessSnapshot, actionContext);
         res.json(result);
     } catch (err) {
+        if (err instanceof UrlValidationError) {
+            res.status(400).json({ error: err.message });
+            return;
+        }
         console.error('AI chat error:', err);
         res.status(500).json({ error: 'Chat request failed. Check AI settings and connectivity.' });
     }

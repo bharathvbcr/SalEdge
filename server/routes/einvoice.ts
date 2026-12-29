@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { getSecret } from './secrets.js';
+import { UrlValidationError, validateGspUrl } from '../security/urlValidation.js';
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
@@ -10,11 +11,22 @@ const ACK_NO_REGEX = /^\d{1,15}$/;
  * reach the browser. Failures are returned loudly — no mock fallback here.
  */
 async function proxyGsp(req: Request, res: Response, path: string, validate: (payload: Record<string, unknown>) => string | null): Promise<void> {
-    const apiKey = getSecret('eInvoiceApiKey');
-    const gspUrl = getSecret('eInvoiceGspUrl');
+    const apiKey = await getSecret('eInvoiceApiKey');
+    const gspUrl = await getSecret('eInvoiceGspUrl');
 
     if (!apiKey || !gspUrl) {
         res.status(400).json({ error: 'E-invoice is not configured. Set the GSP URL and API key in Settings.' });
+        return;
+    }
+
+    try {
+        await validateGspUrl(gspUrl);
+    } catch (err) {
+        if (err instanceof UrlValidationError) {
+            res.status(400).json({ error: err.message });
+            return;
+        }
+        res.status(400).json({ error: 'Invalid GSP endpoint URL.' });
         return;
     }
 
@@ -33,6 +45,7 @@ async function proxyGsp(req: Request, res: Response, path: string, validate: (pa
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ transaction }),
+            redirect: 'error',
             signal: AbortSignal.timeout(30_000),
         });
 

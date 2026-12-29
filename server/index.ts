@@ -27,6 +27,7 @@ import {
 } from './routes/data.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
+import { initSecretStore, migrateLegacySecretsFromDb } from './services/secretStore.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
 import {
@@ -228,6 +229,9 @@ function listenServer(createServer: () => Server, port: number): Promise<Server>
 let activeServer: Server | null = null;
 
 async function startServer() {
+    await initSecretStore();
+    await migrateLegacySecretsFromDb();
+
     listeningPort = await resolveApiPort();
     if (!isServingBuiltFrontend) {
         writeDevRuntime({ apiPort: listeningPort, frontendPort: getDevFrontendPort() });

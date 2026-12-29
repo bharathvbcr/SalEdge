@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './passwords.js';
 
-const DATA_DIR = process.env.BSMS_DATA_DIR
+export const DATA_DIR = process.env.BSMS_DATA_DIR
     ? path.resolve(process.env.BSMS_DATA_DIR)
     : path.resolve(process.cwd(), 'data');
 const DB_PATH = process.env.DATABASE_PATH || path.join(DATA_DIR, 'bsms.sqlite');
@@ -11,6 +11,23 @@ const LEGACY_STORE_PATH = path.join(DATA_DIR, 'store.json');
 export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const MAX_BACKUPS = 10;
 const MAX_SNAPSHOTS = 5;
+
+export function ensureSecureDir(dirPath: string): void {
+    if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    }
+    try {
+        fs.chmodSync(dirPath, 0o700);
+    } catch { /* best-effort on non-POSIX filesystems */ }
+}
+
+export function ensureSecureFile(filePath: string): void {
+    try {
+        if (fs.existsSync(filePath)) {
+            fs.chmodSync(filePath, 0o600);
+        }
+    } catch { /* best-effort on non-POSIX filesystems */ }
+}
 
 export interface DbUser {
     id: number;
@@ -32,13 +49,18 @@ interface LegacyStoreFile {
 let db: Database.Database;
 
 export function initDb(): void {
-    if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+    ensureSecureDir(DATA_DIR);
+    const dbDir = path.dirname(DB_PATH);
+    if (!fs.existsSync(dbDir)) {
+        fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
     }
 
     db = new Database(DB_PATH);
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
+    ensureSecureFile(DB_PATH);
+    ensureSecureFile(`${DB_PATH}-wal`);
+    ensureSecureFile(`${DB_PATH}-shm`);
 
     db.exec(`
         CREATE TABLE IF NOT EXISTS users (
@@ -313,6 +335,32 @@ export function clearAllData(): void {
     db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
 }
 
+/** Reads legacy plaintext `_secrets` row from `app_data` for one-time startup migration. */
+export function readLegacySecretsRow(): Record<string, string> | null {
+    const row = db.prepare('SELECT value FROM app_data WHERE key = ?').get('_secrets') as
+        | { value: string }
+        | undefined;
+    if (!row) return null;
+    try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const result: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim()) {
+                result[k] = v.trim();
+            }
+        }
+        return result;
+    } catch {
+        return {};
+    }
+}
+
+/** Removes the legacy `_secrets` row from `app_data` so SQLite and backups contain zero secret rows. */
+export function deleteLegacySecretsRow(): void {
+    db.prepare('DELETE FROM app_data WHERE key = ?').run('_secrets');
+}
+
 // ---------------------------------------------------------------------------
 // Server-side append-only audit trail
 // ---------------------------------------------------------------------------
@@ -362,11 +410,12 @@ export function listAuditLogs(limit: number, offset: number): Record<string, unk
  * Returns the absolute backup file path.
  */
 export async function backupDatabase(label = 'manual'): Promise<string> {
-    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    ensureSecureDir(BACKUP_DIR);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const dest = path.join(BACKUP_DIR, `bsms-${stamp}-${label}.sqlite`);
 
     await db.backup(dest);
+    ensureSecureFile(dest);
     pruneBackups();
     return dest;
 }

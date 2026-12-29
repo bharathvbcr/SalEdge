@@ -84,7 +84,7 @@ export const SettingsPage: React.FC = () => {
         setCreatingBackup(true);
         try {
             const { file } = await api.createBackup();
-            addToast(`Backup created: ${file.split('/').pop()}`, 'success');
+            addToast(`Backup created: ${file}`, 'success');
             const { backups: list } = await api.listBackups();
             setBackups(list);
         } catch (err) {
@@ -733,7 +733,7 @@ export const SettingsPage: React.FC = () => {
                     </SettingsSection>
 
                     {isAdmin && (
-                        <SettingsSection title="Data & Backups" description="Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown.">
+                        <SettingsSection title="Data & Backups" description="Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown. API keys and GSP credentials are intentionally excluded from SQLite backups and must be re-entered when restoring on a new machine.">
                             <div className="flex items-center justify-between gap-4">
                                 <p className="text-sm text-text-muted">{backups.length === 0 ? 'No server backups yet.' : `${backups.length} backup file(s) on disk.`}</p>
                                 <button onClick={handleCreateBackup} disabled={creatingBackup} className="btn-primary btn-sm disabled:opacity-50">

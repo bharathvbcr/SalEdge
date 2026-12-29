@@ -4,6 +4,7 @@ import { parseJsonFromText, parseChatResponseText, validateInsights, validatePur
 import { buildChatRagChunks, buildInsightsRagChunks } from './ragChunks.js';
 import { checkSemanticLayerHealth, semanticLayerQuery } from './semanticLayerClient.js';
 import { clearOllamaModelCache, isVisionCapableModel, resolveOllamaModels, type ResolvedOllamaModels } from './ollamaModels.js';
+import { validateOllamaBaseUrl } from '../../security/urlValidation.js';
 import type { AiProvider, ResolvedAiSettings } from './types.js';
 
 interface OllamaChatResponse {
@@ -20,10 +21,12 @@ async function ollamaChat(
     messages: { role: string; content: string; images?: string[] }[],
     options?: { jsonFormat?: boolean },
 ): Promise<string> {
+    const validatedBaseUrl = await validateOllamaBaseUrl(baseUrl);
     const hasImages = messages.some(m => m.images && m.images.length > 0);
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
+    const res = await fetch(`${validatedBaseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        redirect: 'error',
         // Bound generation so a wedged model load can't hang API requests.
         signal: AbortSignal.timeout(hasImages ? VISION_TIMEOUT_MS : CHAT_TIMEOUT_MS),
         body: JSON.stringify({

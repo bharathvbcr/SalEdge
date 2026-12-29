@@ -2,6 +2,7 @@
  * Dynamic Ollama model discovery and task-aware selection.
  * Queries GET {baseUrl}/api/tags instead of relying on hardcoded model names.
  */
+import { validateOllamaBaseUrl } from '../../security/urlValidation.js';
 
 export interface OllamaModelEntry {
     name: string;
@@ -87,13 +88,14 @@ export function isCompletionCapableModel(name: string, capabilities?: string[]):
 }
 
 export async function fetchOllamaModels(baseUrl: string): Promise<OllamaModelEntry[]> {
-    const normalized = normalizeBaseUrl(baseUrl);
+    const normalized = await validateOllamaBaseUrl(baseUrl);
     const cached = cache.get(normalized);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
         return cached.models;
     }
 
     const res = await fetch(`${normalized}/api/tags`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(8000),
     });
 

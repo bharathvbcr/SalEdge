@@ -1,21 +1,11 @@
 import { Request, Response } from 'express';
-import { getData, setData } from '../db.js';
+import { getSecretStore, KNOWN_SECRET_NAMES } from '../services/secretStore.js';
+import { UrlValidationError, validateGspUrl } from '../security/urlValidation.js';
 
-const SECRET_NAMES = new Set(['geminiApiKey', 'eInvoiceApiKey', 'eInvoiceGspUrl']);
-const SECRETS_KEY = '_secrets';
+const SECRET_NAMES = new Set<string>(KNOWN_SECRET_NAMES);
 
-type SecretsMap = Record<string, string>;
-
-function readSecrets(): SecretsMap {
-    return (getData<SecretsMap>(SECRETS_KEY)?.value) || {};
-}
-
-function writeSecrets(map: SecretsMap): void {
-    setData(SECRETS_KEY, map);
-}
-
-export function getSecret(name: string): string | undefined {
-    const value = readSecrets()[name];
+export async function getSecret(name: string): Promise<string | undefined> {
+    const value = await getSecretStore().get(name);
     return value && value.trim() ? value.trim() : undefined;
 }
 
@@ -25,7 +15,7 @@ function mask(value: string): string {
 }
 
 /** Admin-only: store a server-side secret. Values never leave the server again unmasked. */
-export function putSecretHandler(req: Request, res: Response): void {
+export async function putSecretHandler(req: Request, res: Response): Promise<void> {
     const { name } = req.params;
     if (!SECRET_NAMES.has(name)) {
         res.status(400).json({ error: `Unknown secret name. Allowed: ${[...SECRET_NAMES].join(', ')}` });
@@ -38,29 +28,52 @@ export function putSecretHandler(req: Request, res: Response): void {
         return;
     }
 
-    const secrets = readSecrets();
-    if (!value.trim()) {
-        delete secrets[name];
-    } else {
-        secrets[name] = value.trim();
+    const trimmed = value.trim();
+    if (name === 'eInvoiceGspUrl' && trimmed) {
+        try {
+            await validateGspUrl(trimmed);
+        } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message });
+                return;
+            }
+            throw err;
+        }
     }
-    writeSecrets(secrets);
 
-    res.json({
-        ok: true,
-        configured: Object.fromEntries([...SECRET_NAMES].map(n => [n, !!secrets[n]])),
-    });
+    try {
+        const store = getSecretStore();
+        if (!trimmed) {
+            await store.delete(name);
+        } else {
+            await store.set(name, trimmed);
+        }
+
+        const secrets = await store.getAll();
+        res.json({
+            ok: true,
+            configured: Object.fromEntries([...SECRET_NAMES].map(n => [n, !!secrets[n]])),
+        });
+    } catch (err) {
+        console.error('[secrets] Failed to persist secret:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to store secret' });
+    }
 }
 
 /** Admin-only: which secrets are configured, masked — never raw values. */
-export function listSecretsHandler(_req: Request, res: Response): void {
-    const secrets = readSecrets();
-    res.json({
-        configured: Object.fromEntries(
-            [...SECRET_NAMES].map(n => [
-                n,
-                { set: !!secrets[n], preview: secrets[n] ? mask(secrets[n]) : null },
-            ])
-        ),
-    });
+export async function listSecretsHandler(_req: Request, res: Response): Promise<void> {
+    try {
+        const secrets = await getSecretStore().getAll();
+        res.json({
+            configured: Object.fromEntries(
+                [...SECRET_NAMES].map(n => [
+                    n,
+                    { set: !!secrets[n], preview: secrets[n] ? mask(secrets[n]) : null },
+                ])
+            ),
+        });
+    } catch (err) {
+        console.error('[secrets] Failed to read secrets:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to read secrets' });
+    }
 }
