@@ -10,6 +10,7 @@ import {
 } from '../services/ai/index.js';
 import { checkSemanticLayerHealth } from '../services/ai/semanticLayerClient.js';
 import { getActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
+import { validateChatResponse } from '../services/ai/jsonUtils.js';
 import { getSecret } from './secrets.js';
 import crypto from 'crypto';
 
@@ -249,7 +250,8 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
-        const result = await provider.chat(messages, businessSnapshot, actionContext);
+        const rawResult = await provider.chat(messages, businessSnapshot, actionContext);
+        const result = validateChatResponse(rawResult, actionContext);
         res.json(result);
     } catch (err) {
         console.error('AI chat error:', err);

@@ -170,14 +170,14 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
                         rag_chunks: buildChatRagChunks(snapshot, actionContext, messages),
                         system_prompt: CHAT_SYSTEM,
                     });
-                    return parseChatResponseText(result.response);
+                    return parseChatResponseText(result.response, actionContext);
                 },
                 async () => {
                     const prompt = buildChatPrompt(snapshot, actionContext, messages);
                     const text = await ollamaChat(baseUrl, models.textModel, [
                         { role: 'user', content: prompt },
                     ], { jsonFormat: true });
-                    return parseChatResponseText(text);
+                    return parseChatResponseText(text, actionContext);
                 },
                 'chat',
             );

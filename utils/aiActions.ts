@@ -25,7 +25,13 @@ import { REPORT_PERIOD_LABELS, type ReportPeriod } from './reportPeriods.ts';
 export interface ResolvedParty {
     partyId: string;
     partyName: string;
+    phone?: string;
 }
+
+export type PartyResolutionResult =
+    | { status: 'matched'; party: ResolvedParty }
+    | { status: 'ambiguous'; candidates: ResolvedParty[] }
+    | { status: 'none'; candidates: [] };
 
 export interface AiActionDeps {
     onNavigate: (page: Page) => void;
@@ -40,42 +46,79 @@ function normalizeName(name: string): string {
     return name.trim().toLowerCase();
 }
 
+function collectLocalParties(
+    partyType: 'Customer' | 'Supplier',
+    suppliers: Supplier[],
+    transactions: Transaction[],
+): ResolvedParty[] {
+    if (partyType === 'Supplier') {
+        return suppliers.map(s => ({
+            partyId: s.id,
+            partyName: s.name,
+            phone: s.phone || undefined,
+        }));
+    }
+
+    const customers = new Map<string, ResolvedParty>();
+    transactions.forEach(t => {
+        if (t.customerName && t.customerName !== 'Walk-in') {
+            const id = `${t.customerName}|${t.customerPhone || ''}`;
+            if (!customers.has(id)) {
+                customers.set(id, {
+                    partyId: id,
+                    partyName: t.customerName,
+                    phone: t.customerPhone || undefined,
+                });
+            }
+        }
+    });
+    return Array.from(customers.values());
+}
+
 export function resolveParty(
     partyType: 'Customer' | 'Supplier',
     partyName: string,
     suppliers: Supplier[],
     transactions: Transaction[],
-): ResolvedParty | null {
-    const query = normalizeName(partyName);
-    if (!query) return null;
+    partyId?: string,
+): PartyResolutionResult {
+    const pool = collectLocalParties(partyType, suppliers, transactions);
 
-    if (partyType === 'Supplier') {
-        const exact = suppliers.find(s => normalizeName(s.name) === query);
-        if (exact) return { partyId: exact.id, partyName: exact.name };
-        const partial = suppliers.find(s =>
-            normalizeName(s.name).includes(query) || query.includes(normalizeName(s.name)),
-        );
-        if (partial) return { partyId: partial.id, partyName: partial.name };
-        return null;
+    // 1. Exact partyId match first (ignore scrubbed cloud IDs ending in '|')
+    const trimmedId = partyId?.trim();
+    if (trimmedId && !trimmedId.endsWith('|')) {
+        const byId = pool.find(p => p.partyId === trimmedId);
+        if (byId) return { status: 'matched', party: byId };
     }
 
-    const customers = new Map<string, { name: string; phone: string }>();
-    transactions.forEach(t => {
-        if (t.customerName && t.customerName !== 'Walk-in') {
-            const id = `${t.customerName}|${t.customerPhone || ''}`;
-            if (!customers.has(id)) {
-                customers.set(id, { name: t.customerName, phone: t.customerPhone || '' });
-            }
-        }
+    const fallbackName = !partyName.trim() && trimmedId?.endsWith('|')
+        ? trimmedId.slice(0, -1)
+        : partyName;
+    const query = normalizeName(fallbackName);
+    if (!query) return { status: 'none', candidates: [] };
+
+    // 2. Exact name matches (case-insensitive)
+    const exactMatches = pool.filter(p => normalizeName(p.partyName) === query);
+    if (exactMatches.length === 1) {
+        return { status: 'matched', party: exactMatches[0] };
+    }
+    if (exactMatches.length > 1) {
+        return { status: 'ambiguous', candidates: exactMatches };
+    }
+
+    // 3. Partial matches — return all candidates when ambiguous
+    const partialMatches = pool.filter(p => {
+        const name = normalizeName(p.partyName);
+        return name.includes(query) || query.includes(name);
     });
-
-    for (const [id, customer] of customers) {
-        const name = normalizeName(customer.name);
-        if (name === query || name.includes(query) || query.includes(name)) {
-            return { partyId: id, partyName: customer.name };
-        }
+    if (partialMatches.length === 1) {
+        return { status: 'matched', party: partialMatches[0] };
     }
-    return null;
+    if (partialMatches.length > 1) {
+        return { status: 'ambiguous', candidates: partialMatches };
+    }
+
+    return { status: 'none', candidates: [] };
 }
 
 function toIsoDate(date?: string): string {
@@ -102,6 +145,7 @@ function voucherPrefillFromAction(
     return {
         voucherType: action.voucherType,
         partyType: action.partyType,
+        partyId: action.partyId,
         partyName: action.partyName,
         amount: action.amount,
         method: action.method,
@@ -113,6 +157,10 @@ function voucherPrefillFromAction(
 
 export function isWriteAction(action: AiChatAction): boolean {
     return action.type === 'add_expense' || action.type === 'add_payment_voucher';
+}
+
+export function isNavigationAction(action: AiChatAction): boolean {
+    return !isWriteAction(action);
 }
 
 export function formatActionSummary(action: AiChatAction, currencySymbol = '₹'): string {
@@ -152,6 +200,8 @@ export interface ExecuteAiActionResult {
     ok: boolean;
     message?: string;
     needsPartyResolution?: boolean;
+    ambiguousParties?: ResolvedParty[];
+    navigated?: boolean;
 }
 
 export function executeAiAction(action: AiChatAction, deps: AiActionDeps): ExecuteAiActionResult {
@@ -160,7 +210,7 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
     switch (action.type) {
         case 'navigate':
             onNavigate(action.page);
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'add_expense':
             addExpense({
@@ -170,37 +220,49 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
                 amount: action.amount,
                 method: action.method || 'Cash',
             });
-            return { ok: true };
+            return { ok: true, navigated: false };
 
         case 'add_payment_voucher': {
-            const party = resolveParty(action.partyType, action.partyName, suppliers, transactions);
-            if (!party) {
-                return { ok: false, needsPartyResolution: true, message: `Could not find ${action.partyType.toLowerCase()} "${action.partyName}".` };
+            const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId);
+            if (resolution.status === 'ambiguous') {
+                return {
+                    ok: false,
+                    needsPartyResolution: true,
+                    ambiguousParties: resolution.candidates,
+                    message: `Multiple ${action.partyType.toLowerCase()}s match "${action.partyName}". Select the exact party before confirming.`,
+                };
+            }
+            if (resolution.status === 'none') {
+                return {
+                    ok: false,
+                    needsPartyResolution: true,
+                    message: `Could not find ${action.partyType.toLowerCase()} "${action.partyName}".`,
+                };
             }
             addPaymentVoucher({
                 date: toIsoDate(action.date),
                 type: action.voucherType,
                 firmId: defaultFirmId,
                 partyType: action.partyType,
-                partyId: party.partyId,
-                partyName: party.partyName,
+                partyId: resolution.party.partyId,
+                partyName: resolution.party.partyName,
                 amount: action.amount,
                 method: action.method || 'Cash',
                 referenceNumber: action.referenceNumber,
                 notes: action.notes,
             });
-            return { ok: true };
+            return { ok: true, navigated: false };
         }
 
         case 'open_expense_form':
             requestOpenExpenseForm(expensePrefillFromAction(action));
             onNavigate('Expenses');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'open_voucher_form':
             requestOpenVoucherForm(action.voucherType, voucherPrefillFromAction(action));
             onNavigate('Banking');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'open_sale':
             if (action.customerName) {
@@ -214,22 +276,22 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
             }
             requestOpenSale();
             onNavigate('Sales');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'open_service_job':
             requestOpenServiceJob();
             onNavigate('Charging Services');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'inventory_search':
             requestInventorySearch({ query: action.query, lowStockOnly: action.lowStockOnly });
             onNavigate('Products');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'warranty_search':
             requestWarrantySearch(action.query);
             onNavigate('Warranty');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         case 'reports_filter': {
             const prefill: ReportsFilterPrefill = {};
@@ -237,13 +299,13 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
             if (action.firmId) prefill.firmId = action.firmId;
             requestReportsFilter(prefill);
             onNavigate('Reports');
-            return { ok: true };
+            return { ok: true, navigated: true };
         }
 
         case 'view_receipt':
             requestViewReceipt(action.transactionId);
             onNavigate('Sales');
-            return { ok: true };
+            return { ok: true, navigated: true };
 
         default:
             return { ok: false, message: 'Unsupported action.' };

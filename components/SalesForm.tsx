@@ -209,8 +209,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 if (customerPrefill.vehicleModel) setVehicleModel(customerPrefill.vehicleModel);
                 if (customerPrefill.saleCategory) setSaleCategory(customerPrefill.saleCategory);
                 setWizardStep(1);
-            }
-            if (draft && draft.cart.length > 0) {
+                const lastMethod = getLastPaymentMethod();
+                setPayments([{ id: Date.now(), method: lastMethod, amount: 0 }]);
+            } else if (draft && draft.cart.length > 0) {
                 draftLoaded.current = true;
                 setSelectedFirmId(draft.selectedFirmId);
                 setSaleDate(draft.saleDate);

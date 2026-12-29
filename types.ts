@@ -497,10 +497,16 @@ export interface AiInsightsResult {
     suggestedActions: string[];
 }
 
+export interface RejectedAiAction {
+    type: string;
+    reason: string;
+}
+
 export interface AiChatMessage {
     role: 'user' | 'assistant';
     content: string;
     actions?: AiChatAction[];
+    rejectedActions?: RejectedAiAction[];
 }
 
 export type ExpenseCategory = Expense['category'];
@@ -520,6 +526,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType: 'Customer' | 'Supplier';
           partyName: string;
+          partyId?: string;
           amount: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -539,6 +546,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType?: 'Customer' | 'Supplier';
           partyName?: string;
+          partyId?: string;
           amount?: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -574,6 +582,7 @@ export interface AiActionContext {
 export interface AiChatResult {
     reply: string;
     actions?: AiChatAction[];
+    rejectedActions?: RejectedAiAction[];
 }
 
 export interface AppPreferences {

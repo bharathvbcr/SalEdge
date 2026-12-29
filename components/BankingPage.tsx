@@ -153,6 +153,7 @@ export const BankingPage: React.FC = () => {
 
             {voucherType && (
                 <VoucherForm
+                    key={voucherPrefill?.intentId != null ? `intent-${voucherPrefill.intentId}` : `manual-${voucherType}`}
                     type={voucherType}
                     initialData={voucherPrefill ?? undefined}
                     onSave={addPaymentVoucher}

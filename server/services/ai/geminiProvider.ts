@@ -66,7 +66,7 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
             }
             const prompt = buildChatPrompt(snapshot, actionContext, messages, { redactPii: true });
             const text = await generateText(prompt);
-            return parseChatResponseText(text);
+            return parseChatResponseText(text, actionContext);
         },
     };
 }
