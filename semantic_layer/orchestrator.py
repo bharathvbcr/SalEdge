@@ -5,17 +5,21 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import logging
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import numpy as np
+from numpy.typing import NDArray
 
+from semantic_layer.backends.base import ChatMessage
 from semantic_layer.cache import SemanticCache
 from semantic_layer.compressor import DocumentChunk, SemanticCompressor
 from semantic_layer.embedder import EmbedderService
 from semantic_layer.metrics import SemanticMetrics
-from semantic_layer.router import SemanticRouter
+from semantic_layer.router import QueryIntent, SemanticRouter, normalize_intent
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +31,9 @@ class PipelineRequest:
     system_prompt: str = "You are a helpful assistant."
     session_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    intent: QueryIntent | str | None = None
+    messages: list[ChatMessage] = field(default_factory=list)
+    response_format: str | None = None
 
 
 @dataclass(slots=True)
@@ -54,6 +61,7 @@ class SemanticOrchestrator:
         ood_delta: float = 2.0,
         metrics: SemanticMetrics | None = None,
         latency_budget_ms: float = 15.0,
+        chunk_embedding_cache_size: int = 512,
     ) -> None:
         self.embedder = embedder
         self.cache = cache
@@ -66,37 +74,131 @@ class SemanticOrchestrator:
         self.ood_delta = ood_delta
         self.metrics = metrics or SemanticMetrics()
         self.latency_budget_ms = latency_budget_ms
+        self._chunk_embedding_cache_size = max(1, chunk_embedding_cache_size)
+        self._chunk_embedding_cache: OrderedDict[str, NDArray[np.float32]] = OrderedDict()
+        self._chunk_cache_lock = threading.Lock()
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
     def initialize(self) -> None:
         self.embedder.warm_start()
-        # Prototype "high-complexity" queries steer the router's semantic score.
-        # They must reflect THIS deployment's domain (battery-shop analytics), not
-        # generic CS prompts, or every business question scores low and is routed
-        # to the smallest model.
-        proto_embs = self.embedder.embed_batch(
-            [
-                "Compare gross margin across battery product lines and explain the biggest change",
-                "Which suppliers are overdue for payment and how should I prioritise this week's cash",
-                "Forecast next month's revenue and flag collection risk from receivables aging",
-                "Break down net profit into revenue, returns, COGS and operating expenses",
-            ]
-        )
-        self.router.set_prototype_embeddings(np.stack([e.vector for e in proto_embs]))
 
     @staticmethod
-    def _context_key(chunks: list[DocumentChunk]) -> str | None:
-        """Fingerprint the RAG context so a cache hit is only valid for the same
-        underlying data. Order-independent over chunk text."""
+    def _chunk_content_hash(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def _get_chunk_embeddings(
+        self,
+        chunks: Sequence[DocumentChunk],
+    ) -> tuple[list[NDArray[np.float32]], int, int]:
+        """Resolve chunk embeddings using a bounded content-hash LRU cache.
+
+        Returns ``(vectors, cached_count, computed_count)``.
+        """
         if not chunks:
-            return None
-        joined = "".join(sorted(c.text for c in chunks))
-        return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+            return [], 0, 0
+
+        hashes = [self._chunk_content_hash(c.text) for c in chunks]
+        vectors: list[NDArray[np.float32] | None] = [None] * len(chunks)
+        missing_indices: list[int] = []
+        missing_texts: list[str] = []
+        cached_count = 0
+
+        with self._chunk_cache_lock:
+            for idx, (chunk, h) in enumerate(zip(chunks, hashes)):
+                vec = self._chunk_embedding_cache.get(h)
+                if vec is not None:
+                    self._chunk_embedding_cache.move_to_end(h)
+                    vectors[idx] = vec
+                    cached_count += 1
+                else:
+                    missing_indices.append(idx)
+                    missing_texts.append(chunk.text)
+
+        computed_count = len(missing_texts)
+        if missing_texts:
+            computed = self.embedder.embed_batch(missing_texts)
+            with self._chunk_cache_lock:
+                for idx, emb_res in zip(missing_indices, computed):
+                    h = hashes[idx]
+                    vec = emb_res.vector
+                    vectors[idx] = vec
+                    self._chunk_embedding_cache[h] = vec
+                    self._chunk_embedding_cache.move_to_end(h)
+                    while len(self._chunk_embedding_cache) > self._chunk_embedding_cache_size:
+                        self._chunk_embedding_cache.popitem(last=False)
+
+        resolved = [v for v in vectors if v is not None]
+        return resolved, cached_count, computed_count
+
+    @staticmethod
+    def _context_key(
+        chunks: list[DocumentChunk],
+        intent: QueryIntent = QueryIntent.GENERAL,
+        messages: Sequence[ChatMessage] = (),
+        response_format: str | None = None,
+    ) -> str:
+        """Fingerprint intent, response format, ordered chat history, and RAG context.
+
+        Ensures identical queries under different intents, conversation turns,
+        or underlying business snapshots never collide in the semantic cache.
+        """
+        parts: list[str] = [
+            f"intent={intent.value}",
+            f"format={response_format or 'default'}",
+        ]
+        if messages:
+            history_str = "\x02".join(
+                f"{str(m.get('role', '')).strip().lower()}:{m.get('content', '')}"
+                for m in messages
+            )
+            parts.append(f"history={history_str}")
+        if chunks:
+            chunk_str = "\x01".join(sorted(c.text for c in chunks))
+            parts.append(f"chunks={chunk_str}")
+        joined = "\x03".join(parts)
+        return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _build_chat_messages(
+        system_prompt: str,
+        selected_chunks: list[DocumentChunk],
+        history_messages: Sequence[ChatMessage],
+        query: str,
+    ) -> list[ChatMessage]:
+        """Assemble structured role messages: system (+ context), ordered history, latest user turn."""
+        system_content = system_prompt
+        if selected_chunks:
+            system_content = (
+                f"{system_prompt}\n\n### Retrieved Context\n"
+                + SemanticCompressor.format_context(selected_chunks)
+            )
+
+        assembled: list[ChatMessage] = [{"role": "system", "content": system_content}]
+        for msg in history_messages:
+            role = str(msg.get("role", "user")).strip().lower() or "user"
+            content = str(msg.get("content", ""))
+            if role == "system" or not content:
+                continue
+            assembled.append({"role": role, "content": content})
+
+        # Append the latest user query unless already present as the final user turn.
+        normalized_query = query.strip()
+        if not (
+            len(assembled) > 1
+            and assembled[-1]["role"] == "user"
+            and assembled[-1]["content"].strip() == normalized_query
+        ):
+            assembled.append({"role": "user", "content": query})
+
+        return assembled
 
     def run(self, request: PipelineRequest) -> PipelineResponse:
         t_total = time.perf_counter()
         t_semantic = time.perf_counter()
         diagnostics: dict[str, Any] = {}
+
+        resolved_intent = normalize_intent(request.intent)
+        diagnostics["intent"] = resolved_intent.value
 
         emb = self.embedder.embed(request.query)
         diagnostics["embed_ms"] = emb.latency_ms
@@ -105,8 +207,17 @@ class SemanticOrchestrator:
         ood = self.embedder.ood_score(emb.norm) if self.enable_ood_penalty else 0.0
         diagnostics["ood_score"] = ood
 
-        context_key = self._context_key(request.rag_chunks)
-        diagnostics["context_key"] = context_key or "none"
+        route = self.router.route(request.query, emb.vector, intent=resolved_intent)
+        effective_format = request.response_format or ("json" if route.json_mode else None)
+        diagnostics["response_format"] = effective_format or "text"
+
+        context_key = self._context_key(
+            request.rag_chunks,
+            intent=resolved_intent,
+            messages=request.messages,
+            response_format=effective_format,
+        )
+        diagnostics["context_key"] = context_key
 
         cache_result = self.cache.lookup(
             emb.vector,
@@ -138,27 +249,45 @@ class SemanticOrchestrator:
 
         self.metrics.record_cache_miss()
 
-        route = self.router.route(request.query, emb.vector)
         diagnostics["route_ms"] = route.latency_ms
         diagnostics["route_rationale"] = route.rationale
+        diagnostics["route_tier"] = route.tier.value
+        diagnostics["max_tokens"] = route.max_tokens
         self.metrics.record_router_tier(route.tier.value)
 
-        compression = self.compressor.compress(request.query, emb.vector, request.rag_chunks)
+        _, candidate_chunks = self.compressor.partition_chunks(
+            request.rag_chunks,
+            intent=resolved_intent,
+            select_all_domains=route.select_all_domains,
+            include_action_context=route.include_action_context,
+        )
+        if candidate_chunks:
+            precomputed, cached_cnt, computed_cnt = self._get_chunk_embeddings(candidate_chunks)
+        else:
+            precomputed, cached_cnt, computed_cnt = None, 0, 0
+
+        diagnostics["chunk_embeddings_cached"] = cached_cnt
+        diagnostics["chunk_embeddings_computed"] = computed_cnt
+
+        compression = self.compressor.compress(
+            request.query,
+            emb.vector,
+            request.rag_chunks,
+            precomputed_embeddings=precomputed,
+            intent=resolved_intent,
+            select_all_domains=route.select_all_domains,
+            include_action_context=route.include_action_context,
+        )
         diagnostics["compress_ms"] = compression.latency_ms
         diagnostics["chunks_kept"] = len(compression.selected_chunks)
         diagnostics["chunks_dropped"] = compression.dropped_count
         self.metrics.record_chunks_dropped(compression.dropped_count)
 
-        context_block = ""
-        if compression.selected_chunks:
-            context_block = (
-                "\n\n### Retrieved Context\n"
-                + SemanticCompressor.format_context(compression.selected_chunks)
-            )
-
-        prompt = (
-            f"{request.system_prompt}{context_block}\n\n"
-            f"### User Query\n{request.query}\n\n### Assistant"
+        chat_messages = self._build_chat_messages(
+            system_prompt=request.system_prompt,
+            selected_chunks=compression.selected_chunks,
+            history_messages=request.messages,
+            query=request.query,
         )
 
         semantic_ms = (time.perf_counter() - t_semantic) * 1000
@@ -171,9 +300,10 @@ class SemanticOrchestrator:
         t_infer = time.perf_counter()
         response_text = self.inference_fn(
             model=route.model_id,
-            prompt=prompt,
+            messages=chat_messages,
             max_tokens=route.max_tokens,
             temperature=route.temperature,
+            response_format=effective_format,
         )
         infer_ms = (time.perf_counter() - t_infer) * 1000
         diagnostics["inference_ms"] = infer_ms
@@ -183,6 +313,7 @@ class SemanticOrchestrator:
             "model": route.model_id,
             "session": request.session_id,
             "context_key": context_key,
+            "intent": resolved_intent.value,
         }
         if self.async_cache_write:
             fut = self._executor.submit(

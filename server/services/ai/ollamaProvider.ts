@@ -1,7 +1,7 @@
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
 import { CHAT_SYSTEM, INSIGHTS_SYSTEM, buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
-import { buildChatRagChunks, buildInsightsRagChunks } from './ragChunks.js';
+import { buildChatHistoryMessages, buildChatRagChunks, buildInsightsRagChunks, classifyChatIntent } from './ragChunks.js';
 import { checkSemanticLayerHealth, semanticLayerQuery } from './semanticLayerClient.js';
 import { clearOllamaModelCache, isVisionCapableModel, resolveOllamaModels, type ResolvedOllamaModels } from './ollamaModels.js';
 import type { AiProvider, ResolvedAiSettings } from './types.js';
@@ -136,8 +136,12 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
                 settings,
                 models,
                 async () => {
+                    const insightsQuery = `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`;
                     const result = await semanticLayerQuery(settings.semanticLayerUrl, {
-                        query: `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`,
+                        query: insightsQuery,
+                        intent: 'insights',
+                        messages: [{ role: 'user', content: insightsQuery }],
+                        response_format: 'json',
                         rag_chunks: buildInsightsRagChunks(snapshot),
                         system_prompt: INSIGHTS_SYSTEM,
                     });
@@ -166,8 +170,11 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
                 async () => {
                     const latest = messages[messages.length - 1]?.content ?? '';
                     const result = await semanticLayerQuery(settings.semanticLayerUrl, {
-                        query: `${latest}\n\nRespond with JSON only:`,
-                        rag_chunks: buildChatRagChunks(snapshot, actionContext, messages),
+                        query: latest,
+                        intent: classifyChatIntent(latest),
+                        messages: buildChatHistoryMessages(messages),
+                        response_format: 'json',
+                        rag_chunks: buildChatRagChunks(snapshot, actionContext),
                         system_prompt: CHAT_SYSTEM,
                     });
                     return parseChatResponseText(result.response);

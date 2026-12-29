@@ -55,6 +55,8 @@ class SemanticLayerConfig(BaseSettings):
     # Compressor
     relevance_threshold: float = 0.35
     max_context_tokens: int = 4096
+    min_context_chunks: int = 2
+    chunk_embedding_cache_size: int = 512
 
     # Backend
     inference_backend: InferenceBackend = InferenceBackend.OLLAMA

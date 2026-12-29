@@ -1,21 +1,121 @@
-"""Semantic router: complexity scoring and model tier selection."""
+"""Semantic router: deterministic intent-aware model tier and parameter selection."""
 
 from __future__ import annotations
 
-import math
-import re
+import logging
 import time
 from dataclasses import dataclass
 from enum import Enum
+from typing import Mapping
 
 import numpy as np
 from numpy.typing import NDArray
+
+logger = logging.getLogger(__name__)
 
 
 class ModelTier(str, Enum):
     SMALL = "small"
     MEDIUM = "medium"
     LARGE = "large"
+
+
+class QueryIntent(str, Enum):
+    INSIGHTS = "insights"
+    CHAT_ACTION = "chat_action"
+    CHAT_ANALYTICS = "chat_analytics"
+    CHAT_LOOKUP = "chat_lookup"
+    GENERAL = "general"
+
+
+@dataclass(frozen=True, slots=True)
+class IntentPolicy:
+    tier: ModelTier
+    max_tokens: int
+    temperature: float
+    json_mode: bool
+    select_all_domains: bool = False
+    include_action_context: bool = False
+    rationale: str = ""
+
+
+DEFAULT_INTENT_POLICIES: dict[QueryIntent, IntentPolicy] = {
+    QueryIntent.INSIGHTS: IntentPolicy(
+        tier=ModelTier.LARGE,
+        max_tokens=4096,
+        temperature=0.3,
+        json_mode=True,
+        select_all_domains=True,
+        include_action_context=False,
+        rationale="Intent policy (insights): full snapshot domains with large JSON budget",
+    ),
+    QueryIntent.CHAT_ANALYTICS: IntentPolicy(
+        tier=ModelTier.MEDIUM,
+        max_tokens=2048,
+        temperature=0.3,
+        json_mode=True,
+        select_all_domains=False,
+        include_action_context=True,
+        rationale="Intent policy (chat_analytics): analytical chat with JSON output",
+    ),
+    QueryIntent.CHAT_ACTION: IntentPolicy(
+        tier=ModelTier.MEDIUM,
+        max_tokens=2048,
+        temperature=0.2,
+        json_mode=True,
+        select_all_domains=False,
+        include_action_context=True,
+        rationale="Intent policy (chat_action): action-capable chat with compact action metadata",
+    ),
+    QueryIntent.CHAT_LOOKUP: IntentPolicy(
+        tier=ModelTier.SMALL,
+        max_tokens=1024,
+        temperature=0.2,
+        json_mode=True,
+        select_all_domains=False,
+        include_action_context=True,
+        rationale="Intent policy (chat_lookup): fast factual lookup with JSON floor",
+    ),
+    QueryIntent.GENERAL: IntentPolicy(
+        tier=ModelTier.MEDIUM,
+        max_tokens=1024,
+        temperature=0.4,
+        json_mode=False,
+        select_all_domains=False,
+        include_action_context=False,
+        rationale="Intent policy (general): default fallback for unspecified intent",
+    ),
+}
+
+_TIER_COMPLEXITY_SCORE: dict[ModelTier, float] = {
+    ModelTier.SMALL: 0.25,
+    ModelTier.MEDIUM: 0.55,
+    ModelTier.LARGE: 0.90,
+}
+
+_INTENT_MIN_TOKENS: dict[QueryIntent, int] = {
+    QueryIntent.INSIGHTS: 2048,
+    QueryIntent.CHAT_ANALYTICS: 2048,
+    QueryIntent.CHAT_ACTION: 2048,
+    QueryIntent.CHAT_LOOKUP: 1024,
+    QueryIntent.GENERAL: 1024,
+}
+
+
+def normalize_intent(intent: QueryIntent | str | None) -> QueryIntent:
+    """Normalize an optional or external intent value into a valid QueryIntent."""
+    if intent is None:
+        return QueryIntent.GENERAL
+    if isinstance(intent, QueryIntent):
+        return intent
+    normalized = str(intent).strip().lower()
+    if not normalized:
+        return QueryIntent.GENERAL
+    try:
+        return QueryIntent(normalized)
+    except ValueError:
+        logger.warning("Unknown query intent %r; falling back to %s", intent, QueryIntent.GENERAL.value)
+        return QueryIntent.GENERAL
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +125,7 @@ class RouterConfig:
     tier_large_model: str = ""
     threshold_low: float = 0.4
     threshold_high: float = 0.7
+    intent_policies: Mapping[QueryIntent, IntentPolicy] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +137,10 @@ class RouteDecision:
     temperature: float
     latency_ms: float
     rationale: str
+    intent: QueryIntent = QueryIntent.GENERAL
+    json_mode: bool = False
+    select_all_domains: bool = False
+    include_action_context: bool = False
 
 
 class SemanticRouter:
@@ -48,6 +153,7 @@ class SemanticRouter:
         threshold_high: float = 0.7,
         prototype_embeddings: NDArray[np.float32] | None = None,
         config: RouterConfig | None = None,
+        intent_policies: Mapping[QueryIntent, IntentPolicy] | None = None,
     ) -> None:
         # RouterConfig uses slots=True, so class-attribute access returns slot
         # descriptors rather than field defaults. Read defaults from an instance.
@@ -58,6 +164,7 @@ class SemanticRouter:
             tier_large_model=tier_large_model or defaults.tier_large_model,
             threshold_low=threshold_low,
             threshold_high=threshold_high,
+            intent_policies=intent_policies,
         )
         self.config = cfg
         self.tier_models = {
@@ -68,74 +175,43 @@ class SemanticRouter:
         self.threshold_low = cfg.threshold_low
         self.threshold_high = cfg.threshold_high
         self._prototype_embeddings = prototype_embeddings
+        self._policies: dict[QueryIntent, IntentPolicy] = dict(DEFAULT_INTENT_POLICIES)
+        if cfg.intent_policies:
+            self._policies.update(cfg.intent_policies)
 
     def set_prototype_embeddings(self, embeddings: NDArray[np.float32]) -> None:
+        """Retained for backward compatibility; intent policies are deterministic."""
         self._prototype_embeddings = embeddings
 
-    def route(self, query: str, query_embedding: NDArray[np.float32]) -> RouteDecision:
-        t0 = time.perf_counter()
-        score = self._complexity_score(query, query_embedding)
+    def get_policy(self, intent: QueryIntent | str | None) -> IntentPolicy:
+        resolved = normalize_intent(intent)
+        return self._policies.get(resolved, DEFAULT_INTENT_POLICIES[QueryIntent.GENERAL])
 
-        if score < self.threshold_low:
-            tier = ModelTier.SMALL
-            max_tokens, temperature = 256, 0.3
-            rationale = f"Low complexity ({score:.2f}): factual/short query"
-        elif score < self.threshold_high:
-            tier = ModelTier.MEDIUM
-            max_tokens, temperature = 1024, 0.5
-            rationale = f"Medium complexity ({score:.2f}): moderate reasoning"
-        else:
-            tier = ModelTier.LARGE
-            max_tokens, temperature = 4096, 0.7
-            rationale = f"High complexity ({score:.2f}): multi-step reasoning/code"
+    def route(
+        self,
+        query: str,
+        query_embedding: NDArray[np.float32] | None = None,
+        *,
+        intent: QueryIntent | str | None = None,
+    ) -> RouteDecision:
+        del query, query_embedding
+        t0 = time.perf_counter()
+        resolved_intent = normalize_intent(intent)
+        policy = self.get_policy(resolved_intent)
+        min_floor = _INTENT_MIN_TOKENS.get(resolved_intent, 1024)
+        max_tokens = max(policy.max_tokens, min_floor)
+        score = _TIER_COMPLEXITY_SCORE[policy.tier]
 
         return RouteDecision(
-            tier=tier,
-            model_id=self.tier_models[tier],
+            tier=policy.tier,
+            model_id=self.tier_models[policy.tier],
             complexity_score=score,
             max_tokens=max_tokens,
-            temperature=temperature,
+            temperature=policy.temperature,
             latency_ms=(time.perf_counter() - t0) * 1000,
-            rationale=rationale,
+            rationale=policy.rationale or f"Intent policy ({resolved_intent.value})",
+            intent=resolved_intent,
+            json_mode=policy.json_mode,
+            select_all_domains=policy.select_all_domains,
+            include_action_context=policy.include_action_context,
         )
-
-    def _complexity_score(self, query: str, query_embedding: NDArray[np.float32]) -> float:
-        tokens = len(query.split())
-        f_len = min(1.0, tokens / 512.0)
-        f_ent = min(1.0, self._shannon_entropy(query) / 8.0)
-        f_syn = min(1.0, self._syntactic_complexity(query) / 5.0)
-        f_sem = self._semantic_complexity(query_embedding)
-
-        w1, w2, w3, w4 = 0.2, 0.2, 0.3, 0.3
-        return float(np.clip(w1 * f_len + w2 * f_ent + w3 * f_syn + w4 * f_sem, 0.0, 1.0))
-
-    @staticmethod
-    def _shannon_entropy(text: str) -> float:
-        if not text:
-            return 0.0
-        freq: dict[str, int] = {}
-        for ch in text.lower():
-            freq[ch] = freq.get(ch, 0) + 1
-        total = len(text)
-        return -sum((c / total) * math.log2(c / total) for c in freq.values())
-
-    @staticmethod
-    def _syntactic_complexity(query: str) -> float:
-        score = 0.0
-        if re.search(r"```", query):
-            score += 2.0
-        if re.search(r"\b(implement|debug|prove|analyze|design|architect|optimize)\b", query, re.I):
-            score += 1.5
-        if re.search(r"\b(step|first|then|finally|multi.?step)\b", query, re.I):
-            score += 1.0
-        if query.count("?") > 1:
-            score += 0.5
-        if len(query) > 2000:
-            score += 1.0
-        return score
-
-    def _semantic_complexity(self, query_embedding: NDArray[np.float32]) -> float:
-        if self._prototype_embeddings is None or len(self._prototype_embeddings) == 0:
-            return 0.3
-        sims = self._prototype_embeddings @ query_embedding
-        return float(np.max(sims))
