@@ -3,6 +3,7 @@ import { api, ApiUser } from '../utils/api.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { FormField } from './FormField.tsx';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 
@@ -15,6 +16,7 @@ export const UserManagement: React.FC = () => {
     const [form, setForm] = useState({ username: '', password: '', displayName: '', role: 'staff' as 'admin' | 'staff' });
     const [resetUser, setResetUser] = useState<ApiUser | null>(null);
     const [newPassword, setNewPassword] = useState('');
+    const [userToDeactivate, setUserToDeactivate] = useState<ApiUser | null>(null);
 
     const loadUsers = async () => {
         try {
@@ -106,7 +108,7 @@ export const UserManagement: React.FC = () => {
                             <button onClick={() => { setResetUser(u); setNewPassword(''); }} className="btn-secondary btn-sm">Reset Password</button>
                             {u.id !== currentUser?.id && (
                                 <button
-                                    onClick={() => toggleActive(u)}
+                                    onClick={() => u.isActive === false ? toggleActive(u) : setUserToDeactivate(u)}
                                     className={`btn-sm ${u.isActive === false ? 'btn-success' : 'btn-danger'}`}
                                 >
                                     {u.isActive === false ? 'Activate' : 'Deactivate'}
@@ -140,6 +142,20 @@ export const UserManagement: React.FC = () => {
                         </ModalFooter>
                     </form>
                 </Modal>
+            )}
+
+            {userToDeactivate && (
+                <ConfirmationModal
+                    title="Deactivate User"
+                    message={`Are you sure you want to deactivate ${userToDeactivate.displayName} (@${userToDeactivate.username})? They will no longer be able to log in.`}
+                    confirmText="Deactivate"
+                    onConfirm={() => {
+                        const target = userToDeactivate;
+                        setUserToDeactivate(null);
+                        toggleActive(target);
+                    }}
+                    onCancel={() => setUserToDeactivate(null)}
+                />
             )}
         </div>
     );

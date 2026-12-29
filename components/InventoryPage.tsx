@@ -3,7 +3,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { AddStockModal } from './AddStockModal.tsx';
 import { IconPlus, IconChevronDown, IconTrash, IconBox, IconHistory, IconAdjustments, IconChevronUp, IconTrendingUp, IconAlertTriangle, IconPrint } from './icons.tsx';
-import { InventoryItem, ProductType } from '../types.ts';
+import { InventoryItem, ProductType, ScrapItem } from '../types.ts';
 import { COMMON_HSN_CODES, DEFAULT_BATTERY_HSN } from '../indianGST.ts';
 import { EmptyState } from './EmptyState.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
@@ -198,6 +198,7 @@ export const InventoryPage: React.FC = () => {
     const [productToEdit, setProductToEdit] = useState<ProductType | null>(null);
     const [productForStock, setProductForStock] = useState<ProductType | null>(null);
     const [productToDelete, setProductToDelete] = useState<ProductType | null>(null);
+    const [scrapToMarkSold, setScrapToMarkSold] = useState<ScrapItem | null>(null);
 
     const [searchQuery, setSearchQuery] = useState('');
     const [lowStockOnly, setLowStockOnly] = useState(false);
@@ -680,7 +681,7 @@ export const InventoryPage: React.FC = () => {
                                         <td className="p-3 text-xs text-text-muted max-w-xs truncate">{item.notes}</td>
                                         <td className="p-3 text-center">
                                             {item.status === 'In Stock' && (
-                                                <button onClick={() => markScrapSold(item.id)} className="btn-link text-xs font-bold">Mark Sold</button>
+                                                <button onClick={() => setScrapToMarkSold(item)} className="btn-link text-xs font-bold">Mark Sold</button>
                                             )}
                                         </td>
                                     </tr>
@@ -707,6 +708,19 @@ export const InventoryPage: React.FC = () => {
                 />
             )}
             {productToDelete && <ConfirmationModal title="Delete Product" message={`Are you sure you want to delete ${productToDelete.brandName} ${productToDelete.name}? This cannot be undone.`} confirmText="Delete" onConfirm={handleDeleteConfirm} onCancel={() => setProductToDelete(null)} />}
+            {scrapToMarkSold && (
+                <ConfirmationModal
+                    title="Mark Scrap as Sold"
+                    message={`Are you sure you want to mark "${scrapToMarkSold.productName}" as sold?`}
+                    confirmText="Mark Sold"
+                    variant="default"
+                    onConfirm={() => {
+                        markScrapSold(scrapToMarkSold.id);
+                        setScrapToMarkSold(null);
+                    }}
+                    onCancel={() => setScrapToMarkSold(null)}
+                />
+            )}
             
             {itemToAdjust && <StockAdjustmentModal item={itemToAdjust} productType={productTypes.find(p => p.id === itemToAdjust.productTypeId)!} onClose={() => setItemToAdjust(null)} />}
             {itemForHistory && <InventoryHistoryModal item={itemForHistory} productType={productTypes.find(p => p.id === itemForHistory.productTypeId)!} onClose={() => setItemForHistory(null)} />}

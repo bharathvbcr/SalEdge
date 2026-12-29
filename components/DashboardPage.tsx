@@ -204,16 +204,35 @@ const WarrantyExpiryWidget: React.FC = () => {
                 {expiringSoon.length === 0 && (
                     <p className="text-text-muted text-center text-sm py-4">No warranties expiring soon.</p>
                 )}
-                {expiringSoon.map((log, i) => (
-                    <div key={i} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
-                        <p className="font-medium text-text-primary text-sm">{log.customerName}</p>
-                        <p className="text-xs text-text-muted">{log.productName}</p>
-                        <div className="flex justify-between items-center mt-1">
-                            <span className="text-xs text-red-600 font-bold">Expires: {new Date(log.warrantyEndDate).toLocaleDateString()}</span>
-                            <button className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded hover:bg-bg-tertiary">Call</button>
+                {expiringSoon.map((log, i) => {
+                    const cleanPhone = (log.customerPhone || '').replace(/\s+/g, '');
+                    return (
+                        <div key={i} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
+                            <p className="font-medium text-text-primary text-sm">{log.customerName}</p>
+                            <p className="text-xs text-text-muted">{log.productName}</p>
+                            <div className="flex justify-between items-center mt-1">
+                                <span className="text-xs text-red-600 font-bold">Expires: {new Date(log.warrantyEndDate).toLocaleDateString()}</span>
+                                {cleanPhone ? (
+                                    <a
+                                        href={`tel:${cleanPhone}`}
+                                        className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded hover:bg-bg-tertiary inline-block"
+                                    >
+                                        Call
+                                    </a>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        disabled
+                                        className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded opacity-50 cursor-not-allowed"
+                                        title="No phone number on file"
+                                    >
+                                        Call
+                                    </button>
+                                )}
+                            </div>
                         </div>
-                    </div>
-                ))}
+                    );
+                })}
             </div>
         </div>
     );

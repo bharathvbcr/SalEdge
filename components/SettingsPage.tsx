@@ -45,6 +45,7 @@ export const SettingsPage: React.FC = () => {
     const [newSaleCategory, setNewSaleCategory] = useState('');
     const [isResetModalOpen, setResetModalOpen] = useState(false);
     const [showImportConfirm, setShowImportConfirm] = useState(false);
+    const [pendingBackupImport, setPendingBackupImport] = useState<{ fileName: string; data: Record<string, unknown> } | null>(null);
     const [aiTesting, setAiTesting] = useState(false);
 
     // E-invoice GSP credentials are held server-side; the browser only ever
@@ -336,27 +337,40 @@ export const SettingsPage: React.FC = () => {
     
     const handleImportData = (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
+        event.target.value = '';
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = async (e) => {
+        reader.onload = (e) => {
             try {
                 const text = e.target?.result;
                 if (typeof text !== 'string') throw new Error("Invalid file content");
                 const data = JSON.parse(text);
                 const expectedKeys = ['inventory', 'transactions', 'productTypes', 'config'];
-                if (!expectedKeys.some(key => key in data)) {
+                if (!data || typeof data !== 'object' || !expectedKeys.some(key => key in data)) {
                     throw new Error("Invalid backup file format.");
                 }
 
-                await api.importData(data);
-                addToast('Data imported successfully! App will now reload.', 'success');
-                setTimeout(() => window.location.reload(), 2000);
+                setPendingBackupImport({ fileName: file.name, data: data as Record<string, unknown> });
             } catch (error) {
                 console.error("Failed to import data:", error);
                 addToast(error instanceof Error ? error.message : 'Failed to import data.', 'error');
             }
         };
         reader.readAsText(file);
+    };
+
+    const confirmImportBackup = async () => {
+        if (!pendingBackupImport) return;
+        const { data } = pendingBackupImport;
+        setPendingBackupImport(null);
+        try {
+            await api.importData(data);
+            addToast('Data imported successfully! App will now reload.', 'success');
+            setTimeout(() => window.location.reload(), 2000);
+        } catch (error) {
+            console.error("Failed to import data:", error);
+            addToast(error instanceof Error ? error.message : 'Failed to import data.', 'error');
+        }
     };
     
     const confirmResetApp = async () => {
@@ -522,6 +536,9 @@ export const SettingsPage: React.FC = () => {
                                 <span className="text-sm text-text-secondary">Show desktop alerts for due dates</span>
                             </div>
                         </FormField>
+                        <div className="flex justify-end mt-4">
+                            <button type="button" onClick={handleSavePreferences} className="btn-primary btn-sm">Save Preferences</button>
+                        </div>
                     </SettingsSection>
 
                     <SettingsSection title="Sale Categories" description="Categories shown when recording a sale (2-Wheeler, Truck, Inverter, etc.).">
@@ -866,6 +883,16 @@ export const SettingsPage: React.FC = () => {
                     confirmText="Import"
                     onConfirm={confirmImportLegacy}
                     onCancel={() => setShowImportConfirm(false)}
+                />
+            )}
+            {pendingBackupImport && (
+                <ConfirmationModal
+                    title="Import Backup Data"
+                    message={`Importing "${pendingBackupImport.fileName}" will overwrite existing application data. Are you sure you want to continue?`}
+                    variant="danger"
+                    confirmText="Import & Overwrite"
+                    onConfirm={confirmImportBackup}
+                    onCancel={() => setPendingBackupImport(null)}
                 />
             )}
         </div>

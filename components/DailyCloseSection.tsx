@@ -3,6 +3,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { FormField } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { IconCalendar, IconLock } from './icons.tsx';
 import { computeDayBook, computePeriodSummary } from '../utils/periodSummary.ts';
 import { toDateKey } from '../utils/reportPeriods.ts';
@@ -36,6 +37,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
     const [countedCard, setCountedCard] = useState('');
     const [notes, setNotes] = useState('');
     const [showConfirm, setShowConfirm] = useState(false);
+    const [showReopenConfirm, setShowReopenConfirm] = useState(false);
 
     const dayBook = useMemo(
         () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers),
@@ -134,7 +136,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
                             </button>
                             <button
                                 type="button"
-                                onClick={() => reopenDailyClose(closeDate, firmFilter === 'all' ? undefined : firmFilter)}
+                                onClick={() => setShowReopenConfirm(true)}
                                 className="btn-secondary text-sm text-amber-600 border-amber-200"
                             >
                                 Reopen Day
@@ -281,6 +283,19 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
                         </div>
                     </div>
                 </Modal>
+            )}
+
+            {showReopenConfirm && (
+                <ConfirmationModal
+                    title="Reopen Closed Day"
+                    message={`Are you sure you want to reopen the daily close for ${new Date(closeDate).toLocaleDateString('en-IN')}? The saved close snapshot will be removed.`}
+                    confirmText="Reopen Day"
+                    onConfirm={() => {
+                        reopenDailyClose(closeDate, firmFilter === 'all' ? undefined : firmFilter);
+                        setShowReopenConfirm(false);
+                    }}
+                    onCancel={() => setShowReopenConfirm(false)}
+                />
             )}
         </div>
     );
