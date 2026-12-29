@@ -95,7 +95,7 @@ export function clampSerialStock(stock: number): number {
 }
 
 export function isSerialTrackedItem(item: Pick<InventoryItem, 'serialNumber'>): boolean {
-    return !!normalizeSerial(item.serialNumber);
+    return typeof item.serialNumber === 'string' && !!normalizeSerial(item.serialNumber);
 }
 
 export function fillSerialsFromPool(

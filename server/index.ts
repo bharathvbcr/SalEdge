@@ -28,6 +28,7 @@ import {
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
+import { opsRouter } from './routes/ops.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
 import {
     extractPurchaseInvoiceHandler,
@@ -157,9 +158,11 @@ app.patch('/api/users/:id', authMiddleware, adminMiddleware, updateUserHandler);
 
 app.get('/api/data', authMiddleware, getAllDataHandler);
 app.get('/api/data/:key', authMiddleware, getDataHandler);
-app.put('/api/data/:key', authMiddleware, putDataHandler);
+app.put('/api/data/:key', authMiddleware, adminMiddleware, putDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
+
+app.use('/api/ops', authMiddleware, opsRouter);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);
@@ -167,8 +170,8 @@ app.post('/api/audit', authMiddleware, createAuditHandler);
 app.get('/api/secrets', authMiddleware, adminMiddleware, listSecretsHandler);
 app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler);
 
-app.post('/api/einvoice/generate', authMiddleware, generateEInvoiceHandler);
-app.post('/api/einvoice/ewaybill', authMiddleware, generateEWayBillHandler);
+app.post('/api/einvoice/generate', authMiddleware, adminMiddleware, generateEInvoiceHandler);
+app.post('/api/einvoice/ewaybill', authMiddleware, adminMiddleware, generateEWayBillHandler);
 
 app.post('/api/backup', authMiddleware, adminMiddleware, createBackupHandler);
 app.get('/api/backup', authMiddleware, adminMiddleware, listBackupsHandler);

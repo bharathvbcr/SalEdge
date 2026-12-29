@@ -98,7 +98,7 @@ const MainLayout: React.FC = () => {
     }, [userRole, activePage]);
 
     const setActivePage = (page: Page) => {
-        if (userRole && !isPageAllowed(userRole, page)) return;
+        if (!isPageAllowed(userRole, page)) return;
         setActivePageState(page);
     };
 

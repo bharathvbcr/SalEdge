@@ -296,7 +296,7 @@ const OverduePaymentsSection: React.FC<{ transactions: Transaction[] }> = ({ tra
 };
 
 
-const UpcomingDuesSection: React.FC = () => {
+const UpcomingDuesSection: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
     const { transactions, purchases } = useAppData();
     const { suppliers } = useMasterData();
     const { config } = useConfig();
@@ -312,6 +312,7 @@ const UpcomingDuesSection: React.FC = () => {
     }, [transactions]);
 
     const upcomingPayables = useMemo(() => {
+        if (!isAdmin) return [];
         return getUpcomingDues<Purchase>(
             purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
             p => p.totalAmount - p.paidAmount
@@ -319,7 +320,7 @@ const UpcomingDuesSection: React.FC = () => {
             ...p,
             supplierName: suppliers.find(s => s.id === p.supplierId)?.name || 'Unknown',
         }));
-    }, [purchases, suppliers]);
+    }, [isAdmin, purchases, suppliers]);
 
     if (upcomingReceivables.length === 0 && upcomingPayables.length === 0) return null;
 
@@ -853,7 +854,7 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     {isAdmin && <LiquidityWidget />}
                     
                     <AlertsWidget lowStockItems={lowStockItems} overdueTransactions={overdueTransactions} onNavigate={onNavigate} />
-                    <UpcomingDuesSection />
+                    <UpcomingDuesSection isAdmin={isAdmin} />
                     <OverduePaymentsSection transactions={transactions} />
                     
                     <div className="card-section-padded">
@@ -874,21 +875,25 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
 
                     {isAdmin && <AiInsightsWidget period={filter} />}
 
-                    <WeeklySummarySection
-                        transactions={transactions}
-                        expenses={expenses}
-                        firmFilter="all"
-                        filter={filter}
-                        currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
-                    />
+                    {isAdmin && (
+                        <>
+                            <WeeklySummarySection
+                                transactions={transactions}
+                                expenses={expenses}
+                                firmFilter="all"
+                                filter={filter}
+                                currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
+                            />
 
-                    <AnnualSummarySection
-                        transactions={transactions}
-                        expenses={expenses}
-                        firmFilter="all"
-                        filter={filter}
-                        currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
-                    />
+                            <AnnualSummarySection
+                                transactions={transactions}
+                                expenses={expenses}
+                                firmFilter="all"
+                                filter={filter}
+                                currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
+                            />
+                        </>
+                    )}
 
                     {isAdmin && <SalesTrendChart data={chartData} />}
 

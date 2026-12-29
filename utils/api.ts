@@ -1,4 +1,21 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type {
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiInsightsResult,
+    AiSettings,
+    AppNotification,
+    CustomerProfile,
+    InventoryItem,
+    InventoryLog,
+    PurchaseExtractionResult,
+    ScrapItem,
+    ServiceJob,
+    StockTakeAdjustment,
+    Transaction,
+    WarrantyLog,
+} from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -260,6 +277,165 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ transaction }),
             timeoutMs: UPLOAD_TIMEOUT_MS,
+        });
+    },
+
+    // -----------------------------------------------------------------------
+    // Scoped operational endpoints (/api/ops/*) for staff and admin mutations
+    // -----------------------------------------------------------------------
+
+    opsCreateTransaction(transaction: Omit<Transaction, 'id'> & { id?: string }): Promise<{
+        transaction: Transaction;
+        collections: {
+            transactions?: Transaction[];
+            inventory?: InventoryItem[];
+            inventoryLogs?: InventoryLog[];
+            warrantyLogs?: WarrantyLog[];
+            scrapInventory?: ScrapItem[];
+        };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/transactions', {
+            method: 'POST',
+            body: JSON.stringify(transaction),
+        });
+    },
+
+    opsUpdateTransaction(id: string, transaction: Omit<Transaction, 'id'>): Promise<{
+        transaction: Transaction;
+        collections: {
+            transactions?: Transaction[];
+            inventory?: InventoryItem[];
+            inventoryLogs?: InventoryLog[];
+            warrantyLogs?: WarrantyLog[];
+        };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/transactions/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(transaction),
+        });
+    },
+
+    opsAdjustStock(inventoryItemId: string, newQuantity: number, reason: string): Promise<{
+        collections: {
+            inventory?: InventoryItem[];
+            inventoryLogs?: InventoryLog[];
+        };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/inventory/adjust', {
+            method: 'POST',
+            body: JSON.stringify({ inventoryItemId, newQuantity, reason }),
+        });
+    },
+
+    opsStockTake(adjustments: StockTakeAdjustment[]): Promise<{
+        adjustedCount: number;
+        collections: {
+            inventory?: InventoryItem[];
+            inventoryLogs?: InventoryLog[];
+        };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/inventory/stock-take', {
+            method: 'POST',
+            body: JSON.stringify({ adjustments }),
+        });
+    },
+
+    opsCreateServiceJob(job: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'> & { id?: string }): Promise<{
+        serviceJob: ServiceJob;
+        collections: { serviceJobs?: ServiceJob[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/service-jobs', {
+            method: 'POST',
+            body: JSON.stringify(job),
+        });
+    },
+
+    opsUpdateServiceJob(job: ServiceJob): Promise<{
+        serviceJob: ServiceJob;
+        collections: { serviceJobs?: ServiceJob[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/service-jobs/${encodeURIComponent(job.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(job),
+        });
+    },
+
+    opsCreateScrap(item: Omit<ScrapItem, 'id'> & { id?: string }): Promise<{
+        scrapItem: ScrapItem;
+        collections: { scrapInventory?: ScrapItem[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/scrap', {
+            method: 'POST',
+            body: JSON.stringify(item),
+        });
+    },
+
+    opsUpdateScrap(id: string, status: ScrapItem['status']): Promise<{
+        scrapItem: ScrapItem;
+        collections: { scrapInventory?: ScrapItem[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/scrap/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status }),
+        });
+    },
+
+    opsUpsertCustomerProfile(profile: CustomerProfile): Promise<{
+        customerProfile: CustomerProfile;
+        collections: { customerProfiles?: CustomerProfile[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/customers/${encodeURIComponent(profile.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(profile),
+        });
+    },
+
+    opsSyncNotifications(syncKey: string, notifications: Omit<AppNotification, 'id'>[]): Promise<{
+        collections: {
+            notificationSyncKey?: string;
+            appNotifications?: AppNotification[];
+        };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/notifications/sync', {
+            method: 'POST',
+            body: JSON.stringify({ syncKey, notifications }),
+        });
+    },
+
+    opsMarkNotificationRead(id: string): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/notifications/${encodeURIComponent(id)}/read`, {
+            method: 'PATCH',
+        });
+    },
+
+    opsMarkAllNotificationsRead(): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/notifications/mark-all-read', {
+            method: 'POST',
+        });
+    },
+
+    opsDismissNotification(id: string): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/notifications/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
         });
     },
 };

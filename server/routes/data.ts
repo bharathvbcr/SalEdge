@@ -29,12 +29,65 @@ const ALLOWED_KEYS = new Set([
     'config',
     'appNotifications',
     'notificationSyncKey',
+    'dailyCloses',
+    'monthlyCloses',
+    'yearlyCloses',
 ]);
 
-export function getAllDataHandler(_req: Request, res: Response): void {
+/** Collections readable by staff accounts (config is projected to exclude admin-only fields). */
+export const STAFF_READABLE_KEYS = new Set([
+    'inventory',
+    'scrapInventory',
+    'serviceJobs',
+    'transactions',
+    'warrantyLogs',
+    'inventoryLogs',
+    'customerProfiles',
+    'productTypes',
+    'appNotifications',
+    'notificationSyncKey',
+    'config',
+]);
+
+/**
+ * Strip admin-only configuration fields (such as aiSettings) from config
+ * before returning it to non-admin accounts. Keeps firm display details,
+ * GST rates, loyalty rules, and sale categories intact.
+ */
+export function sanitizeConfigForStaff(value: unknown): unknown {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return value;
+    }
+    const raw = value as Record<string, unknown>;
+    const result: Record<string, unknown> = { ...raw };
+    if (raw.preferences && typeof raw.preferences === 'object' && !Array.isArray(raw.preferences)) {
+        const { aiSettings: _omitAi, ...safePrefs } = raw.preferences as Record<string, unknown>;
+        result.preferences = safePrefs;
+    }
+    return result;
+}
+
+export function getAllDataHandler(req: Request, res: Response): void {
     // Bulk boot payload: collections plus their OCC versions under a reserved
     // key (imports whitelist ALLOWED_KEYS, so __versions is never persisted).
-    res.json({ ...getAllData(), __versions: getAllDataVersions() });
+    const allData = getAllData();
+    const allVersions = getAllDataVersions();
+
+    if (req.user?.role === 'admin') {
+        res.json({ ...allData, __versions: allVersions });
+        return;
+    }
+
+    const filteredData: Record<string, unknown> = {};
+    const filteredVersions: Record<string, number> = {};
+    for (const [key, value] of Object.entries(allData)) {
+        if (!STAFF_READABLE_KEYS.has(key)) continue;
+        filteredData[key] = key === 'config' ? sanitizeConfigForStaff(value) : value;
+        if (key in allVersions) {
+            filteredVersions[key] = allVersions[key];
+        }
+    }
+    res.json({ ...filteredData, __versions: filteredVersions });
 }
 
 export function getDataHandler(req: Request, res: Response): void {
@@ -43,12 +96,19 @@ export function getDataHandler(req: Request, res: Response): void {
         res.status(400).json({ error: 'Invalid data key' });
         return;
     }
+    if (req.user?.role !== 'admin' && !STAFF_READABLE_KEYS.has(key)) {
+        res.status(403).json({ error: 'Admin access required' });
+        return;
+    }
     const envelope = getData(key);
     if (!envelope) {
         res.status(404).json({ error: 'Key not found' });
         return;
     }
-    res.json({ data: envelope.value, version: envelope.version });
+    const data = req.user?.role !== 'admin' && key === 'config'
+        ? sanitizeConfigForStaff(envelope.value)
+        : envelope.value;
+    res.json({ data, version: envelope.version });
 }
 
 export function putDataHandler(req: Request, res: Response): void {

@@ -352,7 +352,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                                 </td>
                                                 <td className="py-3 text-right align-top">
                                                     <div className="font-medium">{item.isBuyback ? '-' : ''}{firm.financials.currencySymbol}{Math.abs(net).toFixed(2)}</div>
-                                                    {true && itemProfit !== null && (
+                                                    {userRole === 'admin' && itemProfit !== null && (
                                                         <div className={`text-[10px] print-hidden mt-1 font-semibold ${itemProfit >= 0 ? 'text-green-600' : 'text-red-500'}`}>
                                                             Profit: {firm.financials.currencySymbol}{itemProfit.toFixed(2)}
                                                         </div>
@@ -471,7 +471,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                     ({amountInWords})
                                 </div>
 
-                                {true && (
+                                {userRole === 'admin' && (
                                     <div className="flex justify-between items-center text-sm font-semibold pt-2 border-t border-gray-300 border-dashed print-hidden">
                                         <span className="text-gray-500">Total Estimated Profit</span>
                                         <span className={estimatedProfit >= 0 ? 'text-green-600' : 'text-red-600'}>
@@ -599,7 +599,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                             <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
                                 Edit Sale
                             </button>
-                            {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
+                            {userRole === 'admin' && tx.type === 'Sale' && tx.status !== 'Quotation' && (
                                 <>
                                     <button
                                         type="button"
@@ -619,7 +619,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                     </button>
                                 </>
                             )}
-                            {onDelete && (
+                            {userRole === 'admin' && onDelete && (
                                 <button type="button" onClick={() => onDelete?.(tx)} className="btn-sm btn-danger">
                                     Delete
                                 </button>

@@ -309,6 +309,11 @@ export function setBulkData(data: Record<string, unknown>): void {
     insert(Object.entries(data));
 }
 
+/** Run multiple reads/writes and audit appends atomically inside a single SQLite transaction. */
+export function runInTransaction<T>(fn: () => T): T {
+    return db.transaction(fn)();
+}
+
 export function clearAllData(): void {
     db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
 }

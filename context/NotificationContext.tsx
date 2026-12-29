@@ -4,6 +4,8 @@ import { AppNotification, Transaction, Purchase } from '../types.ts';
 import { useAppData } from './AppDataContext.tsx';
 import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
+import { useAuth } from './AuthContext.tsx';
+import { api } from '../utils/api.ts';
 import { getUpcomingDues } from '../utils/reports.ts';
 
 interface NotificationContextType {
@@ -20,18 +22,30 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     const { transactions, purchases, inventory } = useAppData();
     const { productTypes } = useMasterData();
     const { config } = useConfig();
-    const [notifications, setNotifications] = useApiStorage<AppNotification[]>('appNotifications', []);
-    const [lastSyncKey, setLastSyncKey] = useApiStorage<string>('notificationSyncKey', '');
+    const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const [notifications, setNotifications, , notifCtrl] = useApiStorage<AppNotification[]>(
+        'appNotifications',
+        [],
+        { disableAutoPut: !isAdmin },
+    );
+    const [lastSyncKey, setLastSyncKey, , syncKeyCtrl] = useApiStorage<string>(
+        'notificationSyncKey',
+        '',
+        { disableAutoPut: !isAdmin },
+    );
 
     const syncDueReminders = useCallback(() => {
         const upcomingReceivables = getUpcomingDues<Transaction>(
             transactions.filter(t => t.status === 'Due'),
             t => t.total - t.payments.reduce((s, p) => s + p.amount, 0)
         );
-        const upcomingPayables = getUpcomingDues<Purchase>(
-            purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
-            p => p.totalAmount - p.paidAmount
-        );
+        const upcomingPayables = isAdmin
+            ? getUpcomingDues<Purchase>(
+                purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
+                p => p.totalAmount - p.paidAmount
+            )
+            : [];
 
         const now = new Date();
         const overdueReceivables = transactions.filter(t => {
@@ -44,7 +58,6 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
         const syncKey = `${upcomingReceivables.length}-${upcomingPayables.length}-${overdueReceivables.length}-${transactions.length}`;
         if (syncKey === lastSyncKey) return;
-        setLastSyncKey(syncKey);
 
         const newNotifs: Omit<AppNotification, 'id'>[] = [];
 
@@ -91,6 +104,22 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             });
         }
 
+        if (!isAdmin) {
+            setLastSyncKey(syncKey);
+            void api.opsSyncNotifications(syncKey, newNotifs)
+                .then(res => {
+                    if (res.collections.notificationSyncKey !== undefined && res.versions.notificationSyncKey !== undefined) {
+                        syncKeyCtrl.adoptServerValue(res.collections.notificationSyncKey, res.versions.notificationSyncKey, true);
+                    }
+                    if (res.collections.appNotifications && res.versions.appNotifications !== undefined) {
+                        notifCtrl.adoptServerValue(res.collections.appNotifications, res.versions.appNotifications, true);
+                    }
+                })
+                .catch(() => { /* non-blocking reminder sync */ });
+            return;
+        }
+
+        setLastSyncKey(syncKey);
         if (newNotifs.length === 0) return;
 
         setNotifications(prev => {
@@ -101,7 +130,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             if (toAdd.length === 0) return prev;
             return [...toAdd, ...prev].slice(0, 50);
         });
-    }, [transactions, purchases, inventory, productTypes, lastSyncKey, setLastSyncKey, setNotifications]);
+    }, [isAdmin, transactions, purchases, inventory, productTypes, lastSyncKey, setLastSyncKey, setNotifications, syncKeyCtrl, notifCtrl]);
 
     useEffect(() => {
         syncDueReminders();
@@ -126,15 +155,42 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
     const markAsRead = useCallback((id: string) => {
         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-    }, []);
+        if (!isAdmin) {
+            void api.opsMarkNotificationRead(id)
+                .then(res => {
+                    if (res.collections.appNotifications && res.versions.appNotifications !== undefined) {
+                        notifCtrl.adoptServerValue(res.collections.appNotifications, res.versions.appNotifications, true);
+                    }
+                })
+                .catch(() => { void notifCtrl.refresh(); });
+        }
+    }, [isAdmin, setNotifications, notifCtrl]);
 
     const markAllRead = useCallback(() => {
         setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-    }, []);
+        if (!isAdmin) {
+            void api.opsMarkAllNotificationsRead()
+                .then(res => {
+                    if (res.collections.appNotifications && res.versions.appNotifications !== undefined) {
+                        notifCtrl.adoptServerValue(res.collections.appNotifications, res.versions.appNotifications, true);
+                    }
+                })
+                .catch(() => { void notifCtrl.refresh(); });
+        }
+    }, [isAdmin, setNotifications, notifCtrl]);
 
     const dismissNotification = useCallback((id: string) => {
         setNotifications(prev => prev.filter(n => n.id !== id));
-    }, []);
+        if (!isAdmin) {
+            void api.opsDismissNotification(id)
+                .then(res => {
+                    if (res.collections.appNotifications && res.versions.appNotifications !== undefined) {
+                        notifCtrl.adoptServerValue(res.collections.appNotifications, res.versions.appNotifications, true);
+                    }
+                })
+                .catch(() => { void notifCtrl.refresh(); });
+        }
+    }, [isAdmin, setNotifications, notifCtrl]);
 
     // Memoized so provider re-renders (e.g. reminder syncs) do not recreate
     // the value identity for every consumer.

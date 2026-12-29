@@ -430,9 +430,11 @@ export const InventoryPage: React.FC = () => {
                             <button onClick={() => setStockTakeOpen(true)} className="btn-secondary flex-shrink-0">
                                 <IconAdjustments className="h-4 w-4" /> Stock Take
                             </button>
-                            <button onClick={() => handleOpenProductForm()} className="btn-primary flex-shrink-0">
-                                <IconPlus className="h-4 w-4" /> Add Product
-                            </button>
+                            {userRole === 'admin' && (
+                                <button onClick={() => handleOpenProductForm()} className="btn-primary flex-shrink-0">
+                                    <IconPlus className="h-4 w-4" /> Add Product
+                                </button>
+                            )}
                         </>
                     )}
             </PageHeader>
@@ -465,12 +467,14 @@ export const InventoryPage: React.FC = () => {
                 >
                     Scrap / Old Batteries ({scrapInventory.filter(s => s.status === 'In Stock').length})
                 </button>
-                <button 
-                    onClick={() => setActiveTab('suppliers')}
-                    className={`tab-btn ${activeTab === 'suppliers' ? 'active' : ''}`}
-                >
-                    Suppliers
-                </button>
+                {userRole === 'admin' && (
+                    <button 
+                        onClick={() => setActiveTab('suppliers')}
+                        className={`tab-btn ${activeTab === 'suppliers' ? 'active' : ''}`}
+                    >
+                        Suppliers
+                    </button>
+                )}
             </div>
 
             {activeTab === 'stock' && (
@@ -519,9 +523,16 @@ export const InventoryPage: React.FC = () => {
                                             </td>
                                             <td className="p-4">
                                                 <div className="flex justify-center items-center gap-2">
-                                                    <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="btn-info btn-sm">Manage Stock</button>
-                                                    <button onClick={(e) => { e.stopPropagation(); handleOpenProductForm(p); }} className="btn-secondary btn-sm">Edit</button>
-                                                    {userRole === 'admin' && <button onClick={(e) => { e.stopPropagation(); setProductToDelete(p); }} className="btn-icon text-red-500 hover:bg-red-500/10" aria-label={`Delete ${p.brandName} ${p.name}`}><IconTrash /></button>}
+                                                    {userRole === 'admin' && (
+                                                        <>
+                                                            <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="btn-info btn-sm">Manage Stock</button>
+                                                            <button onClick={(e) => { e.stopPropagation(); handleOpenProductForm(p); }} className="btn-secondary btn-sm">Edit</button>
+                                                            <button onClick={(e) => { e.stopPropagation(); setProductToDelete(p); }} className="btn-icon text-red-500 hover:bg-red-500/10" aria-label={`Delete ${p.brandName} ${p.name}`}><IconTrash /></button>
+                                                        </>
+                                                    )}
+                                                    {userRole !== 'admin' && (
+                                                        <span className="text-xs text-text-muted">Expand for stock</span>
+                                                    )}
                                                 </div>
                                             </td>
                                         </tr>
@@ -546,11 +557,13 @@ export const InventoryPage: React.FC = () => {
                                                                     {p.defaultWarrantyMonths ? ` + ${p.defaultWarrantyMonths} mo warranty` : ''}
                                                                 </p>
                                                             </div>
-                                                            <div className="flex gap-2">
-                                                                 <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="btn-info">
-                                                                    <IconPlus className="h-4 w-4" /> Add Stock
-                                                                 </button>
-                                                            </div>
+                                                            {userRole === 'admin' && (
+                                                                <div className="flex gap-2">
+                                                                     <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="btn-info">
+                                                                        <IconPlus className="h-4 w-4" /> Add Stock
+                                                                     </button>
+                                                                </div>
+                                                            )}
                                                         </div>
 
                                                         {p.inventoryItems.filter(i => i.stock > 0).length > 0 ? (
@@ -623,9 +636,11 @@ export const InventoryPage: React.FC = () => {
                                                             <div className="text-center py-8 bg-bg-secondary rounded-lg border border-border-color border-dashed">
                                                                 <IconBox className="h-10 w-10 text-text-muted mx-auto mb-2 opacity-50" />
                                                                 <p className="text-text-muted font-medium">No stock available for this product.</p>
-                                                                <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="mt-4 text-blue-600 hover:text-blue-800 text-sm font-bold">
-                                                                    + Add Initial Stock
-                                                                </button>
+                                                                {userRole === 'admin' && (
+                                                                    <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="mt-4 text-blue-600 hover:text-blue-800 text-sm font-bold">
+                                                                        + Add Initial Stock
+                                                                    </button>
+                                                                )}
                                                             </div>
                                                         )}
                                                     </div>
@@ -634,7 +649,7 @@ export const InventoryPage: React.FC = () => {
                                         )}
                                     </React.Fragment>
                                 )}) : (
-                                    <tr><td colSpan={userRole === 'admin' ? 8 : 7}><EmptyState icon={<IconBox/>} title="No Products Found" message="Add your first product to get started." action={{label: 'Add New Product', onClick: () => handleOpenProductForm()}} /></td></tr>
+                                    <tr><td colSpan={userRole === 'admin' ? 8 : 7}><EmptyState icon={<IconBox/>} title="No Products Found" message={userRole === 'admin' ? 'Add your first product to get started.' : 'No products found matching your search.'} action={userRole === 'admin' ? {label: 'Add New Product', onClick: () => handleOpenProductForm()} : undefined} /></td></tr>
                                 )}
                             </tbody>
                         </table>
@@ -693,7 +708,7 @@ export const InventoryPage: React.FC = () => {
                 </div>
             )}
 
-            {activeTab === 'suppliers' && <SuppliersView />}
+            {userRole === 'admin' && activeTab === 'suppliers' && <SuppliersView />}
 
             {isProductFormOpen && <ProductFormModal product={productToEdit} onSave={handleSaveProduct} onClose={() => setProductFormOpen(false)} />}
             {isManageStockModalOpen && productForStock && (

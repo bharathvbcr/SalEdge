@@ -78,20 +78,54 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const { productTypes } = useMasterData();
     const { config } = useConfig();
     const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const staffOpsOpts = useMemo(() => ({ disableAutoPut: !isAdmin }), [isAdmin]);
+    const adminOnlyOpts = useMemo(() => ({ disableAutoPut: !isAdmin, skipRemote: !isAdmin }), [isAdmin]);
 
-    const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
-    const [scrapInventory, setScrapInventory, scrapLoading] = useApiStorage<ScrapItem[]>('scrapInventory', []);
-    const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS);
-    const [transactions, setTransactions, txLoading] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
-    const [warrantyLogs, setWarrantyLogs, wtyLoading] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
-    const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', INITIAL_EXPENSES);
-    const [inventoryLogs, setInventoryLogs, logsLoading] = useApiStorage<InventoryLog[]>('inventoryLogs', []);
-    const [purchases, setPurchases, purLoading] = useApiStorage<Purchase[]>('purchases', []);
-    const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', []);
-    const [paymentVouchers, setPaymentVouchers, vchLoading] = useApiStorage<PaymentVoucher[]>('paymentVouchers', []);
-    const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', []);
-    const [monthlyCloses, setMonthlyCloses, mcLoading] = useApiStorage<MonthlyClose[]>('monthlyCloses', []);
-    const [yearlyCloses, setYearlyCloses, ycLoading] = useApiStorage<YearlyClose[]>('yearlyCloses', []);
+    const [inventory, setInventory, invLoading, inventoryCtrl] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY), staffOpsOpts);
+    const [scrapInventory, setScrapInventory, scrapLoading, scrapCtrl] = useApiStorage<ScrapItem[]>('scrapInventory', [], staffOpsOpts);
+    const [serviceJobs, setServiceJobs, jobsLoading, serviceJobsCtrl] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS, staffOpsOpts);
+    const [transactions, setTransactions, txLoading, transactionsCtrl] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })), staffOpsOpts);
+    const [warrantyLogs, setWarrantyLogs, wtyLoading, warrantyCtrl] = useApiStorage<WarrantyLog[]>('warrantyLogs', [], staffOpsOpts);
+    const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', isAdmin ? INITIAL_EXPENSES : [], adminOnlyOpts);
+    const [inventoryLogs, setInventoryLogs, logsLoading, inventoryLogsCtrl] = useApiStorage<InventoryLog[]>('inventoryLogs', [], staffOpsOpts);
+    const [purchases, setPurchases, purLoading] = useApiStorage<Purchase[]>('purchases', [], adminOnlyOpts);
+    const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', [], adminOnlyOpts);
+    const [paymentVouchers, setPaymentVouchers, vchLoading] = useApiStorage<PaymentVoucher[]>('paymentVouchers', [], adminOnlyOpts);
+    const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', [], adminOnlyOpts);
+    const [monthlyCloses, setMonthlyCloses, mcLoading] = useApiStorage<MonthlyClose[]>('monthlyCloses', [], adminOnlyOpts);
+    const [yearlyCloses, setYearlyCloses, ycLoading] = useApiStorage<YearlyClose[]>('yearlyCloses', [], adminOnlyOpts);
+
+    const adoptOpsResponse = useCallback((
+        collections: {
+            transactions?: Transaction[];
+            inventory?: InventoryItem[];
+            inventoryLogs?: InventoryLog[];
+            warrantyLogs?: WarrantyLog[];
+            scrapInventory?: ScrapItem[];
+            serviceJobs?: ServiceJob[];
+        },
+        versions: Record<string, number>,
+    ) => {
+        if (collections.transactions && versions.transactions !== undefined) {
+            transactionsCtrl.adoptServerValue(collections.transactions, versions.transactions, true);
+        }
+        if (collections.inventory && versions.inventory !== undefined) {
+            inventoryCtrl.adoptServerValue(collections.inventory, versions.inventory, true);
+        }
+        if (collections.inventoryLogs && versions.inventoryLogs !== undefined) {
+            inventoryLogsCtrl.adoptServerValue(collections.inventoryLogs, versions.inventoryLogs, true);
+        }
+        if (collections.warrantyLogs && versions.warrantyLogs !== undefined) {
+            warrantyCtrl.adoptServerValue(collections.warrantyLogs, versions.warrantyLogs, true);
+        }
+        if (collections.scrapInventory && versions.scrapInventory !== undefined) {
+            scrapCtrl.adoptServerValue(collections.scrapInventory, versions.scrapInventory, true);
+        }
+        if (collections.serviceJobs && versions.serviceJobs !== undefined) {
+            serviceJobsCtrl.adoptServerValue(collections.serviceJobs, versions.serviceJobs, true);
+        }
+    }, [transactionsCtrl, inventoryCtrl, inventoryLogsCtrl, warrantyCtrl, scrapCtrl, serviceJobsCtrl]);
 
     // Audit trail lives server-side in an append-only table (tamper-proof,
     // survives Reset App). Local state is a display cache hydrated from it.
@@ -124,7 +158,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     // off `type === 'Return'` — a full refund inflated customer spend/dues and
     // drawer balances. Normalize once; the storage layer persists the fix.
     useEffect(() => {
-        if (txLoading) return;
+        if (!isAdmin || txLoading) return;
         setTransactions(prev => {
             if (!hasLegacyNegativeReturns(prev)) return prev;
             return normalizeLegacyReturnSigns(prev);
@@ -132,7 +166,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         // Runs once per mount; functional update keeps it self-healing but
         // idempotent, so no loop is possible.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [txLoading, setTransactions]);
+    }, [isAdmin, txLoading, setTransactions]);
 
     const addAuditLog = useCallback((log: Omit<AuditLog, 'id' | 'date'>) => {
         const entry: AuditLog = {
@@ -152,11 +186,12 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, []);
 
     useEffect(() => {
+        if (!isAdmin) return;
         const needsSharedFirm = inventory.some(item => item.firmId !== SHARED_INVENTORY_FIRM_ID);
         if (needsSharedFirm) {
             setInventory(prev => normalizeInventoryFirmIds(prev));
         }
-    }, []);
+    }, [isAdmin]);
 
     const getProductName = useCallback((productTypeId: string) => {
         const product = productTypes.find(p => p.id === productTypeId);
@@ -323,6 +358,19 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return;
         }
 
+        if (!isAdmin) {
+            void api.opsAdjustStock(inventoryItemId, newQuantity, reason)
+                .then(res => {
+                    adoptOpsResponse(res.collections, res.versions);
+                    addToast('Stock quantity adjusted!', 'info');
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Stock adjustment failed.', 'error');
+                    void inventoryCtrl.refresh();
+                });
+            return;
+        }
+
         setInventory(prev => normalizeInventoryRecords(
             prev.map(item => item.id === inventoryItemId ? { ...item, stock: newQuantity } : item)
         ));
@@ -337,9 +385,26 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             reason: `Stock Adjustment: ${reason}`
         });
         addToast('Stock quantity adjusted!', 'info');
-    }, [inventory, setInventory, addInventoryLog, getProductName, addToast]);
+    }, [isAdmin, inventory, setInventory, addInventoryLog, getProductName, addToast, adoptOpsResponse, inventoryCtrl]);
 
     const performStockTake = useCallback((adjustments: StockTakeAdjustment[]) => {
+        if (!isAdmin) {
+            void api.opsStockTake(adjustments)
+                .then(res => {
+                    if (res.adjustedCount === 0) {
+                        addToast('Stock take complete: no variances found.', 'info');
+                        return;
+                    }
+                    adoptOpsResponse(res.collections, res.versions);
+                    addToast(`Stock take complete: ${res.adjustedCount} batch(es) adjusted.`, 'success');
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Stock take failed.', 'error');
+                    void inventoryCtrl.refresh();
+                });
+            return;
+        }
+
         const sessionId = `STK-${Date.now()}`;
         const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
 
@@ -368,16 +433,32 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setInventory(normalizeInventoryRecords(updated));
         pendingLogs.forEach(addInventoryLog);
         addToast(`Stock take complete: ${pendingLogs.length} batch(es) adjusted.`, 'success');
-    }, [inventory, setInventory, addInventoryLog, getProductName, addToast]);
+    }, [isAdmin, inventory, setInventory, addInventoryLog, getProductName, addToast, adoptOpsResponse, inventoryCtrl]);
 
     const addScrapItem = useCallback((item: Omit<ScrapItem, 'id'>) => {
         const newItem: ScrapItem = { ...item, id: `SCRAP${Date.now()}` };
         setScrapInventory(prev => [...prev, newItem]);
-    }, [setScrapInventory]);
+        if (!isAdmin) {
+            void api.opsCreateScrap(newItem)
+                .then(res => adoptOpsResponse(res.collections, res.versions))
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to save scrap item.', 'error');
+                    void scrapCtrl.refresh();
+                });
+        }
+    }, [isAdmin, setScrapInventory, adoptOpsResponse, scrapCtrl, addToast]);
 
     const markScrapSold = useCallback((id: string) => {
         setScrapInventory(prev => prev.map(item => item.id === id ? { ...item, status: 'Sold' } : item));
-    }, [setScrapInventory]);
+        if (!isAdmin) {
+            void api.opsUpdateScrap(id, 'Sold')
+                .then(res => adoptOpsResponse(res.collections, res.versions))
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to update scrap status.', 'error');
+                    void scrapCtrl.refresh();
+                });
+        }
+    }, [isAdmin, setScrapInventory, adoptOpsResponse, scrapCtrl, addToast]);
 
     const addServiceJob = useCallback((newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => {
         const job: ServiceJob = {
@@ -386,13 +467,37 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             receivedDate: new Date().toISOString(),
         };
         setServiceJobs(prev => [job, ...prev]);
+        if (!isAdmin) {
+            void api.opsCreateServiceJob(job)
+                .then(res => {
+                    adoptOpsResponse(res.collections, res.versions);
+                    addToast('New service job added!', 'success');
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to create service job.', 'error');
+                    void serviceJobsCtrl.refresh();
+                });
+            return;
+        }
         addToast('New service job added!', 'success');
-    }, [setServiceJobs, addToast]);
+    }, [isAdmin, setServiceJobs, addToast, adoptOpsResponse, serviceJobsCtrl]);
 
     const updateServiceJob = useCallback((updatedJob: ServiceJob) => {
         setServiceJobs(prev => prev.map(job => (job.id === updatedJob.id ? updatedJob : job)));
+        if (!isAdmin) {
+            void api.opsUpdateServiceJob(updatedJob)
+                .then(res => {
+                    adoptOpsResponse(res.collections, res.versions);
+                    addToast(`Job ${updatedJob.id} updated!`, 'info');
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to update service job.', 'error');
+                    void serviceJobsCtrl.refresh();
+                });
+            return;
+        }
         addToast(`Job ${updatedJob.id} updated!`, 'info');
-    }, [setServiceJobs, addToast]);
+    }, [isAdmin, setServiceJobs, addToast, adoptOpsResponse, serviceJobsCtrl]);
 
     const manageWarrantyLogs = useCallback((transaction: Transaction) => {
         const newLogs: Omit<WarrantyLog, 'id'>[] = [];
@@ -429,6 +534,28 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction => {
         const newTransaction: Transaction = { ...newTransactionData, id: `TRN${Date.now()}` };
         const isReturn = newTransaction.type === 'Return';
+
+        if (!isAdmin) {
+            setTransactions(prev => [newTransaction, ...prev]);
+            void api.opsCreateTransaction(newTransaction)
+                .then(res => {
+                    adoptOpsResponse(res.collections, res.versions);
+                    if (newTransaction.status === 'Quotation') {
+                        addToast('Quotation saved successfully!', 'success');
+                    } else {
+                        addToast(isReturn ? 'Return processed successfully!' : 'Sale recorded successfully!', 'success');
+                    }
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to save transaction.', 'error');
+                    void transactionsCtrl.refresh();
+                    void inventoryCtrl.refresh();
+                    void inventoryLogsCtrl.refresh();
+                    void warrantyCtrl.refresh();
+                    void scrapCtrl.refresh();
+                });
+            return newTransaction;
+        }
 
         if (newTransaction.status !== 'Quotation') {
             // Compute stock changes from the current array OUTSIDE setState so
@@ -492,9 +619,25 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
         setTransactions(prev => [newTransaction, ...prev]);
         return newTransaction;
-    }, [inventory, setInventory, setTransactions, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [isAdmin, inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast, adoptOpsResponse, transactionsCtrl, inventoryCtrl, inventoryLogsCtrl, warrantyCtrl, scrapCtrl]);
 
     const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>) => {
+        if (!isAdmin) {
+            void api.opsUpdateTransaction(originalTransaction.id, updatedTransactionData)
+                .then(res => {
+                    adoptOpsResponse(res.collections, res.versions);
+                    addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to update transaction.', 'error');
+                    void transactionsCtrl.refresh();
+                    void inventoryCtrl.refresh();
+                    void inventoryLogsCtrl.refresh();
+                    void warrantyCtrl.refresh();
+                });
+            return;
+        }
+
         const wasQuotation = originalTransaction.status === 'Quotation';
         const isNowSale = updatedTransactionData.status === 'Paid' || updatedTransactionData.status === 'Due';
 
@@ -541,7 +684,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (isNowSale && updatedTransaction.type !== 'Return') manageWarrantyLogs(updatedTransaction);
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, manageWarrantyLogs, getProductName, addToast]);
+    }, [isAdmin, inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, manageWarrantyLogs, getProductName, addToast, adoptOpsResponse, transactionsCtrl, inventoryCtrl, inventoryLogsCtrl, warrantyCtrl]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
@@ -595,7 +738,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return checkStockReversalForDelete(transaction);
     }, [transactions, checkStockReversalForDelete]);
 
-    const deleteTransaction = useCallback((transactionId: string, userRole: UserRole, skipConfirm = false): boolean => {
+    const deleteTransaction = useCallback((transactionId: string, role: UserRole, skipConfirm = false): boolean => {
+        if (!isAdmin || role !== 'admin') {
+            addToast('Only administrators can delete transactions.', 'error');
+            return false;
+        }
         const transaction = transactions.find(t => t.id === transactionId);
         if (!transaction) {
             addToast('Transaction not found.', 'error');
@@ -612,14 +759,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             action: 'DELETE',
             entityType: 'Transaction',
             entityId: transactionId,
-            userRole,
+            userRole: role,
             details: `Deleted ${transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}`,
             snapshot: JSON.stringify(transaction),
         });
 
         addToast('Transaction deleted.', 'warning');
         return true;
-    }, [transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+    }, [isAdmin, transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
 
     const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
         setTransactions(prev => prev.map(t =>
