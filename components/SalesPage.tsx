@@ -16,6 +16,7 @@ import { consumeViewReceiptRequest } from '../utils/pageActions.ts';
 import { hasSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
+import { TabBar } from './TabBar.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 
@@ -254,11 +255,11 @@ export const SalesPage: React.FC = () => {
         setDateRange({ start: today, end: today });
     };
 
-    const TabButton: React.FC<{ tab: ActiveTab; label: string }> = ({ tab, label }) => (
-        <button onClick={() => setActiveTab(tab)} className={`tab-btn ${activeTab === tab ? 'active' : ''}`}>
-            {label}
-        </button>
-    );
+    const salesTabs: { id: ActiveTab; label: string }[] = [
+        { id: 'sales', label: 'Sales Log' },
+        { id: 'returns', label: 'Returns' },
+        { id: 'quotations', label: 'Quotations' },
+    ];
 
     return (
         <div className="page-shell relative">
@@ -291,11 +292,12 @@ export const SalesPage: React.FC = () => {
                 </div>
             )}
 
-            <div className="tab-bar">
-                <TabButton tab="sales" label="Sales Log" />
-                <TabButton tab="returns" label="Returns" />
-                <TabButton tab="quotations" label="Quotations" />
-            </div>
+            <TabBar
+                tabs={salesTabs}
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                ariaLabel="Sales views"
+            />
 
             <TransactionsLog
                 transactions={paginatedTransactions}

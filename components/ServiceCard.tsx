@@ -35,11 +35,21 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onSetCharge, onDe
     };
 
     return (
-        <div 
+        <div
+            role="button"
+            tabIndex={0}
+            aria-label={`View service job ${job.id} for ${job.customerName}`}
             draggable
             onDragStart={handleDragStart}
-            className="card p-3 cursor-grab active:cursor-grabbing hover:border-brand-red/40 hover:shadow-md transition-all select-none group bg-bg-tertiary" 
+            className="card p-3 cursor-grab active:cursor-grabbing hover:border-brand-red/40 hover:shadow-md transition-all select-none group bg-bg-tertiary"
             onClick={() => onViewDetails(job)}
+            onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onViewDetails(job);
+                }
+            }}
         >
             <div className="flex justify-between items-start mb-2">
                 <span className={`text-xs px-2 py-0.5 rounded-full border ${priorityColors[job.priority || 'Medium']}`}>
@@ -80,8 +90,9 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onSetCharge, onDe
             )}
             {job.status !== ServiceJobStatus.COMPLETED && job.status !== ServiceJobStatus.DELIVERED && (
                  <button 
+                    type="button"
                     onClick={(e) => { e.stopPropagation(); onSetCharge(job); }} 
-                    className="mt-3 w-full text-center btn-primary py-1.5 text-sm opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="mt-3 w-full text-center btn-primary py-1.5 text-sm opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity"
                 >
                     Mark Complete
                 </button>

@@ -129,25 +129,32 @@ const MainLayout: React.FC = () => {
 
     return (
         <div className="flex h-screen bg-bg-primary text-text-primary font-sans">
+            <a href="#main-content" className="skip-link">
+                Skip to main content
+            </a>
             <Sidebar
                 isSidebarOpen={isSidebarOpen}
                 setSidebarOpen={setSidebarOpen}
                 activePage={activePage}
                 setActivePage={setActivePage}
             />
-            <main className="flex-1 flex flex-col overflow-hidden min-w-0">
+            <div className="flex-1 flex flex-col overflow-hidden min-w-0">
                 <AppHeader
                     activePage={activePage}
                     onMenuClick={() => setSidebarOpen(true)}
                     onNavigate={setActivePage}
                 />
-                <div className="flex-1 overflow-y-auto pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+                <main
+                    id="main-content"
+                    tabIndex={-1}
+                    className="flex-1 overflow-y-auto pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0 focus:outline-none"
+                >
                     <Suspense fallback={<LoadingFallback />}>
                         {renderPage()}
                     </Suspense>
-                </div>
+                </main>
                 <BottomNav activePage={activePage} setActivePage={setActivePage} />
-            </main>
+            </div>
             <ToastContainer />
             {quickNavOpen && userRole && (
                 <QuickNavPalette

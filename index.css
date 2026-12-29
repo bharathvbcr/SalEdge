@@ -473,6 +473,7 @@
   padding: 0.5rem 1rem;
   font-size: 0.875rem;
   font-weight: 600;
+  white-space: nowrap;
   border-bottom: 2px solid transparent;
   color: var(--text-muted);
   background: none;
@@ -593,6 +594,28 @@
   padding-bottom: env(safe-area-inset-bottom, 0);
 }
 
+/* ── Skip link ── */
+.skip-link {
+  position: fixed;
+  top: -100%;
+  left: 0.75rem;
+  z-index: 200;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  background-color: var(--brand-red);
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 0.75rem;
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
 /* ── Focus ring ── */
 :focus-visible {
   outline: 2px solid var(--brand-red);
@@ -639,9 +662,16 @@
 .form-group input:focus,
 .form-group select:focus,
 .form-group textarea:focus {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   border-color: var(--brand-red);
   box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.form-group input:focus-visible,
+.form-group select:focus-visible,
+.form-group textarea:focus-visible {
+  outline: 2px solid var(--brand-red);
+  outline-offset: 2px;
 }
 .form-group textarea {
   width: 100%;
@@ -652,11 +682,6 @@
   color: var(--text-primary);
   transition: border-color 0.2s, box-shadow 0.2s;
   resize: vertical;
-}
-.form-group textarea:focus {
-  outline: none;
-  border-color: var(--brand-red);
-  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 
 .btn-sm {
@@ -749,9 +774,14 @@
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 .form-input:focus {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   border-color: var(--brand-red);
   box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.form-input:focus-visible {
+  outline: 2px solid var(--brand-red);
+  outline-offset: 2px;
 }
 .form-input::placeholder,
 .form-group input::placeholder,

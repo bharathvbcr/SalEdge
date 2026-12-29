@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ProductType } from '../../types.ts';
 import { getProductName } from '../../utils/inventoryLookup.ts';
 import { IconPlus, IconX } from '../icons.tsx';
+import { useOverlayDialog } from '../../hooks/useOverlayDialog.ts';
 
 export interface NewModelDraft {
     brandName: string;
@@ -29,6 +30,12 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
     onClose,
 }) => {
     const [search, setSearch] = useState('');
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: true,
+        onClose,
+        ariaLabel: 'Select product model',
+        lockScroll: true,
+    });
     const [showNewForm, setShowNewForm] = useState(productTypes.length === 0);
     const [formError, setFormError] = useState('');
     const [draft, setDraft] = useState<NewModelDraft>({
@@ -72,8 +79,11 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
 
     return (
         <div className="fixed inset-0 z-50 flex flex-col justify-end md:hidden">
-            <button type="button" className="absolute inset-0 bg-black/50" onClick={onClose} aria-label="Close" />
-            <div className="relative bg-bg-secondary rounded-t-2xl border-t border-border-color shadow-2xl max-h-[85vh] flex flex-col safe-bottom animate-slide-up">
+            <button type="button" className="absolute inset-0 bg-black/50" onClick={onClose} aria-label="Close" tabIndex={-1} />
+            <div
+                {...dialogProps}
+                className="relative bg-bg-secondary rounded-t-2xl border-t border-border-color shadow-2xl max-h-[85vh] flex flex-col safe-bottom animate-slide-up"
+            >
                 <div className="flex items-start justify-between gap-3 p-4 border-b border-border-color">
                     <div className="min-w-0">
                         <h3 className="font-bold text-text-primary">Which model?</h3>

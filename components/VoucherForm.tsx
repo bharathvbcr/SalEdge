@@ -158,12 +158,14 @@ export const VoucherForm: React.FC<{
                                         ? party.name
                                         : `${party.name} (${partyPhone ?? ''})`;
                                     return (
-                                        <li
-                                            key={key}
-                                            onClick={() => handleSelectParty(party as { id?: string; name: string; phone?: string })}
-                                            className="px-4 py-2 hover:bg-bg-tertiary cursor-pointer text-sm text-text-primary"
-                                        >
-                                            {display}
+                                        <li key={key}>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleSelectParty(party as { id?: string; name: string; phone?: string })}
+                                                className="w-full text-left px-4 py-2 hover:bg-bg-tertiary cursor-pointer text-sm text-text-primary"
+                                            >
+                                                {display}
+                                            </button>
                                         </li>
                                     );
                                 })

@@ -698,7 +698,7 @@ const PurchaseFormModal: React.FC<{
                                             <td className="text-right">{item.unitPrice}</td>
                                             <td className="text-right">{item.taxAmount.toFixed(2)} ({item.taxRate}%)</td>
                                             <td className="text-right">{item.total.toFixed(2)}</td>
-                                            <td className="text-center"><button type="button" onClick={() => handleRemoveItem(idx)} className="btn-icon text-negative"><IconTrash className="h-4 w-4"/></button></td>
+                                            <td className="text-center"><button type="button" onClick={() => handleRemoveItem(idx)} className="btn-icon text-negative" aria-label="Remove item"><IconTrash className="h-4 w-4"/></button></td>
                                         </tr>
                                     )
                                 })}

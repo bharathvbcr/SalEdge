@@ -77,7 +77,12 @@ export const CartItemCard: React.FC<{
                     )}
                 </div>
                 {!readOnly && (
-                    <button type="button" onClick={() => onRemove(item.itemId)} className="text-negative hover:opacity-80 p-1 ml-2">
+                    <button
+                        type="button"
+                        onClick={() => onRemove(item.itemId)}
+                        className="text-negative hover:opacity-80 p-1 ml-2"
+                        aria-label={`Remove ${item.name || 'item'}`}
+                    >
                         <IconTrash />
                     </button>
                 )}
@@ -178,7 +183,12 @@ export const BuybackItemCard: React.FC<{
         <div className="flex justify-between items-start mb-3">
             <h4 className="font-medium text-text-primary">{item.name}</h4>
             {!readOnly && (
-                <button type="button" onClick={() => onRemove(item.itemId)} className="text-negative hover:opacity-80">
+                <button
+                    type="button"
+                    onClick={() => onRemove(item.itemId)}
+                    className="text-negative hover:opacity-80"
+                    aria-label={`Remove ${item.name || 'buyback item'}`}
+                >
                     <IconTrash />
                 </button>
             )}
