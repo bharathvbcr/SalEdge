@@ -31,10 +31,39 @@ const ALLOWED_KEYS = new Set([
     'notificationSyncKey',
 ]);
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeConfigValue(value: unknown): unknown {
+    if (!isPlainObject(value)) return value;
+    const preferences = value.preferences;
+    if (!isPlainObject(preferences)) return value;
+    const aiSettings = preferences.aiSettings;
+    if (!isPlainObject(aiSettings) || !('geminiApiKey' in aiSettings)) return value;
+
+    const { geminiApiKey: _stripped, ...cleanAiSettings } = aiSettings;
+    return {
+        ...value,
+        preferences: {
+            ...preferences,
+            aiSettings: cleanAiSettings,
+        },
+    };
+}
+
+function sanitizeDataValue(key: string, value: unknown): unknown {
+    return key === 'config' ? sanitizeConfigValue(value) : value;
+}
+
 export function getAllDataHandler(_req: Request, res: Response): void {
     // Bulk boot payload: collections plus their OCC versions under a reserved
     // key (imports whitelist ALLOWED_KEYS, so __versions is never persisted).
-    res.json({ ...getAllData(), __versions: getAllDataVersions() });
+    const allData = getAllData();
+    if ('config' in allData) {
+        allData.config = sanitizeConfigValue(allData.config);
+    }
+    res.json({ ...allData, __versions: getAllDataVersions() });
 }
 
 export function getDataHandler(req: Request, res: Response): void {
@@ -48,7 +77,7 @@ export function getDataHandler(req: Request, res: Response): void {
         res.status(404).json({ error: 'Key not found' });
         return;
     }
-    res.json({ data: envelope.value, version: envelope.version });
+    res.json({ data: sanitizeDataValue(key, envelope.value), version: envelope.version });
 }
 
 export function putDataHandler(req: Request, res: Response): void {
@@ -59,7 +88,8 @@ export function putDataHandler(req: Request, res: Response): void {
     }
 
     const body = req.body as { value?: unknown; version?: number; data?: unknown };
-    const value = body.value !== undefined ? body.value : body;
+    const rawValue = body.value !== undefined ? body.value : body;
+    const value = sanitizeDataValue(key, rawValue);
 
     if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
         // Optimistic concurrency is mandatory: a write without the current
@@ -70,7 +100,7 @@ export function putDataHandler(req: Request, res: Response): void {
             res.status(409).json({
                 error: 'Version required to modify existing data. Refetch and retry.',
                 version: result.version,
-                data: current?.value,
+                data: current ? sanitizeDataValue(key, current.value) : undefined,
             });
             return;
         }
@@ -84,7 +114,7 @@ export function putDataHandler(req: Request, res: Response): void {
         res.status(409).json({
             error: 'Data was modified by another user. Please refresh.',
             version: result.version,
-            data: current?.value,
+            data: current ? sanitizeDataValue(key, current.value) : undefined,
         });
         return;
     }
@@ -102,7 +132,7 @@ export function bulkImportHandler(req: Request, res: Response): void {
     const filtered: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) {
         if (ALLOWED_KEYS.has(key)) {
-            filtered[key] = value;
+            filtered[key] = sanitizeDataValue(key, value);
         }
     }
 

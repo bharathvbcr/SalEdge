@@ -47,11 +47,13 @@ export const SettingsPage: React.FC = () => {
     const [showImportConfirm, setShowImportConfirm] = useState(false);
     const [aiTesting, setAiTesting] = useState(false);
 
-    // E-invoice GSP credentials are held server-side; the browser only ever
+    // E-invoice GSP and Gemini credentials are held server-side; the browser only ever
     // sees masked previews. Drafts here are cleared after a successful save.
     const [gspUrlDraft, setGspUrlDraft] = useState('');
     const [gspKeyDraft, setGspKeyDraft] = useState('');
     const [savingGsp, setSavingGsp] = useState(false);
+    const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
+    const [savingAi, setSavingAi] = useState(false);
     const [secretStatus, setSecretStatus] = useState<Record<string, { set: boolean; preview: string | null }>>({});
     const [backups, setBackups] = useState<{ name: string; sizeBytes: number; createdAt: string }[]>([]);
     const [creatingBackup, setCreatingBackup] = useState(false);
@@ -147,9 +149,16 @@ export const SettingsPage: React.FC = () => {
         }
     };
 
+    const stripGeminiApiKey = (settings: AiSettings): AiSettings => {
+        const { geminiApiKey: _removed, ...rest } = settings;
+        return rest;
+    };
+
     const handleSavePreferences = () => {
+        const sanitizedAiSettings = preferences.aiSettings ? stripGeminiApiKey(preferences.aiSettings) : undefined;
         updatePreferences({
              ...preferences,
+             ...(sanitizedAiSettings ? { aiSettings: sanitizedAiSettings } : {}),
              defaultLowStockAlert: Number(preferences.defaultLowStockAlert),
              loyaltyProgram: {
                  ...preferences.loyaltyProgram,
@@ -274,20 +283,53 @@ export const SettingsPage: React.FC = () => {
     };
 
     const handleAiEnabledChange = (enabled: boolean) => {
-        const nextAiSettings: AiSettings = { ...(preferences.aiSettings ?? aiSettings), enabled };
+        const nextAiSettings: AiSettings = stripGeminiApiKey({ ...(preferences.aiSettings ?? aiSettings), enabled });
         setPreferences(p => ({ ...p, aiSettings: nextAiSettings }));
         updatePreferences({ aiSettings: nextAiSettings });
     };
 
-    const handleSaveAiSettings = () => {
-        updatePreferences({ aiSettings: preferences.aiSettings ?? aiSettings });
-        addToast('AI settings saved!', 'success');
+    const handleSaveAiSettings = async () => {
+        setSavingAi(true);
+        try {
+            if (geminiKeyDraft.trim()) {
+                await api.putSecret('geminiApiKey', geminiKeyDraft.trim());
+                setGeminiKeyDraft('');
+                const { configured } = await api.listSecrets();
+                setSecretStatus(configured);
+            }
+            updatePreferences({ aiSettings: stripGeminiApiKey(preferences.aiSettings ?? aiSettings) });
+            addToast('AI settings saved!', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to save AI settings', 'error');
+        } finally {
+            setSavingAi(false);
+        }
+    };
+
+    const handleClearGeminiKey = async () => {
+        setSavingAi(true);
+        try {
+            await api.putSecret('geminiApiKey', '');
+            setGeminiKeyDraft('');
+            const { configured } = await api.listSecrets();
+            setSecretStatus(configured);
+            addToast('Gemini API key cleared.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to clear Gemini API key', 'error');
+        } finally {
+            setSavingAi(false);
+        }
     };
 
     const handleTestAiConnection = async () => {
+        const currentAiSettings = stripGeminiApiKey(preferences.aiSettings ?? aiSettings);
+        if (currentAiSettings.provider === 'gemini' && geminiKeyDraft.trim()) {
+            addToast('Save AI settings first to test the new Gemini API key.', 'warning');
+            return;
+        }
         setAiTesting(true);
         try {
-            const result = await aiTestConnection({ aiSettings: preferences.aiSettings ?? aiSettings });
+            const result = await aiTestConnection({ aiSettings: currentAiSettings });
             addToast(result.message, result.ok ? 'success' : 'error');
         } catch (err) {
             addToast(err instanceof Error ? err.message : 'Connection test failed', 'error');
@@ -586,14 +628,27 @@ export const SettingsPage: React.FC = () => {
                                 </FormField>
                                 {aiSettings.provider === 'gemini' && (
                                     <>
-                                        <FormField label="Gemini API Key">
-                                            <input
-                                                type="password"
-                                                value={aiSettings.geminiApiKey || ''}
-                                                onChange={e => updateAiSettings({ geminiApiKey: e.target.value })}
-                                                className="form-input"
-                                                placeholder="Or set GEMINI_API_KEY on server"
-                                            />
+                                        <FormField label={`Gemini API Key ${secretStatus.geminiApiKey?.set ? `(saved: ${secretStatus.geminiApiKey.preview})` : ''}`}>
+                                            <div className="flex gap-2">
+                                                <input
+                                                    type="password"
+                                                    value={geminiKeyDraft}
+                                                    onChange={e => setGeminiKeyDraft(e.target.value)}
+                                                    className="form-input"
+                                                    placeholder={secretStatus.geminiApiKey?.set ? 'Saved — enter a new key to replace' : 'Or set GEMINI_API_KEY on server'}
+                                                    autoComplete="new-password"
+                                                />
+                                                {secretStatus.geminiApiKey?.set && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleClearGeminiKey}
+                                                        disabled={savingAi}
+                                                        className="btn-secondary btn-sm whitespace-nowrap disabled:opacity-50"
+                                                    >
+                                                        Clear
+                                                    </button>
+                                                )}
+                                            </div>
                                         </FormField>
                                         <FormField label="Gemini Model">
                                             <input
@@ -681,16 +736,20 @@ export const SettingsPage: React.FC = () => {
                                     </>
                                 )}
                                 <div className="flex justify-end gap-2 mt-4">
-                                    <button type="button" onClick={handleTestAiConnection} disabled={aiTesting} className="btn-secondary btn-sm">
+                                    <button type="button" onClick={handleTestAiConnection} disabled={aiTesting || savingAi} className="btn-secondary btn-sm disabled:opacity-50">
                                         {aiTesting ? 'Testing…' : 'Test connection'}
                                     </button>
-                                    <button type="button" onClick={handleSaveAiSettings} className="btn-primary btn-sm">Save AI Settings</button>
+                                    <button type="button" onClick={handleSaveAiSettings} disabled={savingAi} className="btn-primary btn-sm disabled:opacity-50">
+                                        {savingAi ? 'Saving…' : 'Save AI Settings'}
+                                    </button>
                                 </div>
                             </>
                         )}
                         {!aiSettings.enabled && (
                             <div className="flex justify-end mt-4">
-                                <button type="button" onClick={handleSaveAiSettings} className="btn-primary btn-sm">Save AI Settings</button>
+                                <button type="button" onClick={handleSaveAiSettings} disabled={savingAi} className="btn-primary btn-sm disabled:opacity-50">
+                                    {savingAi ? 'Saving…' : 'Save AI Settings'}
+                                </button>
                             </div>
                         )}
                     </SettingsSection>
