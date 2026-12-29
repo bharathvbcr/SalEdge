@@ -1,65 +1,42 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import fs from 'fs';
-import { getUserByUsername, getUserById, createUser, countUsers, DbUser, updateUserPassword, clearMustChangePasswordFlag } from './db.js';
+import {
+    getUserByUsername,
+    getUserById,
+    createUser,
+    countUsers,
+    DbUser,
+    updateUserPassword,
+    createSession,
+    getSessionByTokenHash,
+    touchSessionActivity,
+    revokeSessionById,
+    revokeAllUserSessions,
+    rotateUserSessionOnPasswordChange,
+    SessionScope,
+} from './db.js';
 import { hashPassword, verifyPasswordValue, isLegacyBcryptHash } from './passwords.js';
 
-const DEFAULT_DEV_SECRET = 'bsms-dev-secret-change-in-production';
-const JWT_EXPIRES_IN = '7d';
+export const SESSION_COOKIE_NAME = 'saledge_session';
+export const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+export const ABSOLUTE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+export const PASSWORD_CHANGE_LIFETIME_MS = 15 * 60 * 1000;
+export const ACTIVITY_TOUCH_INTERVAL_MS = 60 * 1000;
+
 const ALLOW_REGISTRATION = process.env.ALLOW_REGISTRATION === 'true';
+let cookieSecureMode = false;
 
-/**
- * Desktop-managed provisioning: the packaged shell opts in via
- * BSMS_DESKTOP_MANAGED=true and points BSMS_DATA_DIR at the user's app-data
- * directory. On first launch we mint a 256-bit random secret and persist it
- * user-read-only; later launches reuse it so sessions survive restarts.
- * Every other context still refuses to start without an explicit secret.
- */
-function provisionDesktopJwtSecret(): string {
-    const dataDir = process.env.BSMS_DATA_DIR?.trim();
-    if (!dataDir) {
-        throw new Error(
-            'Refusing to start: BSMS_DESKTOP_MANAGED=true requires BSMS_DATA_DIR to provision a JWT secret.'
-        );
-    }
-    const secretFile = `${dataDir}/jwt.secret`;
-    try {
-        const existing = fs.readFileSync(secretFile, 'utf8').trim();
-        if (existing.length >= 32) return existing;
-    } catch { /* first launch */ }
-
-    const secret = crypto.randomBytes(32).toString('hex');
-    fs.writeFileSync(secretFile, `${secret}\n`, { encoding: 'utf8', mode: 0o600 });
-    console.log('[auth] Provisioned per-installation JWT secret.');
-    return secret;
+export function setCookieSecureMode(secure: boolean): void {
+    cookieSecureMode = secure;
 }
-
-function resolveJwtSecret(): string {
-    const secret = process.env.JWT_SECRET?.trim();
-    if (!secret || secret === DEFAULT_DEV_SECRET) {
-        if (process.env.BSMS_DESKTOP_MANAGED === 'true') {
-            return provisionDesktopJwtSecret();
-        }
-        if (process.env.NODE_ENV === 'production' || process.env.BSMS_DEV !== 'true') {
-            throw new Error(
-                'Refusing to start: JWT_SECRET is not set to a secure value. '
-                + 'Generate one (e.g. `openssl rand -hex 32`) and add it to .env.'
-            );
-        }
-        console.warn('[auth] Using development JWT secret — never ship this to production.');
-        return DEFAULT_DEV_SECRET;
-    }
-    return secret;
-}
-
-const JWT_SECRET = resolveJwtSecret();
 
 export interface AuthPayload {
     userId: number;
     username: string;
     role: 'admin' | 'staff';
     displayName: string;
+    sessionId: number;
+    sessionScope: SessionScope;
 }
 
 declare global {
@@ -70,14 +47,119 @@ declare global {
     }
 }
 
-export function signToken(user: DbUser): string {
-    const payload: AuthPayload = {
+export function generateSessionToken(): string {
+    return crypto.randomBytes(32).toString('base64url');
+}
+
+export function hashSessionToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+    if (!cookieHeader) return null;
+    for (const part of cookieHeader.split(';')) {
+        const eqIdx = part.indexOf('=');
+        if (eqIdx === -1) continue;
+        const key = part.slice(0, eqIdx).trim();
+        if (key === name) {
+            const rawVal = part.slice(eqIdx + 1).trim();
+            if (!rawVal) return null;
+            try {
+                return decodeURIComponent(rawVal);
+            } catch {
+                return rawVal;
+            }
+        }
+    }
+    return null;
+}
+
+function extractSessionToken(req: Request): { token: string | null; fromCookie: boolean } {
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+        const bearer = authHeader.slice(7).trim();
+        if (bearer) return { token: bearer, fromCookie: false };
+    }
+    const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (cookieToken) {
+        return { token: cookieToken, fromCookie: true };
+    }
+    return { token: null, fromCookie: false };
+}
+
+function shouldSetSecureCookie(req: Request): boolean {
+    return cookieSecureMode || req.secure;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string, maxAgeMs: number): void {
+    const maxAgeSec = Math.max(0, Math.floor(maxAgeMs / 1000));
+    const parts = [
+        `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+        'HttpOnly',
+        'SameSite=Lax',
+        'Path=/',
+        `Max-Age=${maxAgeSec}`,
+    ];
+    if (shouldSetSecureCookie(req)) {
+        parts.push('Secure');
+    }
+    res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+    const parts = [
+        `${SESSION_COOKIE_NAME}=`,
+        'HttpOnly',
+        'SameSite=Lax',
+        'Path=/',
+        'Max-Age=0',
+    ];
+    if (shouldSetSecureCookie(req)) {
+        parts.push('Secure');
+    }
+    res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function getUserAgent(req: Request): string | null {
+    const ua = req.headers['user-agent'];
+    if (typeof ua !== 'string') return null;
+    const trimmed = ua.trim();
+    return trimmed ? trimmed.slice(0, 512) : null;
+}
+
+function issueSession(
+    req: Request,
+    res: Response,
+    user: DbUser,
+    scope: SessionScope,
+    lifetimeMs: number,
+): string {
+    const token = generateSessionToken();
+    const tokenHash = hashSessionToken(token);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + lifetimeMs).toISOString();
+
+    createSession({
+        tokenHash,
         userId: user.id,
-        username: user.username,
-        role: user.role,
-        displayName: user.display_name,
-    };
-    return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+        scope,
+        createdAt: nowIso,
+        lastActiveAt: nowIso,
+        expiresAt,
+        userAgent: getUserAgent(req),
+    });
+
+    setSessionCookie(req, res, token, lifetimeMs);
+    return token;
+}
+
+function isPasswordChangeAllowedRoute(req: Request): boolean {
+    const routePath = `${req.baseUrl}${req.path}`.replace(/\/+$/, '');
+    if (req.method === 'GET' && routePath === '/api/auth/me') return true;
+    if (req.method === 'POST' && routePath === '/api/auth/change-password') return true;
+    if (req.method === 'POST' && routePath === '/api/auth/logout') return true;
+    return false;
 }
 
 function serializeUser(user: DbUser) {
@@ -107,30 +189,66 @@ function verifyAndUpgrade(user: DbUser, password: string): boolean {
 }
 
 export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
-    const header = req.headers.authorization;
-    if (!header?.startsWith('Bearer ')) {
+    const { token, fromCookie } = extractSessionToken(req);
+    if (!token) {
         res.status(401).json({ error: 'Authentication required' });
         return;
     }
 
-    const token = header.slice(7);
-    try {
-        const payload = jwt.verify(token, JWT_SECRET) as AuthPayload;
-        const user = getUserById(payload.userId);
-        if (!user || user.is_active !== 1) {
-            res.status(401).json({ error: 'User not found or deactivated' });
-            return;
-        }
-        req.user = {
-            userId: user.id,
-            username: user.username,
-            role: user.role,
-            displayName: user.display_name,
-        };
-        next();
-    } catch {
-        res.status(401).json({ error: 'Invalid or expired token' });
+    const session = getSessionByTokenHash(hashSessionToken(token));
+    if (!session || session.revoked_at !== null) {
+        if (fromCookie) clearSessionCookie(req, res);
+        res.status(401).json({ error: 'Invalid or expired session' });
+        return;
     }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAtMs = Date.parse(session.expires_at);
+    const lastActiveAtMs = Date.parse(session.last_active_at);
+
+    if (
+        Number.isNaN(expiresAtMs)
+        || Number.isNaN(lastActiveAtMs)
+        || nowMs >= expiresAtMs
+        || nowMs - lastActiveAtMs > IDLE_TIMEOUT_MS
+    ) {
+        revokeSessionById(session.id, nowIso);
+        if (fromCookie) clearSessionCookie(req, res);
+        res.status(401).json({ error: 'Session expired' });
+        return;
+    }
+
+    const user = getUserById(session.user_id);
+    if (!user || user.is_active !== 1) {
+        revokeSessionById(session.id, nowIso);
+        if (fromCookie) clearSessionCookie(req, res);
+        res.status(401).json({ error: 'User not found or deactivated' });
+        return;
+    }
+
+    const requiresPasswordChange = session.scope === 'password_change_only' || user.must_change_password === 1;
+    if (requiresPasswordChange && !isPasswordChangeAllowedRoute(req)) {
+        res.status(403).json({
+            error: 'Password change required before accessing this resource',
+            code: 'PASSWORD_CHANGE_REQUIRED',
+        });
+        return;
+    }
+
+    if (nowMs - lastActiveAtMs >= ACTIVITY_TOUCH_INTERVAL_MS) {
+        touchSessionActivity(session.id, nowIso);
+    }
+
+    req.user = {
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        displayName: user.display_name,
+        sessionId: session.id,
+        sessionScope: session.scope,
+    };
+    next();
 }
 
 export function adminMiddleware(req: Request, res: Response, next: NextFunction): void {
@@ -154,10 +272,14 @@ export function loginHandler(req: Request, res: Response): void {
         return;
     }
 
-    const token = signToken(user);
+    const mustChange = user.must_change_password === 1;
+    const scope: SessionScope = mustChange ? 'password_change_only' : 'full';
+    const lifetimeMs = mustChange ? PASSWORD_CHANGE_LIFETIME_MS : ABSOLUTE_LIFETIME_MS;
+    const token = issueSession(req, res, user, scope, lifetimeMs);
+
     res.json({
         token,
-        mustChangePassword: user.must_change_password === 1,
+        mustChangePassword: mustChange,
         user: serializeUser(user),
     });
 }
@@ -206,7 +328,7 @@ export function registerHandler(req: Request, res: Response): void {
         isFirstUser ? 'admin' : (role === 'admin' && req.user?.role === 'admin' ? 'admin' : 'staff')
     );
 
-    const token = signToken(user);
+    const token = issueSession(req, res, user, 'full', ABSOLUTE_LIFETIME_MS);
     res.status(201).json({
         token,
         mustChangePassword: false,
@@ -214,7 +336,7 @@ export function registerHandler(req: Request, res: Response): void {
     });
 }
 
-/** Self-service password change: requires the current password. */
+/** Self-service password change: requires the current password, rotates session to full scope, revokes all other sessions. */
 export function changePasswordHandler(req: Request, res: Response): void {
     if (!req.user) {
         res.status(401).json({ error: 'Not authenticated' });
@@ -241,10 +363,42 @@ export function changePasswordHandler(req: Request, res: Response): void {
         return;
     }
 
-    updateUserPassword(user.id, hashPassword(newPassword));
-    // Password change clears the forced-change flag.
-    clearMustChangePasswordFlag(user.id);
+    const newToken = generateSessionToken();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + ABSOLUTE_LIFETIME_MS).toISOString();
+
+    rotateUserSessionOnPasswordChange({
+        userId: user.id,
+        passwordHash: hashPassword(newPassword),
+        newTokenHash: hashSessionToken(newToken),
+        nowIso,
+        expiresAt,
+        userAgent: getUserAgent(req),
+    });
+
+    setSessionCookie(req, res, newToken, ABSOLUTE_LIFETIME_MS);
 
     const fresh = getUserById(req.user.userId)!;
-    res.json({ ok: true, user: serializeUser(fresh) });
+    res.json({ ok: true, token: newToken, user: serializeUser(fresh) });
+}
+
+export function logoutHandler(req: Request, res: Response): void {
+    if (!req.user) {
+        res.status(401).json({ error: 'Not authenticated' });
+        return;
+    }
+    revokeSessionById(req.user.sessionId);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+}
+
+export function logoutAllHandler(req: Request, res: Response): void {
+    if (!req.user) {
+        res.status(401).json({ error: 'Not authenticated' });
+        return;
+    }
+    const revokedCount = revokeAllUserSessions(req.user.userId);
+    clearSessionCookie(req, res);
+    res.json({ ok: true, revokedCount });
 }

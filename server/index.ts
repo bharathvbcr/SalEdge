@@ -6,7 +6,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import type { Server } from 'node:http';
-import { initDb, seedUsersIfEmpty, closeDb, backupDatabase } from './db.js';
+import { initDb, seedUsersIfEmpty, closeDb, backupDatabase, pruneExpiredSessions } from './db.js';
 import {
     authMiddleware,
     adminMiddleware,
@@ -14,6 +14,9 @@ import {
     meHandler,
     registerHandler,
     changePasswordHandler,
+    logoutHandler,
+    logoutAllHandler,
+    setCookieSecureMode,
 } from './auth.js';
 import { rateLimit } from './rateLimit.js';
 import {
@@ -45,6 +48,17 @@ import { getDevFrontendPort, writeDevRuntime } from './devRuntime.js';
 
 initDb();
 seedUsersIfEmpty();
+pruneExpiredSessions();
+
+const SESSION_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const sessionPruneTimer = setInterval(() => {
+    try {
+        pruneExpiredSessions();
+    } catch (err) {
+        console.warn('[sessions] Periodic prune failed:', err instanceof Error ? err.message : err);
+    }
+}, SESSION_PRUNE_INTERVAL_MS);
+sessionPruneTimer.unref();
 
 const app = express();
 
@@ -149,6 +163,8 @@ app.get('/api/network-info', authMiddleware, (_req, res) => {
 app.post('/api/auth/login', authRateLimiter, loginHandler);
 app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }), registerHandler);
 app.post('/api/auth/change-password', authMiddleware, changePasswordHandler);
+app.post('/api/auth/logout', authMiddleware, logoutHandler);
+app.post('/api/auth/logout-all', authMiddleware, logoutAllHandler);
 app.get('/api/auth/me', authMiddleware, meHandler);
 
 app.get('/api/users', authMiddleware, adminMiddleware, listUsersHandler);
@@ -235,6 +251,7 @@ async function startServer() {
 
     const localCerts = isServingBuiltFrontend ? await ensureLocalCerts() : null;
     serverUsesHttps = !!localCerts;
+    setCookieSecureMode(serverUsesHttps);
     const mobileProtocol = serverUsesHttps ? 'https' : 'http';
     const mobilePort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
 
@@ -265,6 +282,7 @@ function gracefulShutdown(signal: string) {
     let exiting = false;
     const exit = () => { if (!exiting) { exiting = true; process.exit(0); } };
 
+    clearInterval(sessionPruneTimer);
     shutdownSemanticLayer();
 
     // Production builds persist one last online backup before closing.

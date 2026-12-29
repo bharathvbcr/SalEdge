@@ -187,11 +187,11 @@ const AuthenticatedApp: React.FC = () => {
     // crashed with "useToast must be used within a ToastProvider" for any
     // returning user whose account still carried a seeded password.
     return (
-        <ConfigProvider>
-            <ToastProvider>
-                {user?.mustChangePassword ? (
-                    <ForcePasswordChange />
-                ) : (
+        <ToastProvider>
+            {user?.mustChangePassword ? (
+                <ForcePasswordChange />
+            ) : (
+                <ConfigProvider>
                     <StorageConflictBridge>
                         <MasterDataProvider>
                             <AppDataProvider>
@@ -205,9 +205,9 @@ const AuthenticatedApp: React.FC = () => {
                             </AppDataProvider>
                         </MasterDataProvider>
                     </StorageConflictBridge>
-                )}
-            </ToastProvider>
-        </ConfigProvider>
+                </ConfigProvider>
+            )}
+        </ToastProvider>
     );
 };
 
