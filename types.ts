@@ -81,6 +81,14 @@ export interface ServiceJob {
     loanerItemDetails?: string; // New: Standby battery details
     loanerStatus?: 'Given' | 'Returned'; // New: Track loaner return
 
+    // Delivery & POS Billing Fields (optional for backward compatibility with legacy jobs)
+    firmId?: string;
+    deliveredDate?: string;
+    paymentMethod?: 'Cash' | 'Card' | 'UPI';
+    paymentStatus?: 'Paid' | 'Due';
+    transactionId?: string;
+    sacCode?: string;
+
     // RMA / Warranty Claim Fields
     warrantyClaim?: {
         isClaim: boolean;

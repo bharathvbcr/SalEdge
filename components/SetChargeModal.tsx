@@ -11,14 +11,14 @@ interface SetChargeModalProps {
 
 export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, onUpdate }) => {
     const { defaultFirm } = useConfig();
-    const [charge, setCharge] = useState(job.chargeAmount || '');
+    const [charge, setCharge] = useState(job.chargeAmount !== undefined && job.chargeAmount !== null ? String(job.chargeAmount) : '');
     const [notes, setNotes] = useState(job.notes || '');
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         onUpdate({
             ...job,
-            chargeAmount: Number(charge),
+            chargeAmount: Math.max(0, Number(charge) || 0),
             notes: notes,
         });
         onClose();
@@ -33,10 +33,12 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
                     <input
                         id="chargeAmount"
                         type="number"
+                        min="0"
+                        step="0.01"
                         value={charge}
                         onChange={e => setCharge(e.target.value)}
                         className="form-input"
-                        placeholder="e.g., 500"
+                        placeholder="e.g., 500 (or 0 for warranty)"
                         required
                     />
                 </div>
