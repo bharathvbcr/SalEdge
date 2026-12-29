@@ -1,15 +1,34 @@
 import { Request, Response } from 'express';
 import { getSecret } from './secrets.js';
+import { appendAuditLog } from '../db.js';
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
 const ACK_NO_REGEX = /^\d{1,15}$/;
 
+interface GspAuditSpec {
+    successAction: string;
+    failureAction: string;
+    entityType: string;
+    formatSuccess: (payload: Record<string, unknown>) => string;
+}
+
+function extractTransactionId(transaction: Record<string, unknown>): string | undefined {
+    const candidate = transaction.id ?? transaction.invoiceNumber;
+    return typeof candidate === 'string' && candidate.trim() ? candidate.trim().slice(0, 256) : undefined;
+}
+
 /**
  * Server-side proxy to the configured GSP. The API key and endpoint never
  * reach the browser. Failures are returned loudly — no mock fallback here.
  */
-async function proxyGsp(req: Request, res: Response, path: string, validate: (payload: Record<string, unknown>) => string | null): Promise<void> {
+async function proxyGsp(
+    req: Request,
+    res: Response,
+    path: string,
+    validate: (payload: Record<string, unknown>) => string | null,
+    auditSpec: GspAuditSpec,
+): Promise<void> {
     const apiKey = getSecret('eInvoiceApiKey');
     const gspUrl = getSecret('eInvoiceGspUrl');
 
@@ -18,11 +37,13 @@ async function proxyGsp(req: Request, res: Response, path: string, validate: (pa
         return;
     }
 
-    const transaction = req.body?.transaction;
+    const transaction = req.body?.transaction as Record<string, unknown> | undefined;
     if (!transaction || typeof transaction !== 'object') {
         res.status(400).json({ error: 'transaction object is required' });
         return;
     }
+
+    const entityId = extractTransactionId(transaction);
 
     try {
         const base = gspUrl.replace(/\/$/, '');
@@ -39,6 +60,16 @@ async function proxyGsp(req: Request, res: Response, path: string, validate: (pa
         if (!upstream.ok) {
             const detail = await upstream.text().catch(() => upstream.statusText);
             console.error(`[einvoice] GSP ${path} failed (${upstream.status}):`, detail.slice(0, 500));
+            appendAuditLog({
+                userId: req.user?.userId,
+                username: req.user?.username ?? 'unknown',
+                role: req.user?.role ?? 'staff',
+                source: 'server',
+                action: auditSpec.failureAction,
+                entityType: auditSpec.entityType,
+                entityId,
+                details: `GSP rejected request (HTTP ${upstream.status})`,
+            });
             res.status(502).json({ error: `GSP rejected the request (${upstream.status}).` });
             return;
         }
@@ -46,27 +77,80 @@ async function proxyGsp(req: Request, res: Response, path: string, validate: (pa
         const payload = await upstream.json() as Record<string, unknown>;
         const invalid = validate(payload);
         if (invalid) {
+            appendAuditLog({
+                userId: req.user?.userId,
+                username: req.user?.username ?? 'unknown',
+                role: req.user?.role ?? 'staff',
+                source: 'server',
+                action: auditSpec.failureAction,
+                entityType: auditSpec.entityType,
+                entityId,
+                details: `GSP returned invalid response: ${invalid}`,
+            });
             res.status(502).json({ error: `GSP returned an invalid response: ${invalid}` });
             return;
         }
+
+        appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'staff',
+            source: 'server',
+            action: auditSpec.successAction,
+            entityType: auditSpec.entityType,
+            entityId,
+            details: auditSpec.formatSuccess(payload),
+        });
         res.json(payload);
     } catch (err) {
         console.error('[einvoice] GSP call failed:', err instanceof Error ? err.message : err);
+        appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'staff',
+            source: 'server',
+            action: auditSpec.failureAction,
+            entityType: auditSpec.entityType,
+            entityId,
+            details: 'GSP endpoint unreachable',
+        });
         res.status(502).json({ error: 'Could not reach the GSP endpoint. Check connectivity and configuration.' });
     }
 }
 
 export function generateEInvoiceHandler(req: Request, res: Response): void {
-    void proxyGsp(req, res, '/einvoice/generate', payload => {
-        if (!IRN_REGEX.test(String(payload.irn ?? ''))) return 'invalid IRN format';
-        if (!ACK_NO_REGEX.test(String(payload.ackNo ?? ''))) return 'invalid Ack No format';
-        return null;
-    });
+    void proxyGsp(
+        req,
+        res,
+        '/einvoice/generate',
+        payload => {
+            if (!IRN_REGEX.test(String(payload.irn ?? ''))) return 'invalid IRN format';
+            if (!ACK_NO_REGEX.test(String(payload.ackNo ?? ''))) return 'invalid Ack No format';
+            return null;
+        },
+        {
+            successAction: 'EINVOICE_GENERATED',
+            failureAction: 'EINVOICE_FAILED',
+            entityType: 'Transaction',
+            formatSuccess: payload => `Generated E-Invoice IRN ${String(payload.irn).slice(0, 16)}… (Ack ${String(payload.ackNo)})`,
+        },
+    );
 }
 
 export function generateEWayBillHandler(req: Request, res: Response): void {
-    void proxyGsp(req, res, '/ewaybill/generate', payload => {
-        if (!EWAY_BILL_REGEX.test(String(payload.eWayBillNo ?? ''))) return 'invalid E-Way Bill number';
-        return null;
-    });
+    void proxyGsp(
+        req,
+        res,
+        '/ewaybill/generate',
+        payload => {
+            if (!EWAY_BILL_REGEX.test(String(payload.eWayBillNo ?? ''))) return 'invalid E-Way Bill number';
+            return null;
+        },
+        {
+            successAction: 'EWAYBILL_GENERATED',
+            failureAction: 'EWAYBILL_FAILED',
+            entityType: 'Transaction',
+            formatSuccess: payload => `Generated E-Way Bill ${String(payload.eWayBillNo)}`,
+        },
+    );
 }

@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { listUsers, createUser, updateUser, getUserById } from '../db.js';
+import { listUsers, createUser, updateUser, getUserById, appendAuditLog } from '../db.js';
 
 export function listUsersHandler(_req: Request, res: Response): void {
     const users = listUsers().map(u => ({
@@ -33,6 +33,16 @@ export function createUserHandler(req: Request, res: Response): void {
             displayName?.trim() || username.trim(),
             role === 'admin' ? 'admin' : 'staff'
         );
+        appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'admin',
+            source: 'server',
+            action: 'USER_CREATED',
+            entityType: 'User',
+            entityId: String(user.id),
+            details: `Created user ${user.username} (role: ${user.role})`,
+        });
         res.status(201).json({
             user: {
                 id: user.id,
@@ -66,11 +76,42 @@ export function updateUserHandler(req: Request, res: Response): void {
         return;
     }
 
+    const existing = getUserById(id);
+    if (!existing) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+    }
+
     const user = updateUser(id, { displayName, role, isActive, password });
     if (!user) {
         res.status(404).json({ error: 'User not found' });
         return;
     }
+
+    const changes: string[] = [];
+    if (displayName !== undefined && displayName !== existing.display_name) {
+        changes.push(`displayName=${user.display_name}`);
+    }
+    if (role !== undefined && role !== existing.role) {
+        changes.push(`role=${existing.role}->${user.role}`);
+    }
+    if (isActive !== undefined && (isActive ? 1 : 0) !== existing.is_active) {
+        changes.push(`isActive=${user.is_active === 1}`);
+    }
+    if (password) {
+        changes.push('passwordReset=true');
+    }
+
+    appendAuditLog({
+        userId: req.user?.userId,
+        username: req.user?.username ?? 'unknown',
+        role: req.user?.role ?? 'admin',
+        source: 'server',
+        action: 'USER_UPDATED',
+        entityType: 'User',
+        entityId: String(user.id),
+        details: `Updated user ${user.username}${changes.length > 0 ? `: ${changes.join(', ')}` : ''}`,
+    });
 
     res.json({
         user: {

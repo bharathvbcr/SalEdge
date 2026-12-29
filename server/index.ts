@@ -25,7 +25,12 @@ import {
     createBackupHandler,
     listBackupsHandler,
 } from './routes/data.js';
-import { createAuditHandler, listAuditHandler } from './routes/audit.js';
+import {
+    createAuditHandler,
+    listAuditHandler,
+    verifyAuditHandler,
+    exportAuditHandler,
+} from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
@@ -126,6 +131,13 @@ app.use(express.json({ limit: '10mb' }));
 // Brute-force protection for credential endpoints (per-IP fixed window).
 const authRateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
 
+// Per-user rate limiter for client-submitted audit entries.
+const clientAuditRateLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+    keyExtractor: req => (req.user ? `audit:user:${req.user.userId}` : `audit:ip:${req.ip ?? 'unknown'}`),
+});
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -162,7 +174,9 @@ app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler)
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
-app.post('/api/audit', authMiddleware, createAuditHandler);
+app.get('/api/audit/verify', authMiddleware, adminMiddleware, verifyAuditHandler);
+app.get('/api/audit/export', authMiddleware, adminMiddleware, exportAuditHandler);
+app.post('/api/audit', authMiddleware, clientAuditRateLimiter, createAuditHandler);
 
 app.get('/api/secrets', authMiddleware, adminMiddleware, listSecretsHandler);
 app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler);

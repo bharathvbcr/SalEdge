@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './passwords.js';
@@ -62,11 +63,14 @@ export function initDb(): void {
             user_id INTEGER,
             username TEXT NOT NULL,
             role TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'server',
             action TEXT NOT NULL,
             entity_type TEXT,
             entity_id TEXT,
             details TEXT,
-            snapshot TEXT
+            snapshot TEXT,
+            prev_hash TEXT,
+            entry_hash TEXT
         );
     `);
 
@@ -86,6 +90,19 @@ function migrateSchema(): void {
     const columns = (db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[]).map(c => c.name);
     if (!columns.includes('must_change_password')) {
         db.exec(`ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0`);
+    }
+
+    // Add hash-chain and source columns to existing audit_log tables without
+    // modifying pre-migration rows (which remain legacy with NULL hashes).
+    const auditColumns = (db.prepare(`PRAGMA table_info(audit_log)`).all() as { name: string }[]).map(c => c.name);
+    if (!auditColumns.includes('source')) {
+        db.exec(`ALTER TABLE audit_log ADD COLUMN source TEXT NOT NULL DEFAULT 'server'`);
+    }
+    if (!auditColumns.includes('prev_hash')) {
+        db.exec(`ALTER TABLE audit_log ADD COLUMN prev_hash TEXT`);
+    }
+    if (!auditColumns.includes('entry_hash')) {
+        db.exec(`ALTER TABLE audit_log ADD COLUMN entry_hash TEXT`);
     }
 }
 
@@ -314,13 +331,18 @@ export function clearAllData(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Server-side append-only audit trail
+// Server-side append-only hash-chained audit trail
 // ---------------------------------------------------------------------------
+
+export const AUDIT_GENESIS_HASH = '0'.repeat(64);
+
+export type AuditSource = 'server' | 'client';
 
 export interface AuditEntryInput {
     userId?: number;
     username: string;
     role: string;
+    source?: AuditSource;
     action: string;
     entityType?: string;
     entityId?: string;
@@ -328,45 +350,335 @@ export interface AuditEntryInput {
     snapshot?: string;
 }
 
+export interface AuditLogRow {
+    id: number;
+    ts: string;
+    user_id: number | null;
+    username: string;
+    role: string;
+    source: string;
+    action: string;
+    entity_type: string | null;
+    entity_id: string | null;
+    details: string | null;
+    snapshot: string | null;
+    prev_hash: string | null;
+    entry_hash: string | null;
+}
+
+export interface AuditLogFilters {
+    action?: string;
+    source?: AuditSource;
+    username?: string;
+    search?: string;
+}
+
+export interface AuditChainVerification {
+    valid: boolean;
+    checkedCount: number;
+    legacyCount: number;
+    firstBrokenId: number | null;
+    headHash: string | null;
+}
+
+export function computeAuditEntryHash(fields: {
+    prev_hash: string;
+    ts: string;
+    user_id: number | null;
+    username: string;
+    role: string;
+    source: string;
+    action: string;
+    entity_type: string | null;
+    entity_id: string | null;
+    details: string | null;
+    snapshot: string | null;
+}): string {
+    const canonical = JSON.stringify([
+        fields.prev_hash,
+        fields.ts,
+        fields.user_id ?? null,
+        fields.username,
+        fields.role,
+        fields.source,
+        fields.action,
+        fields.entity_type ?? null,
+        fields.entity_id ?? null,
+        fields.details ?? null,
+        fields.snapshot ?? null,
+    ]);
+    return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
 export function appendAuditLog(entry: AuditEntryInput): number {
-    const result = db.prepare(`
-        INSERT INTO audit_log (ts, user_id, username, role, action, entity_type, entity_id, details, snapshot)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-        new Date().toISOString(),
-        entry.userId ?? null,
-        entry.username,
-        entry.role,
-        entry.action,
-        entry.entityType ?? null,
-        entry.entityId ?? null,
-        entry.details ?? null,
-        entry.snapshot ?? null
-    );
-    return Number(result.lastInsertRowid);
+    const insertChained = db.transaction((input: AuditEntryInput): number => {
+        const lastRow = db.prepare(`
+            SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1
+        `).get() as { entry_hash: string | null } | undefined;
+
+        const prevHash = lastRow?.entry_hash ?? AUDIT_GENESIS_HASH;
+        const ts = new Date().toISOString();
+        const userId = input.userId ?? null;
+        const source: AuditSource = input.source === 'client' ? 'client' : 'server';
+        const entityType = input.entityType ?? null;
+        const entityId = input.entityId ?? null;
+        const details = input.details ?? null;
+        const snapshot = input.snapshot ?? null;
+
+        const entryHash = computeAuditEntryHash({
+            prev_hash: prevHash,
+            ts,
+            user_id: userId,
+            username: input.username,
+            role: input.role,
+            source,
+            action: input.action,
+            entity_type: entityType,
+            entity_id: entityId,
+            details,
+            snapshot,
+        });
+
+        const result = db.prepare(`
+            INSERT INTO audit_log (
+                ts, user_id, username, role, source, action,
+                entity_type, entity_id, details, snapshot, prev_hash, entry_hash
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            ts,
+            userId,
+            input.username,
+            input.role,
+            source,
+            input.action,
+            entityType,
+            entityId,
+            details,
+            snapshot,
+            prevHash,
+            entryHash,
+        );
+        return Number(result.lastInsertRowid);
+    });
+
+    return insertChained.immediate(entry);
+}
+
+function buildAuditWhereClause(filters?: AuditLogFilters): { whereSql: string; params: unknown[] } {
+    if (!filters) return { whereSql: '', params: [] };
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters.action) {
+        clauses.push('action = ?');
+        params.push(filters.action);
+    }
+    if (filters.source) {
+        clauses.push('source = ?');
+        params.push(filters.source);
+    }
+    if (filters.username) {
+        clauses.push('LOWER(username) = LOWER(?)');
+        params.push(filters.username);
+    }
+    if (filters.search) {
+        const pattern = `%${filters.search}%`;
+        clauses.push('(username LIKE ? OR action LIKE ? OR entity_type LIKE ? OR entity_id LIKE ? OR details LIKE ?)');
+        params.push(pattern, pattern, pattern, pattern, pattern);
+    }
+
+    return {
+        whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+        params,
+    };
 }
 
 export function listAuditLogs(limit: number, offset: number): Record<string, unknown>[] {
     return db.prepare(`
-        SELECT id, ts, username, role, action, entity_type, entity_id, details
+        SELECT id, ts, user_id, username, role, source, action, entity_type, entity_id, details, prev_hash, entry_hash
         FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?
     `).all(limit, offset) as Record<string, unknown>[];
+}
+
+export function listAuditLogsFiltered(options: {
+    limit: number;
+    offset: number;
+    filters?: AuditLogFilters;
+}): { rows: AuditLogRow[]; total: number } {
+    const { whereSql, params } = buildAuditWhereClause(options.filters);
+    const totalRow = db.prepare(`SELECT COUNT(*) AS c FROM audit_log ${whereSql}`).get(...params) as { c: number };
+    const rows = db.prepare(`
+        SELECT id, ts, user_id, username, role, source, action, entity_type, entity_id, details, prev_hash, entry_hash
+        FROM audit_log ${whereSql}
+        ORDER BY id DESC LIMIT ? OFFSET ?
+    `).all(...params, options.limit, options.offset) as AuditLogRow[];
+    return { rows, total: totalRow.c };
+}
+
+export function iterateAuditLogs(filters?: AuditLogFilters): IterableIterator<AuditLogRow> {
+    const { whereSql, params } = buildAuditWhereClause(filters);
+    const stmt = db.prepare(`
+        SELECT id, ts, user_id, username, role, source, action, entity_type, entity_id, details, snapshot, prev_hash, entry_hash
+        FROM audit_log ${whereSql}
+        ORDER BY id ASC
+    `);
+    return stmt.iterate(...params) as IterableIterator<AuditLogRow>;
+}
+
+export function verifyAuditChain(): AuditChainVerification {
+    let checkedCount = 0;
+    let legacyCount = 0;
+    let seenChained = false;
+    let expectedPrevHash = AUDIT_GENESIS_HASH;
+    let headHash: string | null = null;
+    let firstBrokenId: number | null = null;
+    let valid = true;
+
+    const stmt = db.prepare(`
+        SELECT id, ts, user_id, username, role, source, action, entity_type, entity_id, details, snapshot, prev_hash, entry_hash
+        FROM audit_log
+        ORDER BY id ASC
+    `);
+
+    for (const row of stmt.iterate() as IterableIterator<AuditLogRow>) {
+        const isLegacy = row.prev_hash === null && row.entry_hash === null;
+        if (isLegacy) {
+            if (!seenChained) {
+                legacyCount += 1;
+                continue;
+            }
+            valid = false;
+            firstBrokenId = row.id;
+            break;
+        }
+
+        seenChained = true;
+        checkedCount += 1;
+
+        if (typeof row.prev_hash !== 'string' || typeof row.entry_hash !== 'string') {
+            valid = false;
+            firstBrokenId = row.id;
+            break;
+        }
+
+        if (row.prev_hash !== expectedPrevHash) {
+            valid = false;
+            firstBrokenId = row.id;
+            break;
+        }
+
+        const expectedHash = computeAuditEntryHash({
+            prev_hash: row.prev_hash,
+            ts: row.ts,
+            user_id: row.user_id,
+            username: row.username,
+            role: row.role,
+            source: row.source,
+            action: row.action,
+            entity_type: row.entity_type,
+            entity_id: row.entity_id,
+            details: row.details,
+            snapshot: row.snapshot,
+        });
+
+        if (expectedHash !== row.entry_hash) {
+            valid = false;
+            firstBrokenId = row.id;
+            break;
+        }
+
+        expectedPrevHash = row.entry_hash;
+        headHash = row.entry_hash;
+    }
+
+    if (valid) {
+        const triggers = (db.prepare(`
+            SELECT name FROM sqlite_master
+            WHERE type = 'trigger' AND tbl_name = 'audit_log'
+        `).all() as { name: string }[]).map(t => t.name);
+        if (!triggers.includes('audit_log_no_update') || !triggers.includes('audit_log_no_delete')) {
+            valid = false;
+        }
+    }
+
+    return {
+        valid,
+        checkedCount,
+        legacyCount,
+        firstBrokenId,
+        headHash,
+    };
 }
 
 // ---------------------------------------------------------------------------
 // Backups and pre-destructive snapshots
 // ---------------------------------------------------------------------------
 
+function writeAuditArchiveForBackup(backupBasePath: string): { archivePath: string; manifestPath: string } {
+    const archivePath = `${backupBasePath}.audit.jsonl`;
+    const manifestPath = `${backupBasePath}.audit.sha256.json`;
+    const hasher = crypto.createHash('sha256');
+    let entryCount = 0;
+    let headHash: string | null = null;
+
+    const fd = fs.openSync(archivePath, 'w');
+    try {
+        for (const row of iterateAuditLogs()) {
+            const line = JSON.stringify({
+                id: row.id,
+                ts: row.ts,
+                userId: row.user_id,
+                username: row.username,
+                role: row.role,
+                source: row.source,
+                action: row.action,
+                entityType: row.entity_type,
+                entityId: row.entity_id,
+                details: row.details,
+                snapshot: row.snapshot,
+                prevHash: row.prev_hash,
+                entryHash: row.entry_hash,
+            }) + '\n';
+            const buf = Buffer.from(line, 'utf8');
+            fs.writeSync(fd, buf);
+            hasher.update(buf);
+            entryCount += 1;
+            if (row.entry_hash) {
+                headHash = row.entry_hash;
+            }
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+
+    const manifest = {
+        createdAt: new Date().toISOString(),
+        backupFile: path.basename(`${backupBasePath}.sqlite`),
+        archiveFile: path.basename(archivePath),
+        algorithm: 'sha256',
+        sha256: hasher.digest('hex'),
+        entryCount,
+        headHash,
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+
+    return { archivePath, manifestPath };
+}
+
 /**
  * Online backup via better-sqlite3 (safe while WAL is active).
+ * Also writes a verifiable JSONL audit archive and SHA-256 manifest in BACKUP_DIR.
  * Returns the absolute backup file path.
  */
 export async function backupDatabase(label = 'manual'): Promise<string> {
     if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const dest = path.join(BACKUP_DIR, `bsms-${stamp}-${label}.sqlite`);
+    const basePath = path.join(BACKUP_DIR, `bsms-${stamp}-${label}`);
+    const dest = `${basePath}.sqlite`;
 
     await db.backup(dest);
+    writeAuditArchiveForBackup(basePath);
     pruneBackups();
     return dest;
 }
@@ -377,7 +689,10 @@ function pruneBackups(): void {
         .map(f => ({ f, mtime: fs.statSync(path.join(BACKUP_DIR, f)).mtimeMs }))
         .sort((a, b) => b.mtime - a.mtime);
     for (const old of files.slice(MAX_BACKUPS)) {
-        try { fs.unlinkSync(path.join(BACKUP_DIR, old.f)); } catch { /* best effort */ }
+        const stem = old.f.slice(0, -'.sqlite'.length);
+        for (const candidate of [old.f, `${stem}.audit.jsonl`, `${stem}.audit.sha256.json`]) {
+            try { fs.unlinkSync(path.join(BACKUP_DIR, candidate)); } catch { /* best effort */ }
+        }
     }
 }
 

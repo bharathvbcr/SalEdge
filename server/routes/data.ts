@@ -74,6 +74,16 @@ export function putDataHandler(req: Request, res: Response): void {
             });
             return;
         }
+        appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'system',
+            source: 'server',
+            action: 'DATA_UPDATE',
+            entityType: 'AppData',
+            entityId: key,
+            details: `Created collection ${key} (v${result.version})`,
+        });
         res.json({ ok: true, version: result.version });
         return;
     }
@@ -88,6 +98,17 @@ export function putDataHandler(req: Request, res: Response): void {
         });
         return;
     }
+
+    appendAuditLog({
+        userId: req.user?.userId,
+        username: req.user?.username ?? 'unknown',
+        role: req.user?.role ?? 'system',
+        source: 'server',
+        action: 'DATA_UPDATE',
+        entityType: 'AppData',
+        entityId: key,
+        details: `Updated collection ${key} (v${result.version})`,
+    });
 
     res.json({ ok: true, version: result.version });
 }

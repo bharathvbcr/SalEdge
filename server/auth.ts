@@ -2,7 +2,16 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import fs from 'fs';
-import { getUserByUsername, getUserById, createUser, countUsers, DbUser, updateUserPassword, clearMustChangePasswordFlag } from './db.js';
+import {
+    getUserByUsername,
+    getUserById,
+    createUser,
+    countUsers,
+    DbUser,
+    updateUserPassword,
+    clearMustChangePasswordFlag,
+    appendAuditLog,
+} from './db.js';
 import { hashPassword, verifyPasswordValue, isLegacyBcryptHash } from './passwords.js';
 
 const DEFAULT_DEV_SECRET = 'bsms-dev-secret-change-in-production';
@@ -148,11 +157,38 @@ export function loginHandler(req: Request, res: Response): void {
         return;
     }
 
-    const user = getUserByUsername(username.trim().toLowerCase());
+    const normalizedUsername = username.trim().toLowerCase();
+    const user = getUserByUsername(normalizedUsername);
     if (!user || user.is_active !== 1 || !verifyAndUpgrade(user, password)) {
+        const reason = !user
+            ? 'unknown user'
+            : user.is_active !== 1
+                ? 'account deactivated'
+                : 'invalid password';
+        appendAuditLog({
+            userId: user?.id,
+            username: normalizedUsername,
+            role: user?.role ?? 'unknown',
+            source: 'server',
+            action: 'AUTH_LOGIN_FAILED',
+            entityType: 'User',
+            entityId: user ? String(user.id) : normalizedUsername,
+            details: `Login failed: ${reason}`,
+        });
         res.status(401).json({ error: 'Invalid username or password' });
         return;
     }
+
+    appendAuditLog({
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        source: 'server',
+        action: 'AUTH_LOGIN',
+        entityType: 'User',
+        entityId: String(user.id),
+        details: 'User logged in',
+    });
 
     const token = signToken(user);
     res.json({
@@ -206,6 +242,17 @@ export function registerHandler(req: Request, res: Response): void {
         isFirstUser ? 'admin' : (role === 'admin' && req.user?.role === 'admin' ? 'admin' : 'staff')
     );
 
+    appendAuditLog({
+        userId: req.user?.userId ?? user.id,
+        username: req.user?.username ?? user.username,
+        role: req.user?.role ?? user.role,
+        source: 'server',
+        action: 'AUTH_REGISTER',
+        entityType: 'User',
+        entityId: String(user.id),
+        details: `Registered user ${user.username} (role: ${user.role})`,
+    });
+
     const token = signToken(user);
     res.status(201).json({
         token,
@@ -237,6 +284,16 @@ export function changePasswordHandler(req: Request, res: Response): void {
 
     const user = getUserById(req.user.userId);
     if (!user || !verifyAndUpgrade(user, currentPassword)) {
+        appendAuditLog({
+            userId: req.user.userId,
+            username: req.user.username,
+            role: req.user.role,
+            source: 'server',
+            action: 'AUTH_PASSWORD_CHANGE_FAILED',
+            entityType: 'User',
+            entityId: String(req.user.userId),
+            details: 'Password change failed: incorrect current password',
+        });
         res.status(401).json({ error: 'Current password is incorrect' });
         return;
     }
@@ -244,6 +301,17 @@ export function changePasswordHandler(req: Request, res: Response): void {
     updateUserPassword(user.id, hashPassword(newPassword));
     // Password change clears the forced-change flag.
     clearMustChangePasswordFlag(user.id);
+
+    appendAuditLog({
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        source: 'server',
+        action: 'AUTH_PASSWORD_CHANGED',
+        entityType: 'User',
+        entityId: String(user.id),
+        details: 'User changed own password',
+    });
 
     const fresh = getUserById(req.user.userId)!;
     res.json({ ok: true, user: serializeUser(fresh) });

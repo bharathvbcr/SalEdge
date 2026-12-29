@@ -618,12 +618,16 @@ export interface InventoryLog {
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    action: string;
+    source?: 'server' | 'client';
+    entityType: string;
     entityId: string;
-    userRole: UserRole;
+    userRole: UserRole | string;
+    username?: string;
     details: string;
     snapshot?: string; // JSON snapshot of deleted entity
+    prevHash?: string | null;
+    entryHash?: string | null;
 }
 
 export interface AppNotification {

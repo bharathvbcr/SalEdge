@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { getData, setData } from '../db.js';
+import { getData, setData, appendAuditLog } from '../db.js';
 
 const SECRET_NAMES = new Set(['geminiApiKey', 'eInvoiceApiKey', 'eInvoiceGspUrl']);
 const SECRETS_KEY = '_secrets';
@@ -39,12 +39,24 @@ export function putSecretHandler(req: Request, res: Response): void {
     }
 
     const secrets = readSecrets();
-    if (!value.trim()) {
+    const cleared = !value.trim();
+    if (cleared) {
         delete secrets[name];
     } else {
         secrets[name] = value.trim();
     }
     writeSecrets(secrets);
+
+    appendAuditLog({
+        userId: req.user?.userId,
+        username: req.user?.username ?? 'unknown',
+        role: req.user?.role ?? 'admin',
+        source: 'server',
+        action: cleared ? 'SECRET_CLEARED' : 'SECRET_UPDATED',
+        entityType: 'Secret',
+        entityId: name,
+        details: cleared ? `Cleared server secret ${name}` : `Updated server secret ${name}`,
+    });
 
     res.json({
         ok: true,
