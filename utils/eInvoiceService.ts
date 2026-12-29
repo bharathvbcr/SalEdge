@@ -105,14 +105,31 @@ export async function generateEWayBill(
 }
 
 /**
- * The e-invoicing mandate applies by aggregate annual TURNOVER (configured per
- * firm in Settings), not per-invoice value — so any B2B invoice from a
- * mandate-covered firm needs an IRN.
+ * E-invoicing applies only to non-quotation B2B Sale/Return documents under
+ * the Regular GST regime with a non-empty customer GSTIN.
  */
-export function requiresEInvoice(transaction: Transaction, mandateApplied = false): boolean {
-    return !!(mandateApplied && transaction.customerGst);
+export function isEInvoiceEligible(transaction: Transaction): boolean {
+    if (transaction.status === 'Quotation') return false;
+    if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
+    if (transaction.taxRegime !== 'Regular') return false;
+    return Boolean(transaction.customerGst?.trim());
 }
 
+/**
+ * The e-invoicing mandate applies by aggregate annual TURNOVER (configured per
+ * firm in Settings), not per-invoice value — so any eligible B2B invoice or
+ * credit note from a mandate-covered firm needs an IRN.
+ */
+export function requiresEInvoice(transaction: Transaction, mandateApplied = false): boolean {
+    return Boolean(mandateApplied && isEInvoiceEligible(transaction));
+}
+
+/**
+ * E-Way Bills apply to non-quotation Sale/Return goods movements when
+ * consignment value is at least ₹50,000 or the movement is interstate.
+ */
 export function requiresEWayBill(transaction: Transaction): boolean {
-    return transaction.total >= 50000 && transaction.type === 'Sale';
+    if (transaction.status === 'Quotation') return false;
+    if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
+    return Math.abs(transaction.total) >= 50000 || Boolean(transaction.isInterstate);
 }

@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
-import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import { generateEInvoice, generateEWayBill, isEInvoiceEligible, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface TransactionDetailModalProps {
@@ -163,6 +163,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     }, [autoPrint]);
 
     const isQuotation = tx.status === 'Quotation';
+    const isGstComplianceDoc = !isQuotation && (tx.type === 'Sale' || tx.type === 'Return');
+    const eInvoiceEligible = isEInvoiceEligible(tx);
 
     // Helper to find HSN from product type
     const getHsn = (itemName: string) => {
@@ -173,6 +175,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     const amountInWords = useMemo(() => numberToIndianWords(tx.total), [tx.total]);
 
     const handleGenerateEInvoice = async () => {
+        if (!eInvoiceEligible) return;
         setIsGeneratingEInvoice(true);
         const mode = config.preferences.eInvoiceMode ?? 'mock';
         try {
@@ -552,7 +555,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                         </div>
 
                         {/* E-Invoice / E-Way Bill compliance block */}
-                        {!isQuotation && tx.type === 'Sale' && (
+                        {isGstComplianceDoc && (
                             <div className="mt-6 p-4 border border-dashed border-gray-300 rounded-lg print-hidden">
                                 <p className="font-bold text-xs uppercase text-gray-500 mb-2">GST Compliance</p>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -568,8 +571,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         {(tx.eInvoiceStatus === 'MockGenerated') && (
                                             <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
                                         )}
-                                        {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !tx.eInvoiceIrn && (
-                                            <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
+                                        {!eInvoiceEligible && !tx.eInvoiceIrn && (
+                                            <p className="text-gray-400 mt-1">Not applicable (requires Regular GST with customer GSTIN)</p>
+                                        )}
+                                        {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && tx.eInvoiceStatus !== 'Generated' && tx.eInvoiceStatus !== 'MockGenerated' && (
+                                            <p className="text-amber-600 mt-1">Required for B2B invoices &amp; credit notes (turnover mandate enabled)</p>
                                         )}
                                     </div>
                                     <div>
@@ -578,8 +584,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         {tx.eWayBillNo && (
                                             <p className="font-mono mt-1">No: {tx.eWayBillNo}</p>
                                         )}
-                                        {requiresEWayBill(tx) && !tx.eWayBillNo && (
-                                            <p className="text-amber-600 mt-1">Required for goods movement ≥ ₹50,000</p>
+                                        {(tx.eWayBillStatus === 'MockGenerated') && (
+                                            <p className="text-amber-600 mt-1">MOCK E-Way Bill — not filed with the portal. Configure live GSP in Settings.</p>
+                                        )}
+                                        {requiresEWayBill(tx) && tx.eWayBillStatus !== 'Generated' && tx.eWayBillStatus !== 'MockGenerated' && (
+                                            <p className="text-amber-600 mt-1">Required for goods movement ≥ ₹50,000 or interstate transport</p>
                                         )}
                                     </div>
                                 </div>
@@ -599,15 +608,22 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                             <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
                                 Edit Sale
                             </button>
-                            {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
+                            {isGstComplianceDoc && (
                                 <>
                                     <button
                                         type="button"
                                         onClick={handleGenerateEInvoice}
-                                        disabled={isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
+                                        disabled={!eInvoiceEligible || isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
+                                        title={!eInvoiceEligible ? 'E-Invoice is only available for Regular GST B2B sales and returns with a valid customer GSTIN' : undefined}
                                         className="btn-sm btn-indigo disabled:opacity-50"
                                     >
-                                        {isGeneratingEInvoice ? 'Generating IRN...' : tx.eInvoiceIrn ? 'IRN Generated' : 'Generate E-Invoice'}
+                                        {isGeneratingEInvoice
+                                            ? 'Generating IRN...'
+                                            : tx.eInvoiceStatus === 'Generated'
+                                                ? 'IRN Generated'
+                                                : tx.eInvoiceStatus === 'MockGenerated'
+                                                    ? 'Mock IRN Generated'
+                                                    : 'Generate E-Invoice'}
                                     </button>
                                     <button
                                         type="button"
@@ -615,7 +631,13 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         disabled={isGeneratingEWayBill || tx.eWayBillStatus === 'Generated'}
                                         className="btn-sm btn-purple disabled:opacity-50"
                                     >
-                                        {isGeneratingEWayBill ? 'Generating...' : tx.eWayBillNo ? 'E-Way Generated' : 'Generate E-Way Bill'}
+                                        {isGeneratingEWayBill
+                                            ? 'Generating...'
+                                            : tx.eWayBillStatus === 'Generated'
+                                                ? 'E-Way Generated'
+                                                : tx.eWayBillStatus === 'MockGenerated'
+                                                    ? 'Mock E-Way Generated'
+                                                    : 'Generate E-Way Bill'}
                                     </button>
                                 </>
                             )}
