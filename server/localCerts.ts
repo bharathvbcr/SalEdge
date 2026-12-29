@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import selfsigned from 'selfsigned';
@@ -10,25 +11,85 @@ const DATA_ROOT = process.env.BSMS_DATA_DIR
     : path.resolve(process.cwd());
 const CERT_DIR = path.join(DATA_ROOT, '.certs');
 
+export const CERT_RENEWAL_WINDOW_DAYS = 30;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 export interface LocalCertMaterial {
     key: string;
     cert: string;
 }
 
+export interface EnsureLocalCertsOptions {
+    certDir?: string;
+    lanAddresses?: string[];
+    now?: Date;
+}
+
+function parseSanIps(subjectAltName: string | undefined): Set<string> {
+    const ips = new Set<string>();
+    if (!subjectAltName) return ips;
+    for (const entry of subjectAltName.split(',')) {
+        const match = /^IP Address:(.+)$/i.exec(entry.trim());
+        if (match) {
+            ips.add(match[1].trim());
+        }
+    }
+    return ips;
+}
+
+/**
+ * Validate that a PEM certificate is parseable, does not expire within
+ * `renewalWindowDays` of `now`, and covers all `requiredIps` in its SANs.
+ */
+export function isCertValidForIps(
+    certPem: string,
+    requiredIps: string[],
+    now: Date = new Date(),
+    renewalWindowDays: number = CERT_RENEWAL_WINDOW_DAYS,
+): boolean {
+    try {
+        const x509 = new crypto.X509Certificate(certPem);
+        const expiresAt = Date.parse(x509.validTo);
+        if (!Number.isFinite(expiresAt)) return false;
+        if (expiresAt - now.getTime() <= renewalWindowDays * MS_PER_DAY) {
+            return false;
+        }
+        const sanIps = parseSanIps(x509.subjectAltName);
+        return requiredIps.every(ip => sanIps.has(ip));
+    } catch {
+        return false;
+    }
+}
+
 /** Create or load a self-signed cert for HTTPS on the local network (camera access on iOS). */
-export async function ensureLocalCerts(): Promise<LocalCertMaterial | null> {
+export async function ensureLocalCerts(options: EnsureLocalCertsOptions = {}): Promise<LocalCertMaterial | null> {
     if (process.env.BSMS_HTTPS === 'false') return null;
 
-    const keyPath = path.join(CERT_DIR, 'key.pem');
-    const certPath = path.join(CERT_DIR, 'cert.pem');
+    const certDir = options.certDir ?? CERT_DIR;
+    const lanAddresses = options.lanAddresses ?? getLanAddresses();
+    const now = options.now ?? new Date();
+    const requiredIps = [...new Set(['127.0.0.1', ...lanAddresses])];
 
-    if (!fs.existsSync(keyPath) || !fs.existsSync(certPath)) {
-        fs.mkdirSync(CERT_DIR, { recursive: true });
-        const altNames = [
-            { type: 7 as const, ip: '127.0.0.1' },
-            ...getLanAddresses().map(ip => ({ type: 7 as const, ip })),
-        ];
-        const notBeforeDate = new Date();
+    const keyPath = path.join(certDir, 'key.pem');
+    const certPath = path.join(certDir, 'cert.pem');
+
+    let existingValid = false;
+    if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+        try {
+            const existingKey = fs.readFileSync(keyPath, 'utf8');
+            const existingCert = fs.readFileSync(certPath, 'utf8');
+            if (existingKey.trim().length > 0 && isCertValidForIps(existingCert, requiredIps, now)) {
+                existingValid = true;
+            }
+        } catch {
+            existingValid = false;
+        }
+    }
+
+    if (!existingValid) {
+        fs.mkdirSync(certDir, { recursive: true });
+        const altNames = requiredIps.map(ip => ({ type: 7 as const, ip }));
+        const notBeforeDate = new Date(now);
         const notAfterDate = new Date(notBeforeDate);
         notAfterDate.setFullYear(notAfterDate.getFullYear() + 2);
 
@@ -46,11 +107,11 @@ export async function ensureLocalCerts(): Promise<LocalCertMaterial | null> {
         fs.writeFileSync(keyPath, pems.private, 'utf8');
         // A TLS private key must never be group/world-readable.
         try {
-            fs.chmodSync(CERT_DIR, 0o700);
+            fs.chmodSync(certDir, 0o700);
             fs.chmodSync(certPath, 0o600);
             fs.chmodSync(keyPath, 0o600);
         } catch { /* best effort on filesystems without POSIX perms */ }
-        console.log('[certs] Generated local HTTPS certificate in', CERT_DIR);
+        console.log('[certs] Generated local HTTPS certificate in', certDir);
     }
 
     return {

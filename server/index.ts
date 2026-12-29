@@ -41,7 +41,7 @@ import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai
 import { getLanAddresses, logNetworkAccess } from './networkInfo.js';
 import { ensureLocalCerts } from './localCerts.js';
 import { findAvailablePort, parsePreferredPort, PREFERRED_API_PORT } from './portUtils.js';
-import { getDevFrontendPort, writeDevRuntime } from './devRuntime.js';
+import { getDevFrontendPort, resolveHttpsAvailable, writeDevRuntime } from './devRuntime.js';
 
 initDb();
 seedUsersIfEmpty();
@@ -136,7 +136,7 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/network-info', authMiddleware, (_req, res) => {
     const frontendPort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
-    const httpsAvailable = serverUsesHttps || !isServingBuiltFrontend;
+    const httpsAvailable = resolveHttpsAvailable({ isServingBuiltFrontend, serverUsesHttps });
     res.json({
         lanHosts: getLanAddresses(),
         apiPort: listeningPort,
