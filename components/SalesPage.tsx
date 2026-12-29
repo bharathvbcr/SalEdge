@@ -11,7 +11,8 @@ import { TransactionDetailModal } from './TransactionDetailModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { IconPlus, IconScan } from './icons.tsx';
-import { consumeOpenSaleRequest, getSaleQueue } from '../utils/mobileSaleQueue.ts';
+import { consumeOpenSaleRequest } from '../utils/mobileSaleQueue.ts';
+import { useSaleQueue } from '../hooks/useSaleQueue.ts';
 import { consumeViewReceiptRequest } from '../utils/pageActions.ts';
 import { hasSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
@@ -38,7 +39,7 @@ export const SalesPage: React.FC = () => {
     const [transactionToDelete, setTransactionToDelete] = useState<Transaction | null>(null);
     const [stockDeleteWarnings, setStockDeleteWarnings] = useState<string[] | null>(null);
     const [pendingDraftPrompt, setPendingDraftPrompt] = useState(false);
-    const [queueCount, setQueueCount] = useState(0);
+    const { pendingCount: queueCount } = useSaleQueue();
 
     const [searchQuery, setSearchQuery] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('');
@@ -48,17 +49,6 @@ export const SalesPage: React.FC = () => {
     const [itemsPerPage, setItemsPerPage] = useState(DEFAULT_ITEMS_PER_PAGE);
     const [newSaleKey, setNewSaleKey] = useState(0);
 
-    const refreshQueueCount = useCallback(() => {
-        setQueueCount(getSaleQueue().length);
-    }, []);
-
-    useEffect(() => {
-        refreshQueueCount();
-        const onFocus = () => refreshQueueCount();
-        window.addEventListener('focus', onFocus);
-        return () => window.removeEventListener('focus', onFocus);
-    }, [refreshQueueCount]);
-
     const openNewSaleForm = useCallback((fromDraft = false) => {
         setSelectedTransaction(null);
         setTransactionToEdit(null);
@@ -67,8 +57,7 @@ export const SalesPage: React.FC = () => {
         if (!fromDraft) clearSaleDraft();
         setNewSaleKey(k => k + 1);
         setFormOpen(true);
-        refreshQueueCount();
-    }, [refreshQueueCount]);
+    }, []);
 
     const tryOpenNewSale = useCallback(() => {
         if (hasSaleDraft()) {
@@ -167,7 +156,6 @@ export const SalesPage: React.FC = () => {
         const created = addTransaction(saleData);
         setFormOpen(false);
         setTransactionToReturn(null);
-        refreshQueueCount();
         if (saleData.status === 'Quotation') {
             setActiveTab('quotations');
         } else if (saleData.type === 'Return') {
@@ -246,7 +234,6 @@ export const SalesPage: React.FC = () => {
         setTransactionToEdit(null);
         setTransactionToReturn(null);
         setIsViewMode(false);
-        refreshQueueCount();
     };
 
     const setTodayFilter = () => {
@@ -278,10 +265,10 @@ export const SalesPage: React.FC = () => {
             </PageHeader>
 
             {queueCount > 0 && !isFormOpen && activeTab === 'sales' && (
-                <div className="mb-4 p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="mb-4 p-4 bg-status-blue-bg border border-status-blue-text/25 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <IconScan className="h-6 w-6 text-brand-red flex-shrink-0" />
-                        <p className="text-sm font-medium text-text-primary">
+                        <p className="text-sm font-medium text-status-blue-text">
                             {queueCount} item{queueCount !== 1 ? 's' : ''} scanned on mobile — continue billing on desktop
                         </p>
                     </div>
