@@ -81,13 +81,13 @@ export function extractGstFromFinalMulti(
     if (taxRegime !== 'Regular') {
         return { taxAmount: 0, taxableAmount: finalAmount, perRateTax: [] };
     }
-    const activeBuckets = buckets.filter(b => b.rate > 0 && b.net !== 0);
+    const activeBuckets = buckets.filter(b => Number.isFinite(b.rate) && b.rate >= 0 && b.net !== 0);
     const rates = new Set(activeBuckets.map(b => b.rate));
 
     // Uniform-rate fast path (also covers empty carts): identical to before.
     if (rates.size <= 1) {
         const rate = rates.size === 1 ? [...rates][0] : fallbackGstRate;
-        if (rate <= 0) return { taxAmount: 0, taxableAmount: finalAmount, perRateTax: [] };
+        if (!Number.isFinite(rate) || rate <= 0) return { taxAmount: 0, taxableAmount: finalAmount, perRateTax: [] };
         const legacy = extractGstFromFinal(finalAmount, rate, taxRegime);
         return { ...legacy, perRateTax: [{ rate, tax: legacy.taxAmount }] };
     }
@@ -100,9 +100,11 @@ export function extractGstFromFinalMulti(
     const perRateTax: { rate: number; tax: number }[] = [];
     if (Math.abs(baseTotal) < 1e-9) {
         // Degenerate cart (fully offset by buybacks): fall back to firm rate.
-        const shareTax = roundPaise(absTotal * fallbackGstRate / (100 + fallbackGstRate));
-        taxSum = shareTax;
-        perRateTax.push({ rate: fallbackGstRate, tax: sign * shareTax });
+        if (Number.isFinite(fallbackGstRate) && fallbackGstRate > 0) {
+            const shareTax = roundPaise(sign * absTotal * fallbackGstRate / (100 + fallbackGstRate));
+            taxSum = shareTax;
+            perRateTax.push({ rate: fallbackGstRate, tax: shareTax });
+        }
     } else {
         const allocationFactor = absTotal / Math.abs(baseTotal);
         activeBuckets.forEach(bucket => {
