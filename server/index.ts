@@ -52,7 +52,9 @@ const distPath = path.resolve(process.cwd(), 'dist');
 const isDevMode = process.env.BSMS_DEV === 'true';
 const isServingBuiltFrontend = !isDevMode && fs.existsSync(distPath);
 let serverUsesHttps = false;
+let bindHost = '127.0.0.1';
 let listeningPort = PREFERRED_API_PORT;
+const instanceToken = process.env.BSMS_INSTANCE_TOKEN?.trim() || undefined;
 
 // ---------------------------------------------------------------------------
 // Security hardening
@@ -108,7 +110,7 @@ app.use((_req, res, next) => {
         'Content-Security-Policy',
         [
             "default-src 'self' http://localhost:* http://127.0.0.1:*",
-            "script-src 'self' 'unsafe-inline'",
+            "script-src 'self'",
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "font-src 'self' data: https://fonts.gstatic.com",
             "img-src 'self' data: blob:",
@@ -131,14 +133,20 @@ const authRateLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
 // ---------------------------------------------------------------------------
 
 app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', storage: 'sqlite', port: listeningPort });
+    res.json({
+        status: 'ok',
+        storage: 'sqlite',
+        port: listeningPort,
+        ...(instanceToken ? { instanceToken } : {}),
+    });
 });
 
 app.get('/api/network-info', authMiddleware, (_req, res) => {
     const frontendPort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
     const httpsAvailable = serverUsesHttps || !isServingBuiltFrontend;
+    const lanHosts = isLoopbackHost(bindHost) ? [] : getLanAddresses();
     res.json({
-        lanHosts: getLanAddresses(),
+        lanHosts,
         apiPort: listeningPort,
         frontendPort,
         protocol: httpsAvailable ? 'https' : 'http',
@@ -212,44 +220,63 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
 // Startup
 // ---------------------------------------------------------------------------
 
-async function resolveApiPort(): Promise<number> {
-    const preferred = parsePreferredPort(process.env.PORT, PREFERRED_API_PORT);
-    return findAvailablePort('0.0.0.0', preferred);
+function isLoopbackHost(host: string): boolean {
+    const normalized = host.trim().toLowerCase();
+    return normalized === '127.0.0.1' || normalized === '::1' || normalized === '[::1]' || normalized === 'localhost';
 }
 
-function listenServer(createServer: () => Server, port: number): Promise<Server> {
+function resolveBindHost(usesHttps: boolean): string {
+    const configured = process.env.BSMS_HOST?.trim();
+    if (configured) return configured;
+    if (process.env.BSMS_DESKTOP_MANAGED === 'true' || !usesHttps) {
+        return '127.0.0.1';
+    }
+    return '0.0.0.0';
+}
+
+async function resolveApiPort(host: string): Promise<number> {
+    const preferred = parsePreferredPort(process.env.PORT, PREFERRED_API_PORT);
+    return findAvailablePort(host, preferred);
+}
+
+function listenServer(createServer: () => Server, port: number, host: string): Promise<Server> {
     return new Promise((resolve, reject) => {
         const server = createServer();
         server.once('error', reject);
-        server.listen(port, () => resolve(server));
+        server.listen(port, host, () => resolve(server));
     });
 }
 
 let activeServer: Server | null = null;
 
 async function startServer() {
-    listeningPort = await resolveApiPort();
+    const localCerts = isServingBuiltFrontend ? await ensureLocalCerts() : null;
+    serverUsesHttps = !!localCerts;
+    bindHost = resolveBindHost(serverUsesHttps);
+    listeningPort = await resolveApiPort(bindHost);
     if (!isServingBuiltFrontend) {
         writeDevRuntime({ apiPort: listeningPort, frontendPort: getDevFrontendPort() });
     }
 
-    const localCerts = isServingBuiltFrontend ? await ensureLocalCerts() : null;
-    serverUsesHttps = !!localCerts;
     const mobileProtocol = serverUsesHttps ? 'https' : 'http';
     const mobilePort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
+    const displayHost = isLoopbackHost(bindHost) ? bindHost : 'localhost';
 
     if (serverUsesHttps && localCerts) {
         activeServer = await listenServer(
             () => https.createServer({ key: localCerts.key, cert: localCerts.cert }, app),
             listeningPort,
+            bindHost,
         );
-        console.log(`SalEdge API server running on https://localhost:${listeningPort}`);
+        console.log(`SalEdge API server running on https://${displayHost}:${listeningPort}`);
     } else {
-        activeServer = await listenServer(() => http.createServer(app), listeningPort);
-        console.log(`SalEdge API server running on http://localhost:${listeningPort}`);
+        activeServer = await listenServer(() => http.createServer(app), listeningPort, bindHost);
+        console.log(`SalEdge API server running on http://${displayHost}:${listeningPort}`);
     }
 
-    logNetworkAccess(mobilePort, mobileProtocol);
+    if (!isLoopbackHost(bindHost)) {
+        logNetworkAccess(mobilePort, mobileProtocol);
+    }
     void ensureSemanticLayerRunning().catch(err => {
         console.warn('[semantic] startup error:', err instanceof Error ? err.message : err);
     });
