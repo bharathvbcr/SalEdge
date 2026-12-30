@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { getSecret } from './secrets.js';
-import { isEInvoiceEligible } from '../../utils/gstCompliance.ts';
-import type { Transaction } from '../../types.ts';
+import { isEInvoiceEligible } from '../../utils/gstCompliance.js';
+import type { Transaction } from '../../types.js';
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;

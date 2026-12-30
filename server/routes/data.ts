@@ -11,8 +11,8 @@ import {
     backupDatabase,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
-import { validateTransactionGstCompliance } from '../../utils/gstCompliance.ts';
-import type { AppConfig, Firm, Transaction } from '../../types.ts';
+import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
+import type { AppConfig, Firm, Transaction } from '../../types.js';
 
 const ALLOWED_KEYS = new Set([
     'inventory',
