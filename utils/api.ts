@@ -1,4 +1,4 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, AppConfig, PurchaseExtractionResult, WorkspaceId, WorkspaceProvisionInput, WorkspaceStatus } from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -98,6 +98,17 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 export interface HydratedData {
     data: Record<string, unknown>;
     versions: Record<string, number>;
+    workspace: WorkspaceId;
+}
+
+let activeWorkspaceId: WorkspaceId = 'live';
+
+export function getActiveWorkspaceId(): WorkspaceId {
+    return activeWorkspaceId;
+}
+
+export function setActiveWorkspaceId(workspace: WorkspaceId): void {
+    activeWorkspaceId = workspace;
 }
 
 let hydrationPromise: Promise<HydratedData> | null = null;
@@ -106,8 +117,14 @@ export function hydrateAllData(force = false): Promise<HydratedData> {
     if (!hydrationPromise || force) {
         hydrationPromise = request<Record<string, unknown>>('/api/data')
             .then(payload => {
-                const { __versions: versions, ...data } = payload;
-                return { data, versions: (versions as Record<string, number>) ?? {} };
+                const { __versions: versions, __workspace: workspace, ...data } = payload;
+                const resolvedWorkspace: WorkspaceId = workspace === 'demo' ? 'demo' : 'live';
+                activeWorkspaceId = resolvedWorkspace;
+                return {
+                    data,
+                    versions: (versions as Record<string, number>) ?? {},
+                    workspace: resolvedWorkspace,
+                };
             })
             .catch(err => {
                 // Allow a later retry after auth settles or the network recovers.
@@ -166,11 +183,36 @@ export const api = {
         });
     },
 
-    getData<T>(key: string): Promise<{ data: T; version: number } | null> {
+    getWorkspaceStatus() {
+        return request<WorkspaceStatus>('/api/workspace/status');
+    },
+
+    provisionWorkspace(input: WorkspaceProvisionInput) {
+        return request<{ ok: boolean; status: WorkspaceStatus; config: AppConfig }>('/api/workspace/provision', {
+            method: 'POST',
+            body: JSON.stringify(input),
+        });
+    },
+
+    switchWorkspaceMode(mode: WorkspaceId, resetDemo = false) {
+        return request<{ ok: boolean; status: WorkspaceStatus }>('/api/workspace/mode', {
+            method: 'POST',
+            body: JSON.stringify({ mode, resetDemo }),
+        });
+    },
+
+    setSetupChecklistDismissed(dismissed: boolean) {
+        return request<{ ok: boolean; status: WorkspaceStatus }>('/api/workspace/checklist', {
+            method: 'POST',
+            body: JSON.stringify({ dismissed }),
+        });
+    },
+
+    getData<T>(key: string): Promise<{ data: T; version: number; workspace: WorkspaceId } | null> {
         return hydrateAllData()
-            .then(({ data, versions }) => {
+            .then(({ data, versions, workspace }) => {
                 if (!(key in data)) return null;
-                return { data: data[key] as T, version: versions[key] ?? 1 };
+                return { data: data[key] as T, version: versions[key] ?? 1, workspace };
             })
             .catch(err => {
                 if (err instanceof ApiError && err.status === 404) return null;
@@ -179,25 +221,27 @@ export const api = {
     },
 
     /** Fresh per-key read bypassing the boot cache (used after conflicts). */
-    refetchData<T>(key: string): Promise<{ data: T; version: number } | null> {
-        return request<{ data: T; version: number }>(`/api/data/${key}`).catch(err => {
+    refetchData<T>(key: string): Promise<{ data: T; version: number; workspace?: WorkspaceId } | null> {
+        return request<{ data: T; version: number; workspace?: WorkspaceId }>(`/api/data/${key}`).catch(err => {
             if (err instanceof ApiError && err.status === 404) return null;
             throw err;
         });
     },
 
     getAllData(): Promise<Record<string, unknown>> {
-        return hydrateAllData().then(({ data }) => data);
+        return hydrateAllData().then(({ data, workspace }) => ({ ...data, __workspace: workspace }));
     },
 
     invalidateHydration(): void {
         hydrationPromise = null;
     },
 
-    putData<T>(key: string, value: T, version?: number): Promise<{ version: number }> {
+    putData<T>(key: string, value: T, version?: number, workspace?: WorkspaceId): Promise<{ version: number; workspace?: WorkspaceId }> {
+        const targetWorkspace = workspace ?? activeWorkspaceId;
         return request(`/api/data/${key}`, {
             method: 'PUT',
-            body: JSON.stringify({ value, version }),
+            headers: { 'X-Workspace-Id': targetWorkspace },
+            body: JSON.stringify({ value, version, workspace: targetWorkspace }),
         });
     },
 

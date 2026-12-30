@@ -1,14 +1,18 @@
 import { Request, Response } from 'express';
 import {
-    getData,
-    getAllData,
-    getAllDataVersions,
-    setBulkData,
-    clearAllData,
-    putDataStrict,
-    createDataSnapshot,
+    getActiveWorkspace,
+    getWorkspaceMeta,
+    setWorkspaceMeta,
+    getWorkspaceData,
+    getAllWorkspaceData,
+    getAllWorkspaceDataVersions,
+    setBulkWorkspaceData,
+    clearWorkspaceData,
+    putWorkspaceDataStrict,
+    createWorkspaceSnapshot,
     listBackups,
     backupDatabase,
+    type WorkspaceId,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
 
@@ -29,12 +33,20 @@ const ALLOWED_KEYS = new Set([
     'config',
     'appNotifications',
     'notificationSyncKey',
+    'dailyCloses',
+    'monthlyCloses',
+    'yearlyCloses',
 ]);
 
 export function getAllDataHandler(_req: Request, res: Response): void {
-    // Bulk boot payload: collections plus their OCC versions under a reserved
-    // key (imports whitelist ALLOWED_KEYS, so __versions is never persisted).
-    res.json({ ...getAllData(), __versions: getAllDataVersions() });
+    const workspace = getActiveWorkspace();
+    // Bulk boot payload: collections plus their OCC versions and active workspace
+    // under reserved keys (imports whitelist ALLOWED_KEYS, so metadata is never persisted).
+    res.json({
+        ...getAllWorkspaceData(workspace),
+        __versions: getAllWorkspaceDataVersions(workspace),
+        __workspace: workspace,
+    });
 }
 
 export function getDataHandler(req: Request, res: Response): void {
@@ -43,12 +55,13 @@ export function getDataHandler(req: Request, res: Response): void {
         res.status(400).json({ error: 'Invalid data key' });
         return;
     }
-    const envelope = getData(key);
+    const workspace = getActiveWorkspace();
+    const envelope = getWorkspaceData(workspace, key);
     if (!envelope) {
         res.status(404).json({ error: 'Key not found' });
         return;
     }
-    res.json({ data: envelope.value, version: envelope.version });
+    res.json({ data: envelope.value, version: envelope.version, workspace });
 }
 
 export function putDataHandler(req: Request, res: Response): void {
@@ -58,44 +71,65 @@ export function putDataHandler(req: Request, res: Response): void {
         return;
     }
 
-    const body = req.body as { value?: unknown; version?: number; data?: unknown };
+    const activeWorkspace = getActiveWorkspace();
+    const body = req.body as { value?: unknown; version?: number; data?: unknown; workspace?: WorkspaceId };
+    const requestedWorkspace = (req.headers['x-workspace-id'] as string | undefined) || body.workspace;
+    if (requestedWorkspace && requestedWorkspace !== activeWorkspace) {
+        res.status(409).json({
+            error: `Workspace changed to "${activeWorkspace}". Reloading latest workspace data.`,
+            code: 'workspace_mismatch',
+            workspace: activeWorkspace,
+        });
+        return;
+    }
+
     const value = body.value !== undefined ? body.value : body;
 
     if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
         // Optimistic concurrency is mandatory: a write without the current
         // version may only create a brand-new key.
-        const result = putDataStrict(key, value);
+        const result = putWorkspaceDataStrict(activeWorkspace, key, value);
         if (!result.ok) {
-            const current = getData(key);
+            const current = getWorkspaceData(activeWorkspace, key);
             res.status(409).json({
                 error: 'Version required to modify existing data. Refetch and retry.',
                 version: result.version,
                 data: current?.value,
+                workspace: activeWorkspace,
             });
             return;
         }
-        res.json({ ok: true, version: result.version });
+        res.json({ ok: true, version: result.version, workspace: activeWorkspace });
         return;
     }
 
-    const result = putDataStrict(key, value, body.version);
+    const result = putWorkspaceDataStrict(activeWorkspace, key, value, body.version);
     if (!result.ok) {
-        const current = getData(key);
+        const current = getWorkspaceData(activeWorkspace, key);
         res.status(409).json({
             error: 'Data was modified by another user. Please refresh.',
             version: result.version,
             data: current?.value,
+            workspace: activeWorkspace,
         });
         return;
     }
 
-    res.json({ ok: true, version: result.version });
+    res.json({ ok: true, version: result.version, workspace: activeWorkspace });
 }
 
 export function bulkImportHandler(req: Request, res: Response): void {
     const data = req.body as Record<string, unknown>;
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
         res.status(400).json({ error: 'Invalid import payload' });
+        return;
+    }
+
+    const activeWorkspace = getActiveWorkspace();
+    if (activeWorkspace === 'live' && data.__workspace === 'demo') {
+        res.status(400).json({
+            error: 'Cannot import a Demo Sandbox snapshot into Live Books.',
+        });
         return;
     }
 
@@ -111,21 +145,28 @@ export function bulkImportHandler(req: Request, res: Response): void {
         return;
     }
 
-    // Safety net: snapshot current books before overwriting anything.
-    const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
+    // Safety net: snapshot current active workspace books before overwriting anything.
+    const snapshotKey = createWorkspaceSnapshot(activeWorkspace, `pre-import by ${req.user?.username ?? 'unknown'}`);
 
-    setBulkData(filtered);
+    setBulkWorkspaceData(activeWorkspace, filtered);
+    if (activeWorkspace === 'live' && filtered.config && typeof filtered.config === 'object') {
+        const firms = (filtered.config as { firms?: unknown[] }).firms;
+        if (Array.isArray(firms) && firms.length > 0 && !getWorkspaceMeta().provisioned) {
+            setWorkspaceMeta({ provisioned: true, provisionedAt: new Date().toISOString() });
+        }
+    }
+
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
         role: req.user?.role ?? 'system',
         action: 'DATA_IMPORT',
         entityType: 'AppData',
-        entityId: Object.keys(filtered).join(','),
-        details: `Imported ${Object.keys(filtered).length} collection(s); prior state saved to ${snapshotKey}`,
+        entityId: `${activeWorkspace}:${Object.keys(filtered).join(',')}`,
+        details: `Imported ${Object.keys(filtered).length} collection(s) into ${activeWorkspace}; prior state saved to ${snapshotKey}`,
     });
 
-    res.json({ ok: true, imported: Object.keys(filtered), snapshotKey });
+    res.json({ ok: true, workspace: activeWorkspace, imported: Object.keys(filtered), snapshotKey });
 }
 
 export function resetDataHandler(req: Request, res: Response): void {
@@ -135,8 +176,17 @@ export function resetDataHandler(req: Request, res: Response): void {
         return;
     }
 
-    const snapshotKey = createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
-    clearAllData();
+    const activeWorkspace = getActiveWorkspace();
+    const snapshotKey = createWorkspaceSnapshot(activeWorkspace, `pre-reset by ${req.user?.username ?? 'unknown'}`);
+    clearWorkspaceData(activeWorkspace);
+
+    if (activeWorkspace === 'live') {
+        setWorkspaceMeta({
+            provisioned: false,
+            provisionedAt: undefined,
+            setupChecklistDismissed: false,
+        });
+    }
 
     appendAuditLog({
         userId: req.user?.userId,
@@ -144,10 +194,11 @@ export function resetDataHandler(req: Request, res: Response): void {
         role: req.user?.role ?? 'system',
         action: 'DATA_RESET',
         entityType: 'AppData',
-        details: `All collections cleared; prior state saved to ${snapshotKey}`,
+        entityId: activeWorkspace,
+        details: `Cleared all collections in ${activeWorkspace} workspace; prior state saved to ${snapshotKey}`,
     });
 
-    res.json({ ok: true, snapshotKey });
+    res.json({ ok: true, workspace: activeWorkspace, snapshotKey, status: getWorkspaceMeta() });
 }
 
 // ---------------------------------------------------------------------------

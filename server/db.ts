@@ -12,6 +12,41 @@ export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const MAX_BACKUPS = 10;
 const MAX_SNAPSHOTS = 5;
 
+export type WorkspaceId = 'live' | 'demo';
+
+export interface WorkspaceMeta {
+    provisioned: boolean;
+    activeMode: WorkspaceId;
+    provisionedAt?: string;
+    financialYearStart?: string;
+    setupChecklistDismissed?: boolean;
+    demoSeededAt?: string;
+}
+
+const WORKSPACE_META_KEY = '_workspace_meta';
+
+const LEGACY_COLLECTION_KEYS = new Set([
+    'inventory',
+    'scrapInventory',
+    'serviceJobs',
+    'transactions',
+    'warrantyLogs',
+    'expenses',
+    'inventoryLogs',
+    'purchases',
+    'purchaseInvoiceQueue',
+    'paymentVouchers',
+    'productTypes',
+    'suppliers',
+    'customerProfiles',
+    'config',
+    'appNotifications',
+    'notificationSyncKey',
+    'dailyCloses',
+    'monthlyCloses',
+    'yearlyCloses',
+]);
+
 export interface DbUser {
     id: number;
     username: string;
@@ -80,6 +115,7 @@ export function initDb(): void {
 
     migrateSchema();
     migrateFromLegacyJson();
+    migrateToNamespacedWorkspaces();
 }
 
 function migrateSchema(): void {
@@ -123,6 +159,98 @@ function getDataRaw(key: string): unknown | null {
     const row = db.prepare('SELECT value FROM app_data WHERE key = ?').get(key) as { value: string } | undefined;
     if (!row) return null;
     return JSON.parse(row.value);
+}
+
+/**
+ * Automatically migrates existing single-tenant SQLite databases into the
+ * `live:` workspace namespace without losing records, versions, or audit logs.
+ * Fresh empty databases start with `provisioned: false` and `activeMode: 'live'`.
+ */
+function migrateToNamespacedWorkspaces(): void {
+    const rows = db.prepare(
+        `SELECT key, value, version, updated_at FROM app_data WHERE substr(key, 1, 1) != '_' AND key NOT LIKE 'live:%' AND key NOT LIKE 'demo:%'`
+    ).all() as { key: string; value: string; version: number; updated_at: string }[];
+
+    const legacyRows = rows.filter(r => LEGACY_COLLECTION_KEYS.has(r.key));
+    const existingMeta = getDataRaw(WORKSPACE_META_KEY) as WorkspaceMeta | null;
+
+    if (legacyRows.length > 0) {
+        const migrate = db.transaction(() => {
+            const insertStmt = db.prepare(`
+                INSERT OR IGNORE INTO app_data (key, value, version, updated_at)
+                VALUES (?, ?, ?, ?)
+            `);
+            const deleteStmt = db.prepare(`DELETE FROM app_data WHERE key = ?`);
+
+            for (const row of legacyRows) {
+                insertStmt.run(`live:${row.key}`, row.value, row.version, row.updated_at);
+                deleteStmt.run(row.key);
+            }
+
+            const now = new Date().toISOString();
+            const nextMeta: WorkspaceMeta = {
+                provisioned: true,
+                activeMode: existingMeta?.activeMode === 'demo' ? 'demo' : 'live',
+                provisionedAt: existingMeta?.provisionedAt ?? now,
+                financialYearStart: existingMeta?.financialYearStart,
+                setupChecklistDismissed: existingMeta?.setupChecklistDismissed ?? false,
+                demoSeededAt: existingMeta?.demoSeededAt,
+            };
+            setData(WORKSPACE_META_KEY, nextMeta);
+        });
+        migrate();
+        console.log(`Migrated ${legacyRows.length} legacy collection(s) into live workspace namespace`);
+        return;
+    }
+
+    if (!existingMeta) {
+        // Check if live:* data already exists (e.g. from partial upgrade)
+        const liveRow = db.prepare(`SELECT key FROM app_data WHERE key LIKE 'live:%' LIMIT 1`).get() as { key: string } | undefined;
+        setData(WORKSPACE_META_KEY, {
+            provisioned: Boolean(liveRow),
+            activeMode: 'live',
+            provisionedAt: liveRow ? new Date().toISOString() : undefined,
+            setupChecklistDismissed: false,
+        } satisfies WorkspaceMeta);
+    }
+}
+
+export function getWorkspaceMeta(): WorkspaceMeta {
+    const raw = getDataRaw(WORKSPACE_META_KEY) as Partial<WorkspaceMeta> | null;
+    if (!raw) {
+        return {
+            provisioned: false,
+            activeMode: 'live',
+            setupChecklistDismissed: false,
+        };
+    }
+    return {
+        provisioned: Boolean(raw.provisioned),
+        activeMode: raw.activeMode === 'demo' ? 'demo' : 'live',
+        provisionedAt: raw.provisionedAt,
+        financialYearStart: raw.financialYearStart,
+        setupChecklistDismissed: Boolean(raw.setupChecklistDismissed),
+        demoSeededAt: raw.demoSeededAt,
+    };
+}
+
+export function setWorkspaceMeta(updates: Partial<WorkspaceMeta>): WorkspaceMeta {
+    const current = getWorkspaceMeta();
+    const next: WorkspaceMeta = {
+        ...current,
+        ...updates,
+        activeMode: (updates.activeMode ?? current.activeMode) === 'demo' ? 'demo' : 'live',
+    };
+    setData(WORKSPACE_META_KEY, next);
+    return next;
+}
+
+export function getActiveWorkspace(): WorkspaceId {
+    return getWorkspaceMeta().activeMode;
+}
+
+export function getWorkspaceKey(workspace: WorkspaceId, key: string): string {
+    return `${workspace}:${key}`;
 }
 
 export function getUserByUsername(username: string): DbUser | undefined {
@@ -311,6 +439,77 @@ export function setBulkData(data: Record<string, unknown>): void {
 
 export function clearAllData(): void {
     db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
+}
+
+// ---------------------------------------------------------------------------
+// Workspace-namespaced key-value application data
+// ---------------------------------------------------------------------------
+
+export function getWorkspaceData<T = unknown>(workspace: WorkspaceId, key: string): DataEnvelope<T> | null {
+    return getData<T>(getWorkspaceKey(workspace, key));
+}
+
+export function setWorkspaceData(
+    workspace: WorkspaceId,
+    key: string,
+    value: unknown,
+    expectedVersion?: number
+): { ok: true; version: number } | { ok: false; version: number; error: 'version_conflict' } {
+    return setData(getWorkspaceKey(workspace, key), value, expectedVersion);
+}
+
+export function putWorkspaceDataStrict(
+    workspace: WorkspaceId,
+    key: string,
+    value: unknown,
+    expectedVersion?: number
+): { ok: true; version: number } | { ok: false; version: number; error: 'version_conflict' } {
+    return putDataStrict(getWorkspaceKey(workspace, key), value, expectedVersion);
+}
+
+export function getAllWorkspaceData(workspace: WorkspaceId): Record<string, unknown> {
+    const prefix = `${workspace}:`;
+    const rows = db.prepare('SELECT key, value FROM app_data WHERE key LIKE ?').all(`${prefix}%`) as { key: string; value: string }[];
+    const result: Record<string, unknown> = {};
+    for (const row of rows) {
+        const bareKey = row.key.slice(prefix.length);
+        result[bareKey] = JSON.parse(row.value);
+    }
+    return result;
+}
+
+export function getAllWorkspaceDataVersions(workspace: WorkspaceId): Record<string, number> {
+    const prefix = `${workspace}:`;
+    const rows = db.prepare('SELECT key, version FROM app_data WHERE key LIKE ?').all(`${prefix}%`) as { key: string; version: number }[];
+    const result: Record<string, number> = {};
+    for (const row of rows) {
+        const bareKey = row.key.slice(prefix.length);
+        result[bareKey] = row.version;
+    }
+    return result;
+}
+
+export function setBulkWorkspaceData(workspace: WorkspaceId, data: Record<string, unknown>): void {
+    const insert = db.transaction((entries: [string, unknown][]) => {
+        for (const [key, value] of entries) {
+            setData(getWorkspaceKey(workspace, key), value);
+        }
+    });
+    insert(Object.entries(data));
+}
+
+export function clearWorkspaceData(workspace: WorkspaceId): void {
+    db.prepare(`DELETE FROM app_data WHERE key LIKE ?`).run(`${workspace}:%`);
+}
+
+export function createWorkspaceSnapshot(workspace: WorkspaceId, reason: string): string {
+    const stamp = new Date().toISOString();
+    const snapKey = `_snapshot_${workspace}_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
+    const payload = { workspace, reason, at: stamp, data: getAllWorkspaceData(workspace) };
+    setData(snapKey, payload);
+
+    pruneSnapshots();
+    return snapKey;
 }
 
 // ---------------------------------------------------------------------------

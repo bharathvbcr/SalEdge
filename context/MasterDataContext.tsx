@@ -2,7 +2,6 @@
 import React, { createContext, useContext, ReactNode, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { ProductType, Supplier, CustomerProfile } from '../types.ts';
-import { INITIAL_PRODUCT_TYPES } from '../constants.ts';
 import { useToast } from './ToastContext.tsx';
 
 interface MasterDataContextType {
@@ -24,7 +23,7 @@ const MasterDataContext = createContext<MasterDataContextType | undefined>(undef
 
 export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
-    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', INITIAL_PRODUCT_TYPES);
+    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', []);
     const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>('suppliers', []);
     const [customerProfiles, setCustomerProfiles, cpLoading] = useApiStorage<CustomerProfile[]>('customerProfiles', []);
 

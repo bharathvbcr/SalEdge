@@ -25,6 +25,12 @@ import {
     createBackupHandler,
     listBackupsHandler,
 } from './routes/data.js';
+import {
+    getWorkspaceStatusHandler,
+    provisionWorkspaceHandler,
+    switchWorkspaceModeHandler,
+    updateChecklistStateHandler,
+} from './routes/workspace.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
@@ -154,6 +160,11 @@ app.get('/api/auth/me', authMiddleware, meHandler);
 app.get('/api/users', authMiddleware, adminMiddleware, listUsersHandler);
 app.post('/api/users', authMiddleware, adminMiddleware, createUserHandler);
 app.patch('/api/users/:id', authMiddleware, adminMiddleware, updateUserHandler);
+
+app.get('/api/workspace/status', authMiddleware, getWorkspaceStatusHandler);
+app.post('/api/workspace/provision', authMiddleware, adminMiddleware, provisionWorkspaceHandler);
+app.post('/api/workspace/mode', authMiddleware, switchWorkspaceModeHandler);
+app.post('/api/workspace/checklist', authMiddleware, adminMiddleware, updateChecklistStateHandler);
 
 app.get('/api/data', authMiddleware, getAllDataHandler);
 app.get('/api/data/:key', authMiddleware, getDataHandler);
