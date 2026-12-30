@@ -35,7 +35,7 @@ export const SalesFormCartSection: React.FC<SalesFormCartSectionProps> = ({
 }) => {
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         itemSuggestions,
-        (item) => { onSelectItemSuggestion(item); resetHighlight(); }
+        (item) => { if (item) { onSelectItemSuggestion(item); resetHighlight(); } }
     );
 
     return (

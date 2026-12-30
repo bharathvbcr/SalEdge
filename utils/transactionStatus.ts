@@ -1,4 +1,4 @@
-import { Transaction } from '../types.ts';
+import type { Transaction } from '../types.js';
 
 export type TransactionStatus = Transaction['status'];
 export type EffectiveQuotationStatus = 'Open' | 'Converted' | 'Expired';
