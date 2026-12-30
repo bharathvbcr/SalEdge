@@ -51,7 +51,8 @@
     "src-tauri/**/target/**",
     "utils/gstCompliance.ts",
     "utils/serialNumbers.ts",
-    "utils/warrantyDates.ts"
+    "utils/warrantyDates.ts",
+    "utils/transactionStatus.ts"
   ],
   "references": [
     { "path": "./tsconfig.shared.json" }

@@ -5,6 +5,7 @@ import type {
     AppNotification,
     CustomerProfile,
     DailyClose,
+    HeldBill,
     InventoryItem,
     InventoryLog,
     MonthlyClose,
@@ -18,6 +19,7 @@ import type {
 import { ServiceJobStatus } from '../../types.js';
 import { isSerialTrackedItem, clampSerialStock, parseTransactionSerials } from '../../utils/serialNumbers.js';
 import { computeWarrantyEnds } from '../../utils/warrantyDates.js';
+import { isFinalizedSaleStatus, isNonSaleStatus } from '../../utils/transactionStatus.js';
 
 const MAX_INVENTORY_LOGS = 1000;
 const MAX_NOTIFICATIONS = 50;
@@ -125,8 +127,14 @@ function validateTransactionPayload(body: unknown): Omit<Transaction, 'id'> & { 
     if (tx.type !== 'Sale' && tx.type !== 'Return') {
         throw new OpsError(400, 'Transaction type must be "Sale" or "Return".');
     }
-    if (tx.status !== 'Paid' && tx.status !== 'Due' && tx.status !== 'Quotation') {
-        throw new OpsError(400, 'Transaction status must be "Paid", "Due", or "Quotation".');
+    if (
+        tx.status !== 'Paid' &&
+        tx.status !== 'Due' &&
+        tx.status !== 'Quotation' &&
+        tx.status !== 'Converted' &&
+        tx.status !== 'Expired'
+    ) {
+        throw new OpsError(400, 'Transaction status must be "Paid", "Due", "Quotation", "Converted", or "Expired".');
     }
     if (!tx.customerName || typeof tx.customerName !== 'string' || !tx.customerName.trim()) {
         throw new OpsError(400, 'customerName is required.');
@@ -213,7 +221,7 @@ opsRouter.post('/transactions', (req: Request, res: Response) => {
             const versions: Record<string, number> = {};
             const collections: Record<string, unknown> = {};
 
-            if (newTransaction.status !== 'Quotation') {
+            if (!isNonSaleStatus(newTransaction.status)) {
                 const inventory = readCollection<InventoryItem>('inventory');
                 const productTypes = readCollection<ProductType>('productTypes');
                 const inventoryLogs = readCollection<InventoryLog>('inventoryLogs');
@@ -374,8 +382,8 @@ opsRouter.patch('/transactions/:id', (req: Request, res: Response) => {
                 }
             }
 
-            const wasQuotation = original.status === 'Quotation';
-            const isNowSale = input.status === 'Paid' || input.status === 'Due';
+            const wasQuotation = isNonSaleStatus(original.status);
+            const isNowSale = isFinalizedSaleStatus(input.status);
 
             const stockAdjustments = new Map<string, number>();
             const originalQuantities = new Map<string, number>();
@@ -485,6 +493,173 @@ opsRouter.patch('/transactions/:id', (req: Request, res: Response) => {
         });
 
         res.json(result);
+    } catch (err) {
+        handleOpsError(res, err);
+    }
+});
+
+opsRouter.post('/transactions/:id/convert', (req: Request, res: Response) => {
+    try {
+        const { id } = req.params;
+        const input = validateTransactionPayload(req.body);
+        const isStaff = req.user?.role !== 'admin';
+
+        if (isStaff) {
+            const closedReason = isDateInClosedPeriod(input.date, input.firmId);
+            if (closedReason) {
+                throw new OpsError(403, `Cannot convert quotation into closed period: ${closedReason}.`);
+            }
+        }
+
+        const result = runInTransaction(() => {
+            const transactions = readCollection<Transaction>('transactions');
+            const quotation = transactions.find(t => t.id === id);
+            if (!quotation) {
+                throw new OpsError(404, 'Quotation not found.');
+            }
+            if (!isNonSaleStatus(quotation.status)) {
+                throw new OpsError(400, 'Only quotations can be converted to a sale.');
+            }
+
+            const newId = typeof input.id === 'string' && input.id.trim()
+                ? input.id.trim()
+                : `TRN${Date.now()}`;
+            if (transactions.some(t => t.id === newId)) {
+                throw new OpsError(409, `Transaction ${newId} already exists.`);
+            }
+
+            let newInvoice: Transaction = {
+                ...input,
+                id: newId,
+                type: 'Sale',
+                status: isFinalizedSaleStatus(input.status) ? input.status : 'Paid',
+                validUntil: undefined,
+            };
+            if (isStaff) {
+                newInvoice = stripComplianceFieldsForStaff(newInvoice);
+            }
+
+            const versions: Record<string, number> = {};
+            const collections: Record<string, unknown> = {};
+
+            const inventory = readCollection<InventoryItem>('inventory');
+            const productTypes = readCollection<ProductType>('productTypes');
+            const inventoryLogs = readCollection<InventoryLog>('inventoryLogs');
+            const warrantyLogs = readCollection<WarrantyLog>('warrantyLogs');
+            const scrapInventory = readCollection<ScrapItem>('scrapInventory');
+
+            const qtyByItemId = new Map<string, number>();
+            for (const item of newInvoice.items) {
+                if (item.isCustom || item.isBuyback) continue;
+                qtyByItemId.set(item.id, (qtyByItemId.get(item.id) || 0) + item.quantity);
+            }
+
+            for (const [itemId, qty] of qtyByItemId.entries()) {
+                const invItem = inventory.find(i => i.id === itemId);
+                if (!invItem) {
+                    throw new OpsError(400, `Inventory item "${itemId}" not found.`);
+                }
+                if (invItem.stock < qty) {
+                    throw new OpsError(
+                        400,
+                        `Insufficient stock for ${getProductName(productTypes, invItem.productTypeId)} (available: ${invItem.stock}, requested: ${qty}).`,
+                    );
+                }
+            }
+
+            const pendingLogs: InventoryLog[] = [];
+            const nowIso = new Date().toISOString();
+            const nowMs = Date.now();
+            let logIdx = 0;
+
+            const updatedInventory = normalizeInventoryRecords(inventory.map(invItem => {
+                const qty = qtyByItemId.get(invItem.id);
+                if (!qty) return invItem;
+                const newStock = isSerialTrackedItem(invItem)
+                    ? clampSerialStock(invItem.stock - qty)
+                    : invItem.stock - qty;
+                pendingLogs.push({
+                    id: `LOG-${nowMs}-${logIdx++}`,
+                    date: nowIso,
+                    inventoryItemId: invItem.id,
+                    productName: getProductName(productTypes, invItem.productTypeId),
+                    change: newStock - invItem.stock,
+                    newQuantity: newStock,
+                    reason: 'Sale from Quotation',
+                    referenceId: newInvoice.id,
+                });
+                return { ...invItem, stock: newStock };
+            }));
+
+            if (pendingLogs.length > 0) {
+                const invRes = setData('inventory', updatedInventory);
+                versions.inventory = invRes.version;
+                collections.inventory = updatedInventory;
+
+                const nextLogs = [...pendingLogs.reverse(), ...inventoryLogs].slice(0, MAX_INVENTORY_LOGS);
+                const logsRes = setData('inventoryLogs', nextLogs);
+                versions.inventoryLogs = logsRes.version;
+                collections.inventoryLogs = nextLogs;
+            }
+
+            const createdWarranties = buildWarrantyLogsForTransaction(newInvoice);
+            if (createdWarranties.length > 0) {
+                const nextWarranty = [...warrantyLogs, ...createdWarranties];
+                const wtyRes = setData('warrantyLogs', nextWarranty);
+                versions.warrantyLogs = wtyRes.version;
+                collections.warrantyLogs = nextWarranty;
+            }
+
+            const newScraps: ScrapItem[] = [];
+            let scrapIdx = 0;
+            for (const item of newInvoice.items) {
+                if (item.isBuyback) {
+                    newScraps.push({
+                        id: `SCRAP${nowMs}-${scrapIdx++}`,
+                        date: newInvoice.date,
+                        sourceTransactionId: newInvoice.id,
+                        productName: `${item.buybackBrand || 'Unknown'} ${item.buybackCapacity || ''} ${item.buybackSerialNumber ? `(SN: ${item.buybackSerialNumber})` : ''}`.trim(),
+                        category: item.buybackCapacity?.includes('Ah') ? 'Battery' : 'Other',
+                        quantity: item.quantity,
+                        purchasePrice: Math.abs(item.price),
+                        status: 'In Stock',
+                        notes: `Buyback from ${newInvoice.customerName}`,
+                    });
+                }
+            }
+            if (newScraps.length > 0) {
+                const nextScrap = [...scrapInventory, ...newScraps];
+                const scrapRes = setData('scrapInventory', nextScrap);
+                versions.scrapInventory = scrapRes.version;
+                collections.scrapInventory = nextScrap;
+            }
+
+            const nextTransactions = [
+                newInvoice,
+                ...transactions.map(t =>
+                    t.id === quotation.id
+                        ? { ...t, status: 'Converted' as const, convertedToTransactionId: newInvoice.id }
+                        : t
+                ),
+            ];
+            const txRes = setData('transactions', nextTransactions);
+            versions.transactions = txRes.version;
+            collections.transactions = nextTransactions;
+
+            appendAuditLog({
+                userId: req.user?.userId,
+                username: req.user?.username ?? 'unknown',
+                role: req.user?.role ?? 'staff',
+                action: 'OPS_QUOTATION_CONVERT',
+                entityType: 'Transaction',
+                entityId: newInvoice.id,
+                details: `Converted quotation ${quotation.id} to invoice ${newInvoice.id}, total ${newInvoice.total}`,
+            });
+
+            return { transaction: newInvoice, collections, versions };
+        });
+
+        res.status(201).json(result);
     } catch (err) {
         handleOpsError(res, err);
     }
@@ -1105,6 +1280,100 @@ opsRouter.delete('/notifications/:id', (req: Request, res: Response) => {
             return {
                 collections: { appNotifications: nextNotifs },
                 versions: { appNotifications: notifRes.version },
+            };
+        });
+        res.json(result);
+    } catch (err) {
+        handleOpsError(res, err);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Held Bills: counter-level parked drafts (single-bill upsert/delete/prune)
+// ---------------------------------------------------------------------------
+
+function isHeldBillExpiredServer(bill: HeldBill, nowMs: number): boolean {
+    if (!bill.expiresAt) return false;
+    const exp = Date.parse(bill.expiresAt);
+    return Number.isFinite(exp) && exp <= nowMs;
+}
+
+opsRouter.put('/held-bills/:id', (req: Request, res: Response) => {
+    try {
+        const { id } = req.params;
+        if (!isPlainObject(req.body)) {
+            throw new OpsError(400, 'Expected a single held bill object.');
+        }
+        const body = req.body as unknown as Partial<HeldBill>;
+        if (!body.label || typeof body.label !== 'string') {
+            throw new OpsError(400, 'Held bill label is required.');
+        }
+        if (!body.savedAt || typeof body.savedAt !== 'string') {
+            throw new OpsError(400, 'Held bill savedAt is required.');
+        }
+        const held: HeldBill = { ...(body as HeldBill), id };
+        const result = runInTransaction(() => {
+            const nowMs = Date.now();
+            const existing = readCollection<HeldBill>('heldBills');
+            const active = existing.filter(b => b.id !== id && !isHeldBillExpiredServer(b, nowMs));
+            const next = [held, ...active];
+            const heldRes = setData('heldBills', next);
+            return {
+                heldBill: held,
+                collections: { heldBills: next },
+                versions: { heldBills: heldRes.version },
+            };
+        });
+        res.json(result);
+    } catch (err) {
+        handleOpsError(res, err);
+    }
+});
+
+opsRouter.post('/held-bills/prune', (_req: Request, res: Response) => {
+    try {
+        const result = runInTransaction(() => {
+            const nowMs = Date.now();
+            const existing = readCollection<HeldBill>('heldBills');
+            const next = existing.filter(b => !isHeldBillExpiredServer(b, nowMs));
+            const heldRes = setData('heldBills', next);
+            return {
+                removedCount: existing.length - next.length,
+                collections: { heldBills: next },
+                versions: { heldBills: heldRes.version },
+            };
+        });
+        res.json(result);
+    } catch (err) {
+        handleOpsError(res, err);
+    }
+});
+
+opsRouter.delete('/held-bills/:id', (req: Request, res: Response) => {
+    try {
+        const { id } = req.params;
+        const result = runInTransaction(() => {
+            const existing = readCollection<HeldBill>('heldBills');
+            const next = existing.filter(b => b.id !== id);
+            const heldRes = setData('heldBills', next);
+            return {
+                collections: { heldBills: next },
+                versions: { heldBills: heldRes.version },
+            };
+        });
+        res.json(result);
+    } catch (err) {
+        handleOpsError(res, err);
+    }
+});
+
+opsRouter.delete('/held-bills', (_req: Request, res: Response) => {
+    try {
+        const result = runInTransaction(() => {
+            const heldRes = setData('heldBills', []);
+            return {
+                collections: { heldBills: [] as HeldBill[] },
+                versions: { heldBills: heldRes.version },
             };
         });
         res.json(result);

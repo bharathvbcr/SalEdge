@@ -7,6 +7,7 @@ import type {
     AiSettings,
     AppNotification,
     CustomerProfile,
+    HeldBill,
     InventoryItem,
     InventoryLog,
     PurchaseExtractionResult,
@@ -317,6 +318,23 @@ export const api = {
         });
     },
 
+    opsConvertQuotation(quotationId: string, saleData: Omit<Transaction, 'id'> & { id?: string }): Promise<{
+        transaction: Transaction;
+        collections: {
+            transactions?: Transaction[];
+            inventory?: InventoryItem[];
+            inventoryLogs?: InventoryLog[];
+            warrantyLogs?: WarrantyLog[];
+            scrapInventory?: ScrapItem[];
+        };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/transactions/${encodeURIComponent(quotationId)}/convert`, {
+            method: 'POST',
+            body: JSON.stringify(saleData),
+        });
+    },
+
     opsAdjustStock(inventoryItemId: string, newQuantity: number, reason: string): Promise<{
         collections: {
             inventory?: InventoryItem[];
@@ -435,6 +453,45 @@ export const api = {
         versions: Record<string, number>;
     }> {
         return request(`/api/ops/notifications/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    opsUpsertHeldBill(bill: HeldBill): Promise<{
+        heldBill: HeldBill;
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/held-bills/${encodeURIComponent(bill.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(bill),
+        });
+    },
+
+    opsDeleteHeldBill(id: string): Promise<{
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/held-bills/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    opsPruneHeldBills(): Promise<{
+        removedCount: number;
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/held-bills/prune', {
+            method: 'POST',
+        });
+    },
+
+    opsClearHeldBills(): Promise<{
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/held-bills', {
             method: 'DELETE',
         });
     },
