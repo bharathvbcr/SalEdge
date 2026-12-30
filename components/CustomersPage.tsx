@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { Customer, Page, ReminderLog } from '../types.ts';
+import { Customer, Page, ReminderLog, ServiceJob } from '../types.ts';
 import { CustomerDetailModal } from './CustomerDetailModal.tsx';
 import { BulkReminderQueueDrawer, QueueCustomerEntry } from './BulkReminderQueueDrawer.tsx';
 import { PageHeader } from './PageHeader.tsx';
@@ -155,13 +155,13 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
             customerMap.set(id, existing);
         });
 
-        const processService = (j: any) => {
+        const processService = (j: ServiceJob) => {
              const name = j.customerName;
              const phone = j.customerPhone;
              if (!name || !phone) return;
              const id = `${name.toLowerCase().trim()}|${phone.trim()}`;
              
-             const existing = customerMap.get(id) || {
+             const existing: Customer = customerMap.get(id) || {
                  id, name, phone, 
                  totalSpent: 0, totalDue: 0, loyaltyPoints: 0,
                  firstSeen: j.receivedDate, lastSeen: j.receivedDate,

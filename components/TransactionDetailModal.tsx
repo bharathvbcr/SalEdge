@@ -8,6 +8,12 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import {
+    COMPOSITION_RULE_49_DECLARATION,
+    getReceiptDocumentTitle,
+    isBillOfSupply,
+    isEInvoiceEligible,
+} from '../utils/gstCompliance.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import {
     buildUpiPayLink,
@@ -174,7 +180,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         }
         setIsGeneratingPdf(true);
         try {
-            const filename = `${isQuotation ? 'quotation' : 'invoice'}-${tx.invoiceNumber || tx.id}.pdf`;
+            const prefix = isQuotation ? 'quotation' : (isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice');
+            const filename = `${prefix}-${tx.invoiceNumber || tx.id}.pdf`;
             const { pdf } = await createElementPdfFile(receiptElement, filename);
             pdf.save(filename);
         } catch (err) {
@@ -193,11 +200,12 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         }
         setIsGeneratingPdf(true);
         try {
-            const filename = `${isQuotation ? 'quotation' : 'invoice'}-${tx.invoiceNumber || tx.id}.pdf`;
+            const prefix = isQuotation ? 'quotation' : (isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice');
+            const filename = `${prefix}-${tx.invoiceNumber || tx.id}.pdf`;
             const { pdf, file } = await createElementPdfFile(receiptElement, filename);
             const outcome = await shareFileOrDownload(
                 file,
-                `${isQuotation ? 'Quotation' : 'Invoice'} #${tx.invoiceNumber || tx.id}`,
+                `${isQuotation ? 'Quotation' : (isBillOfSupply(tx) ? 'Bill of Supply' : 'Invoice')} #${tx.invoiceNumber || tx.id}`,
                 buildWhatsappMessage('document'),
                 () => pdf.save(filename)
             );
@@ -255,6 +263,10 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         }
     }, [autoPrint]);
 
+    const isCompositionBill = isBillOfSupply(tx);
+    const isComposition = tx.taxRegime === 'Composition';
+    const receiptTitle = getReceiptDocumentTitle(tx);
+    const eInvoiceAllowed = isEInvoiceEligible(tx);
     // Helper to find HSN from product type
     const getHsn = (itemName: string) => {
         const match = productTypes.find(pt => `${pt.brandName} ${pt.name}` === itemName || pt.name === itemName);
@@ -353,7 +365,12 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                 {firm.shopDetails.gstin && <p className="font-semibold mt-1">GSTIN: {firm.shopDetails.gstin}</p>}
                             </div>
                             <div className="text-right w-1/2">
-                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{isQuotation ? 'Quotation' : 'Tax Invoice'}</h4>
+                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{receiptTitle}</h4>
+                                {isCompositionBill && (
+                                    <p className="text-[11px] italic text-gray-600 mt-1">
+                                        {COMPOSITION_RULE_49_DECLARATION}
+                                    </p>
+                                )}
                                 <p className="font-mono font-bold text-black mt-1">#{tx.invoiceNumber || tx.id}</p>
                                 <p className="text-gray-600">{new Date(tx.date).toLocaleString()}</p>
                             </div>
@@ -462,14 +479,14 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                         <div className="flex justify-end mt-6">
                             <div className="w-1/2 space-y-2">
                                 <div className="flex justify-between text-gray-600">
-                                    <span>{tx.priceIncludesTax ? 'Items Total (Incl. GST)' : 'Gross Subtotal'}</span>
+                                    <span>{tx.priceIncludesTax ? (isComposition ? 'Items Total' : 'Items Total (Incl. GST)') : 'Gross Subtotal'}</span>
                                     <span>{firm.financials.currencySymbol}{(tx.priceIncludesTax ? itemsTotal - buybackTotal : itemsTotal).toFixed(2)}</span>
                                 </div>
                                 {totalItemDiscount > 0 && (
                                     <div className="flex justify-between text-red-500 text-sm"><span>Item Discounts</span><span>- {firm.financials.currencySymbol}{totalItemDiscount.toFixed(2)}</span></div>
                                 )}
                                 <div className="flex justify-between text-black font-semibold border-t border-dashed border-gray-300 pt-1 mt-1">
-                                    <span>{tx.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Net Subtotal'}</span>
+                                    <span>{tx.priceIncludesTax ? (isComposition ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Net Subtotal'}</span>
                                     <span>{firm.financials.currencySymbol}{netSubtotal.toFixed(2)}</span>
                                 </div>
 
@@ -553,10 +570,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         );
                                     })()
                                 )}
-                                {tx.taxRegime === 'Composition' && tx.taxAmount > 0 && (
-                                    <div className="flex justify-between text-gray-600"><span>Tax (Composition)</span><span>+ {firm.financials.currencySymbol}{tx.taxAmount.toFixed(2)}</span></div>
-                                )}
-                                {tx.taxAmount === 0 && (
+                                {!isComposition && tx.taxAmount === 0 && (
                                     <div className="flex justify-between text-gray-600"><span>Tax</span><span>{firm.financials.currencySymbol}0.00</span></div>
                                 )}
                                 <div className="flex justify-between items-center text-xl font-bold border-t-2 border-black pt-2 mt-2 text-black"><span>Total</span><span>{firm.financials.currencySymbol}{tx.total.toFixed(2)}</span></div>
@@ -649,23 +663,25 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                         {!isQuotation && tx.type === 'Sale' && (
                             <div className="mt-6 p-4 border border-dashed border-gray-300 rounded-lg print-hidden">
                                 <p className="font-bold text-xs uppercase text-gray-500 mb-2">GST Compliance</p>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                                    <div>
-                                        <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
-                                        <p className="text-gray-600">Status: <span className="font-bold">{tx.eInvoiceStatus || 'Not Generated'}</span></p>
-                                        {tx.eInvoiceIrn && (
-                                            <p className="font-mono text-[10px] break-all mt-1">IRN: {tx.eInvoiceIrn}</p>
-                                        )}
-                                        {tx.eInvoiceAckNo && (
-                                            <p className="text-gray-500">Ack: {tx.eInvoiceAckNo} ({tx.eInvoiceAckDate ? new Date(tx.eInvoiceAckDate).toLocaleDateString() : ''})</p>
-                                        )}
-                                        {(tx.eInvoiceStatus === 'MockGenerated') && (
-                                            <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
-                                        )}
-                                        {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !tx.eInvoiceIrn && (
-                                            <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
-                                        )}
-                                    </div>
+                                <div className={`grid grid-cols-1 ${eInvoiceAllowed ? 'md:grid-cols-2' : ''} gap-4 text-xs`}>
+                                    {eInvoiceAllowed && (
+                                        <div>
+                                            <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
+                                            <p className="text-gray-600">Status: <span className="font-bold">{tx.eInvoiceStatus || 'Not Generated'}</span></p>
+                                            {tx.eInvoiceIrn && (
+                                                <p className="font-mono text-[10px] break-all mt-1">IRN: {tx.eInvoiceIrn}</p>
+                                            )}
+                                            {tx.eInvoiceAckNo && (
+                                                <p className="text-gray-500">Ack: {tx.eInvoiceAckNo} ({tx.eInvoiceAckDate ? new Date(tx.eInvoiceAckDate).toLocaleDateString() : ''})</p>
+                                            )}
+                                            {(tx.eInvoiceStatus === 'MockGenerated') && (
+                                                <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
+                                            )}
+                                            {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !tx.eInvoiceIrn && (
+                                                <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
+                                            )}
+                                        </div>
+                                    )}
                                     <div>
                                         <p className="font-semibold text-gray-700">E-Way Bill</p>
                                         <p className="text-gray-600">Status: <span className="font-bold">{tx.eWayBillStatus || 'Not Generated'}</span></p>
@@ -695,14 +711,16 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                             </button>
                             {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
                                 <>
-                                    <button
-                                        type="button"
-                                        onClick={handleGenerateEInvoice}
-                                        disabled={isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
-                                        className="btn-sm btn-indigo disabled:opacity-50"
-                                    >
-                                        {isGeneratingEInvoice ? 'Generating IRN...' : tx.eInvoiceIrn ? 'IRN Generated' : 'Generate E-Invoice'}
-                                    </button>
+                                    {eInvoiceAllowed && (
+                                        <button
+                                            type="button"
+                                            onClick={handleGenerateEInvoice}
+                                            disabled={isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
+                                            className="btn-sm btn-indigo disabled:opacity-50"
+                                        >
+                                            {isGeneratingEInvoice ? 'Generating IRN...' : tx.eInvoiceIrn ? 'IRN Generated' : 'Generate E-Invoice'}
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={handleGenerateEWayBill}
