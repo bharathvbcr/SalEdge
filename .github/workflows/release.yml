@@ -151,6 +151,16 @@ jobs:
       - name: Download Node Sidecar
         run: node scripts/fetch-node-sidecar.mjs ${{ matrix.target }}
 
+      # Bun installs both glibc and musl optionalDependencies on Linux. Because
+      # tauri.conf.json bundles ../node_modules into the AppDir's usr/lib/,
+      # linuxdeploy runs ldd on every ELF file it finds and crashes on musl
+      # .node binaries on glibc Ubuntu runners.
+      - name: Prune Incompatible Linux musl Binaries
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          rm -rf node_modules/.cache
+          find node_modules -type d -name '*-musl' -prune -exec rm -rf {} +
+
       # src-tauri/tauri.conf.json declares beforeBuildCommand = "bun run build:desktop",
       # so tauri-action builds the web client and server once automatically.
       # Running without tagName/releaseId keeps tauri-action strictly in build-only mode.
