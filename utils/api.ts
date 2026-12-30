@@ -1,4 +1,6 @@
 import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type { PartyStatementResult, PartyType } from './partyLedger.ts';
+import type { StockValuationReport } from './accountingExports.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -262,7 +264,125 @@ export const api = {
             timeoutMs: UPLOAD_TIMEOUT_MS,
         });
     },
+
+    getPartyStatement(params: {
+        partyType: PartyType;
+        partyId: string;
+        from?: string;
+        to?: string;
+        firmId?: string;
+    }): Promise<{ statement: PartyStatementResult }> {
+        const qs = new URLSearchParams({
+            partyType: params.partyType,
+            partyId: params.partyId,
+            format: 'json',
+        });
+        if (params.from) qs.set('from', params.from);
+        if (params.to) qs.set('to', params.to);
+        if (params.firmId) qs.set('firmId', params.firmId);
+        return request<{ statement: PartyStatementResult }>(`/api/exports/party-statement?${qs.toString()}`);
+    },
+
+    downloadPartyStatement(params: {
+        partyType: PartyType;
+        partyId: string;
+        format: 'csv' | 'pdf';
+        from?: string;
+        to?: string;
+        firmId?: string;
+    }): Promise<void> {
+        const qs = new URLSearchParams({
+            partyType: params.partyType,
+            partyId: params.partyId,
+            format: params.format,
+        });
+        if (params.from) qs.set('from', params.from);
+        if (params.to) qs.set('to', params.to);
+        if (params.firmId) qs.set('firmId', params.firmId);
+        return downloadAuthenticatedFile(
+            `/api/exports/party-statement?${qs.toString()}`,
+            `${params.partyType.toLowerCase()}-statement.${params.format}`
+        );
+    },
+
+    getStockValuation(): Promise<{ valuation: StockValuationReport }> {
+        return request<{ valuation: StockValuationReport }>('/api/exports/stock-valuation?format=json');
+    },
+
+    downloadStockValuationCsv(): Promise<void> {
+        return downloadAuthenticatedFile('/api/exports/stock-valuation?format=csv', 'stock-valuation.csv');
+    },
+
+    downloadAgingCsv(type: 'receivables' | 'payables', firmId = 'all'): Promise<void> {
+        const qs = new URLSearchParams({ type, firmId, format: 'csv' });
+        return downloadAuthenticatedFile(`/api/exports/aging?${qs.toString()}`, `${type}-aging.csv`);
+    },
+
+    downloadCaPack(params: {
+        format: 'xlsx' | 'tally-xml';
+        period?: string;
+        from?: string;
+        to?: string;
+        firmId?: string;
+    }): Promise<void> {
+        const qs = new URLSearchParams({ format: params.format });
+        if (params.period) qs.set('period', params.period);
+        if (params.from) qs.set('from', params.from);
+        if (params.to) qs.set('to', params.to);
+        if (params.firmId) qs.set('firmId', params.firmId);
+        const ext = params.format === 'xlsx' ? 'xlsx' : 'xml';
+        return downloadAuthenticatedFile(
+            `/api/exports/ca-pack?${qs.toString()}`,
+            `saledge-ca-pack.${ext}`,
+            UPLOAD_TIMEOUT_MS
+        );
+    },
 };
+
+async function downloadAuthenticatedFile(
+    path: string,
+    fallbackFilename: string,
+    timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<void> {
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+        headers.Authorization = `Bearer ${token}`;
+    }
+
+    const res = await fetch(path, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!res.ok) {
+        let message = `Export failed (${res.status})`;
+        try {
+            const body = await res.json();
+            if (body.error) message = body.error;
+        } catch { /* ignore */ }
+        if (res.status === 401) {
+            notifyUnauthorized();
+        }
+        throw new ApiError(message, res.status);
+    }
+
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = /filename="?([^";\n]+)"?/i.exec(disposition);
+    const filename = match?.[1] || fallbackFilename;
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export interface AuditLogEntry {
     id: string;

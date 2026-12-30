@@ -1,11 +1,18 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Customer, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, PaymentVoucher, CustomerProfile } from '../types.ts';
-import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales } from './icons.tsx';
+import { IconPrint, IconDownload, IconBox, IconTool, IconShieldCheck, IconSales } from './icons.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { getWarrantyStatus as getWarrantyStatusFull } from '../utils/warrantyLookup.ts';
+import { api } from '../utils/api.ts';
+import {
+    computeCustomerStatement,
+    getFinancialYearRange,
+    type PartyStatementResult,
+} from '../utils/partyLedger.ts';
 
 const StatCard: React.FC<{ label: string; value: string; color?: string }> = ({ label, value, color = 'text-text-primary' }) => (
     <div className="bg-bg-tertiary p-3 rounded-lg text-center">
@@ -32,7 +39,14 @@ export const CustomerDetailModal: React.FC<{
 }> = ({ customer, transactions, serviceJobs, warrantyLogs, paymentVouchers = [], onClose, onStartSale }) => {
     const { config, defaultFirm } = useConfig();
     const { productTypes, getCustomerProfile, upsertCustomerProfile } = useMasterData();
+    const { addToast } = useToast();
+    const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
     const [activeTab, setActiveTab] = useState<'transactions' | 'services' | 'warranty' | 'statement' | 'pricing'>('transactions');
+    const [fromDate, setFromDate] = useState<string>('');
+    const [toDate, setToDate] = useState<string>('');
+    const [serverStatement, setServerStatement] = useState<PartyStatementResult | null>(null);
+    const [isLoadingStatement, setIsLoadingStatement] = useState(false);
+    const [downloadingFormat, setDownloadingFormat] = useState<'pdf' | 'csv' | null>(null);
     const existingProfile = getCustomerProfile(customer.id);
     const [creditLimit, setCreditLimit] = useState(existingProfile?.creditLimit?.toString() || '');
     const [customPrices, setCustomPrices] = useState<Record<string, string>>(() => {
@@ -53,80 +67,83 @@ export const CustomerDetailModal: React.FC<{
         )
     };
 
-    const statementData = useMemo(() => {
-        let entries: Array<{ date: string, description: string, debit: number, credit: number, ref?: string }> = [];
+    const localStatement = useMemo(
+        () =>
+            computeCustomerStatement({
+                customerId: customer.id,
+                customerName: customer.name,
+                customerPhone: customer.phone,
+                transactions,
+                paymentVouchers,
+                from: fromDate || null,
+                to: toDate || null,
+                firmName: defaultFirm?.shopDetails.name,
+                currencySymbol,
+            }),
+        [customer.id, customer.name, customer.phone, transactions, paymentVouchers, fromDate, toDate, defaultFirm?.shopDetails.name, currencySymbol]
+    );
 
-        // 1. Transactions (Sales Debits and Return Credits)
-        transactions.forEach(t => {
-            if (t.type === 'Sale') {
-                entries.push({
-                    date: t.date,
-                    description: `Invoice #${t.invoiceNumber || t.id}`,
-                    debit: t.total,
-                    credit: 0,
-                    ref: t.id
-                });
-                
-                // Add payments made ON this transaction immediately as credits
-                // Note: Ideally these should be separate if dates differ, but current model stores them in array without date
-                t.payments.forEach(p => {
-                    entries.push({
-                        date: t.date, // Assuming payment on same day for now
-                        description: `Payment (${p.method}) for #${t.invoiceNumber || t.id}`,
-                        debit: 0,
-                        credit: p.amount,
-                        ref: t.id
-                    });
-                });
+    useEffect(() => {
+        if (activeTab !== 'statement') return;
+        let cancelled = false;
+        setIsLoadingStatement(true);
+        api.getPartyStatement({
+            partyType: 'Customer',
+            partyId: customer.id,
+            from: fromDate || undefined,
+            to: toDate || undefined,
+        })
+            .then(({ statement }) => {
+                if (!cancelled) setServerStatement(statement);
+            })
+            .catch(() => {
+                if (!cancelled) setServerStatement(null);
+            })
+            .finally(() => {
+                if (!cancelled) setIsLoadingStatement(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [activeTab, customer.id, fromDate, toDate]);
 
-            } else if (t.type === 'Return') {
-                entries.push({
-                    date: t.date,
-                    description: `Return/Credit Note #${t.invoiceNumber || t.id}`,
-                    debit: 0,
-                    credit: t.total, // Return decreases balance
-                    ref: t.id
-                });
-            }
-        });
+    const statement = serverStatement ?? localStatement;
 
-        // 2. Payment Vouchers
-        paymentVouchers.forEach(v => {
-            if (v.type === 'Receipt') {
-                entries.push({
-                    date: v.date,
-                    description: `Payment Received (${v.method}) - ${v.notes || ''}`,
-                    debit: 0,
-                    credit: v.amount,
-                    ref: v.id
-                });
-            } else if (v.type === 'Payment') {
-                entries.push({
-                    date: v.date,
-                    description: `Refund Paid (${v.method}) - ${v.notes || ''}`,
-                    debit: v.amount,
-                    credit: 0,
-                    ref: v.id
-                });
-            }
-        });
+    const applyStatementPreset = (preset: 'this_fy' | 'last_fy' | 'all') => {
+        if (preset === 'all') {
+            setFromDate('');
+            setToDate('');
+            return;
+        }
+        const range = getFinancialYearRange(preset === 'this_fy' ? 0 : -1);
+        setFromDate(range.from);
+        setToDate(range.to);
+    };
 
-        // Sort by date
-        entries.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-        // Calculate Running Balance
-        let balance = 0;
-        const processedEntries = entries.map(entry => {
-            balance += (entry.debit - entry.credit);
-            return { ...entry, balance };
-        });
-
-        return processedEntries;
-    }, [transactions, paymentVouchers]);
+    const handleDownloadStatement = async (format: 'pdf' | 'csv') => {
+        setDownloadingFormat(format);
+        try {
+            await api.downloadPartyStatement({
+                partyType: 'Customer',
+                partyId: customer.id,
+                format,
+                from: fromDate || undefined,
+                to: toDate || undefined,
+            });
+            addToast(`Customer statement (${format.toUpperCase()}) downloaded.`, 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : `Failed to download ${format.toUpperCase()} statement.`, 'error');
+        } finally {
+            setDownloadingFormat(null);
+        }
+    };
 
     const handlePrintStatement = () => {
         const printWindow = window.open('', '_blank');
         if (printWindow) {
+            const periodLabel = statement.from || statement.to
+                ? `${statement.from || 'Beginning'} to ${statement.to || 'Present'}`
+                : 'All Time';
             const html = `
                 <html>
                 <head>
@@ -149,7 +166,7 @@ export const CustomerDetailModal: React.FC<{
                     <div>
                         <p><strong>Customer:</strong> ${customer.name}</p>
                         <p><strong>Phone:</strong> ${customer.phone}</p>
-                        <p><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
+                        <p><strong>Period:</strong> ${periodLabel}</p>
                     </div>
                     <table>
                         <thead>
@@ -162,7 +179,14 @@ export const CustomerDetailModal: React.FC<{
                             </tr>
                         </thead>
                         <tbody>
-                            ${statementData.map(row => `
+                            <tr>
+                                <td>${statement.from ? new Date(statement.from).toLocaleDateString() : '-'}</td>
+                                <td><em>Opening Balance b/f</em></td>
+                                <td class="text-right">-</td>
+                                <td class="text-right">-</td>
+                                <td class="text-right"><strong>${statement.openingBalance.toFixed(2)}</strong></td>
+                            </tr>
+                            ${statement.entries.map(row => `
                                 <tr>
                                     <td>${new Date(row.date).toLocaleDateString()}</td>
                                     <td>${row.description}</td>
@@ -174,7 +198,7 @@ export const CustomerDetailModal: React.FC<{
                         </tbody>
                     </table>
                     <div style="margin-top: 20px; text-align: right;">
-                        <p><strong>Closing Balance: ${defaultFirm?.financials.currencySymbol} ${statementData.length > 0 ? statementData[statementData.length - 1].balance.toFixed(2) : '0.00'}</strong></p>
+                        <p><strong>Closing Balance: ${currencySymbol} ${statement.closingBalance.toFixed(2)}</strong></p>
                     </div>
                 </body>
                 </html>
@@ -237,11 +261,65 @@ export const CustomerDetailModal: React.FC<{
 
                     {activeTab === 'statement' && (
                         <div className="space-y-4">
-                            <div className="flex justify-end">
-                                <button onClick={handlePrintStatement} className="btn-secondary text-blue-600">
-                                    <IconPrint className="h-4 w-4" /> Print Statement
-                                </button>
+                            <div className="flex flex-wrap items-end justify-between gap-3 bg-bg-tertiary p-3 rounded-lg">
+                                <div className="flex flex-wrap items-end gap-3">
+                                    <div>
+                                        <label className="block text-xs font-medium text-text-muted mb-1">From</label>
+                                        <input
+                                            type="date"
+                                            value={fromDate}
+                                            onChange={e => setFromDate(e.target.value)}
+                                            className="form-input text-sm py-1.5"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-medium text-text-muted mb-1">To</label>
+                                        <input
+                                            type="date"
+                                            value={toDate}
+                                            onChange={e => setToDate(e.target.value)}
+                                            className="form-input text-sm py-1.5"
+                                        />
+                                    </div>
+                                    <div className="flex gap-1.5">
+                                        <button type="button" onClick={() => applyStatementPreset('this_fy')} className="btn-secondary text-xs py-1.5 px-2.5">
+                                            This FY
+                                        </button>
+                                        <button type="button" onClick={() => applyStatementPreset('last_fy')} className="btn-secondary text-xs py-1.5 px-2.5">
+                                            Last FY
+                                        </button>
+                                        <button type="button" onClick={() => applyStatementPreset('all')} className="btn-secondary text-xs py-1.5 px-2.5">
+                                            All Time
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleDownloadStatement('csv')}
+                                        disabled={downloadingFormat !== null}
+                                        className="btn-secondary text-sm"
+                                    >
+                                        <IconDownload className="h-4 w-4" />
+                                        {downloadingFormat === 'csv' ? 'Downloading...' : 'Download CSV'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleDownloadStatement('pdf')}
+                                        disabled={downloadingFormat !== null}
+                                        className="btn-primary text-sm"
+                                    >
+                                        <IconDownload className="h-4 w-4" />
+                                        {downloadingFormat === 'pdf' ? 'Generating PDF...' : 'Download PDF'}
+                                    </button>
+                                    <button type="button" onClick={handlePrintStatement} className="btn-secondary text-sm text-blue-600">
+                                        <IconPrint className="h-4 w-4" /> Print
+                                    </button>
+                                </div>
                             </div>
+                            {isLoadingStatement && (
+                                <p className="text-xs text-text-muted">Refreshing ledger from server...</p>
+                            )}
                             <div className="overflow-x-auto border border-border-color rounded-lg">
                                 <table className="w-full text-sm text-left">
                                     <thead className="bg-bg-tertiary text-text-muted text-xs uppercase font-semibold">
@@ -254,16 +332,41 @@ export const CustomerDetailModal: React.FC<{
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-border-color">
-                                        {statementData.map((row, idx) => (
-                                            <tr key={idx} className="hover:bg-bg-tertiary/50">
-                                                <td className="p-3 whitespace-nowrap">{new Date(row.date).toLocaleDateString()}</td>
+                                        <tr className="bg-bg-tertiary/40 italic text-text-secondary">
+                                            <td className="p-3 whitespace-nowrap">
+                                                {statement.from ? new Date(statement.from).toLocaleDateString('en-IN') : '—'}
+                                            </td>
+                                            <td className="p-3">Opening Balance b/f</td>
+                                            <td className="p-3 text-right font-mono">-</td>
+                                            <td className="p-3 text-right font-mono">-</td>
+                                            <td className="p-3 text-right font-mono font-semibold">
+                                                {currencySymbol}{statement.openingBalance.toFixed(2)}
+                                            </td>
+                                        </tr>
+                                        {statement.entries.length > 0 ? statement.entries.map((row, idx) => (
+                                            <tr key={`${row.ref || idx}-${idx}`} className="hover:bg-bg-tertiary/50">
+                                                <td className="p-3 whitespace-nowrap">{new Date(row.date).toLocaleDateString('en-IN')}</td>
                                                 <td className="p-3">{row.description}</td>
                                                 <td className="p-3 text-right font-mono">{row.debit > 0 ? row.debit.toFixed(2) : '-'}</td>
                                                 <td className="p-3 text-right font-mono text-green-600">{row.credit > 0 ? row.credit.toFixed(2) : '-'}</td>
                                                 <td className="p-3 text-right font-mono font-bold">{row.balance.toFixed(2)}</td>
                                             </tr>
-                                        ))}
+                                        )) : (
+                                            <tr>
+                                                <td colSpan={5} className="p-6 text-center text-text-muted">
+                                                    No ledger entries in the selected period.
+                                                </td>
+                                            </tr>
+                                        )}
                                     </tbody>
+                                    <tfoot className="bg-bg-tertiary font-bold">
+                                        <tr>
+                                            <td colSpan={2} className="p-3">Closing Balance c/f</td>
+                                            <td className="p-3 text-right font-mono">{statement.totalDebit.toFixed(2)}</td>
+                                            <td className="p-3 text-right font-mono text-green-600">{statement.totalCredit.toFixed(2)}</td>
+                                            <td className="p-3 text-right font-mono">{currencySymbol}{statement.closingBalance.toFixed(2)}</td>
+                                        </tr>
+                                    </tfoot>
                                 </table>
                             </div>
                         </div>

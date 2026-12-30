@@ -37,6 +37,12 @@ import {
     ollamaModelsHandler,
     chatHandler,
 } from './routes/ai.js';
+import {
+    partyStatementHandler,
+    stockValuationHandler,
+    agingExportHandler,
+    caPackExportHandler,
+} from './routes/exports.js';
 import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai/semanticLayerProcess.js';
 import { getLanAddresses, logNetworkAccess } from './networkInfo.js';
 import { ensureLocalCerts } from './localCerts.js';
@@ -179,6 +185,11 @@ app.post('/api/ai/test-connection', authMiddleware, adminMiddleware, testConnect
 app.post('/api/ai/ollama-models', authMiddleware, adminMiddleware, ollamaModelsHandler);
 app.post('/api/ai/semantic-status', authMiddleware, adminMiddleware, semanticStatusHandler);
 app.post('/api/ai/chat', authMiddleware, adminMiddleware, chatHandler);
+
+app.get('/api/exports/party-statement', authMiddleware, partyStatementHandler);
+app.get('/api/exports/stock-valuation', authMiddleware, adminMiddleware, stockValuationHandler);
+app.get('/api/exports/aging', authMiddleware, adminMiddleware, agingExportHandler);
+app.get('/api/exports/ca-pack', authMiddleware, adminMiddleware, caPackExportHandler);
 
 if (fs.existsSync(distPath)) {
     app.use(express.static(distPath));
