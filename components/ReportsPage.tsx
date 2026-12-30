@@ -34,6 +34,7 @@ import {
     exportGstr3bCsv,
     exportCmp08Csv,
 } from '../utils/gstReports.ts';
+import { findLegacyRegimeMismatches } from '../utils/gstCompliance.ts';
 import {
     computeMonthlySales,
     computeSeasonalYoY,
@@ -60,6 +61,7 @@ export const ReportsPage: React.FC = () => {
     const { defaultFirm, config } = useConfig();
     const [filter, setFilter] = useState<FilterPeriod>('last7');
     const [firmFilter, setFirmFilter] = useState<string>('all');
+    const [showLegacyMismatchList, setShowLegacyMismatchList] = useState(false);
 
     const applyReportsFilterIntent = useCallback(() => {
         const request = consumeReportsFilterRequest();
@@ -257,6 +259,11 @@ export const ReportsPage: React.FC = () => {
         [isCompositionFirm, selectedFirm, filteredTransactions]
     );
 
+    const legacyRegimeMismatches = useMemo(
+        () => findLegacyRegimeMismatches(allFirmTransactions, config.firms),
+        [allFirmTransactions, config.firms]
+    );
+
     // Receivables Aging Analysis (legacy alias)
     const agingAnalysis = receivablesAging;
 
@@ -444,6 +451,72 @@ export const ReportsPage: React.FC = () => {
                 </div>
                 <PeriodFilterBar value={filter} onChange={setFilter} fullWidth />
             </PageHeader>
+
+            {legacyRegimeMismatches.length > 0 && (
+                <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-sm space-y-3" role="alert">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5">
+                            <IconAlertTriangle className="h-5 w-5 text-amber-500 flex-shrink-0 mt-0.5" />
+                            <div>
+                                <p className="font-bold text-text-primary">
+                                    GST Compliance Audit: {legacyRegimeMismatches.length} legacy transaction{legacyRegimeMismatches.length === 1 ? ' conflicts' : 's conflict'} with firm tax regime
+                                </p>
+                                <p className="text-xs text-text-secondary mt-0.5">
+                                    These historical records have a stored tax regime that differs from their firm&apos;s GST registration. Review them before filing GSTR-1 or CMP-08 (records are not auto-modified).
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setShowLegacyMismatchList(prev => !prev)}
+                            className="btn-secondary btn-sm whitespace-nowrap"
+                        >
+                            {showLegacyMismatchList ? 'Hide details' : `Review ${legacyRegimeMismatches.length} record${legacyRegimeMismatches.length === 1 ? '' : 's'}`}
+                        </button>
+                    </div>
+
+                    {showLegacyMismatchList && (
+                        <div className="overflow-x-auto rounded-lg border border-border-color bg-bg-secondary">
+                            <table className="w-full text-xs text-left">
+                                <thead className="bg-bg-tertiary text-text-muted uppercase">
+                                    <tr>
+                                        <th className="px-3 py-2">Invoice / ID</th>
+                                        <th className="px-3 py-2">Date</th>
+                                        <th className="px-3 py-2">Customer</th>
+                                        <th className="px-3 py-2">Firm</th>
+                                        <th className="px-3 py-2">Stored Regime</th>
+                                        <th className="px-3 py-2">Firm Regime</th>
+                                        <th className="px-3 py-2 text-right">Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-border-color">
+                                    {legacyRegimeMismatches.map(({ transaction, firm, transactionRegime, firmRegime }) => (
+                                        <tr key={transaction.id}>
+                                            <td className="px-3 py-2 font-mono font-semibold text-text-primary">
+                                                {transaction.invoiceNumber || transaction.id}
+                                            </td>
+                                            <td className="px-3 py-2 text-text-secondary">
+                                                {new Date(transaction.date).toLocaleDateString('en-IN')}
+                                            </td>
+                                            <td className="px-3 py-2 text-text-primary">{transaction.customerName}</td>
+                                            <td className="px-3 py-2 text-text-secondary">{firm.shopDetails.name}</td>
+                                            <td className="px-3 py-2">
+                                                <span className="badge badge-red">{transactionRegime}</span>
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                <span className="badge badge-blue">{firmRegime}</span>
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-medium text-text-primary">
+                                                {firm.financials.currencySymbol || currencySymbol}{transaction.total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            )}
 
             <DailyCloseSection firmFilter={firmFilter} />
 
