@@ -8,6 +8,7 @@ import { COMMON_HSN_CODES, DEFAULT_BATTERY_HSN } from '../indianGST.ts';
 import { EmptyState } from './EmptyState.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { StockAdjustmentModal } from './StockAdjustmentModal.tsx';
 import { InventoryHistoryModal } from './InventoryHistoryModal.tsx';
 import { SuppliersView } from './SuppliersPage.tsx';
@@ -34,6 +35,7 @@ const ProductFormModal: React.FC<{
     onClose: () => void;
 }> = ({ product, onSave, onClose }) => {
     const { config } = useConfig();
+    const { t, subtitle, formatTechnology } = useTerminology();
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : ['Inverter', '2-Wheeler', '3-Wheeler', '4-Wheeler', 'Truck', 'Generator', 'Solar', 'E-Rickshaw', 'Other'];
@@ -100,7 +102,7 @@ const ProductFormModal: React.FC<{
                         <FormField label="Barcode / SKU (optional)">
                             <input type="text" placeholder="Product-level barcode for scanning" value={formData.barcode} onChange={e => setFormData({...formData, barcode: e.target.value})} className="form-input font-mono" />
                         </FormField>
-                        <FormField label="HSN Code">
+                        <FormField label={t('hsnCodeLabel')} hint={subtitle('hsnCodeLabel')}>
                             <input
                                 type="text"
                                 list="common-hsn-codes"
@@ -120,12 +122,12 @@ const ProductFormModal: React.FC<{
                      <div className="space-y-4 pt-4 mt-4 border-t border-border-color">
                         <h4 className="text-base font-semibold text-text-primary">Technical Specs</h4>
                         <div className="grid grid-cols-2 gap-4">
-                            <FormField label="Technology">
+                            <FormField label="Technology" hint={formData.technology === 'SMF' ? subtitle('smf') : undefined}>
                                 <select value={formData.technology} onChange={e => setFormData({...formData, technology: e.target.value as NonNullable<ProductType['specifications']['technology']>})} className="form-input">
-                                    {technologies.map(t => <option key={t} value={t}>{t}</option>)}
+                                    {technologies.map(tech => <option key={tech} value={tech}>{formatTechnology(tech)}</option>)}
                                 </select>
                             </FormField>
-                             <FormField label="C-Rating (Solar)">
+                             <FormField label={t('cRatingSolarLabel')} hint={subtitle('cRatingSolarLabel')}>
                                 <select value={formData.cRating} onChange={e => setFormData({...formData, cRating: e.target.value as NonNullable<ProductType['specifications']['cRating']>})} className="form-input">
                                     {cRatings.map(r => <option key={r} value={r}>{r}</option>)}
                                 </select>
@@ -148,7 +150,7 @@ const ProductFormModal: React.FC<{
                             <FormField label="Free Replacement (Months)">
                                 <input type="number" placeholder="0" value={formData.defaultGuaranteeMonths} onChange={e => setFormData({...formData, defaultGuaranteeMonths: Number(e.target.value)})} className="form-input" />
                             </FormField>
-                            <FormField label="Pro-rata Warranty (Months)">
+                            <FormField label={t('proRataWarrantyMonths')} hint={subtitle('proRataWarrantyMonths')}>
                                 <input type="number" placeholder="0" value={formData.defaultWarrantyMonths} onChange={e => setFormData({...formData, defaultWarrantyMonths: Number(e.target.value)})} className="form-input" />
                             </FormField>
                         </div>
@@ -191,6 +193,7 @@ export const InventoryPage: React.FC = () => {
     const { productTypes, addProductType, updateProductType, deleteProductType } = useMasterData();
     const { config } = useConfig();
     const { userRole } = useAuth();
+    const { formatTechnology } = useTerminology();
     
     const defaultFirm = config.firms.find(f => f.id === config.preferences.defaultFirmId) || config.firms[0];
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
@@ -516,7 +519,7 @@ export const InventoryPage: React.FC = () => {
                                             <td className="p-4"><span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs rounded-full">{p.category}</span></td>
                                             <td className="p-4 text-xs text-text-muted">
                                                 <div>{p.specifications.capacity} / {p.specifications.voltage}</div>
-                                                {p.specifications.technology && <div>{p.specifications.technology}</div>}
+                                                {p.specifications.technology && <div>{formatTechnology(p.specifications.technology)}</div>}
                                                 {p.specifications.cRating && p.specifications.cRating !== 'N/A' && <div className="font-semibold text-brand-red">{p.specifications.cRating}</div>}
                                             </td>
                                             {userRole === 'admin' && (

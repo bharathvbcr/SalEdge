@@ -12,6 +12,7 @@ import { ConfigProvider, useConfig } from './context/ConfigContext.tsx';
 import { ToastProvider, useToast } from './context/ToastContext.tsx';
 import { ToastContainer } from './components/Toast.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
+import { TerminologyProvider } from './context/TerminologyContext.tsx';
 import { NotificationProvider } from './context/NotificationContext.tsx';
 import { ModalManagerProvider } from './context/ModalManagerContext.tsx';
 import { LockScreen } from './components/LockScreen.tsx';
@@ -234,7 +235,9 @@ const App: React.FC = () => {
             <ThemeProvider>
                 <ModalManagerProvider>
                     <AuthProvider>
-                        <AuthenticatedApp />
+                        <TerminologyProvider>
+                            <AuthenticatedApp />
+                        </TerminologyProvider>
                     </AuthProvider>
                 </ModalManagerProvider>
             </ThemeProvider>
