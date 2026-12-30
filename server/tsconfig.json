@@ -1,16 +1,25 @@
 {
+  "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2022",
+    "composite": true,
+    "declaration": true,
+    "declarationMap": true,
+    "emitDeclarationOnly": true,
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
-    "outDir": "server/dist",
-    "rootDir": "server",
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "resolveJsonModule": true
+    "types": ["node"],
+    "rootDir": ".",
+    "outDir": "../.tsbuild/server",
+    "tsBuildInfoFile": "../.tsbuild/server.tsbuildinfo"
   },
-  "include": ["server/**/*.ts"],
-  "exclude": ["node_modules"]
+  "include": [
+    "**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ],
+  "references": [
+    { "path": "../tsconfig.shared.json" }
+  ]
 }

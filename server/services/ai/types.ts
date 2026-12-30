@@ -8,7 +8,7 @@ import type {
     AiInsightsResult,
     AiResponseMeta,
     PurchaseExtractionResult,
-} from '../../../types.ts';
+} from '../../../types.js';
 
 export interface ResolvedAiSettings {
     enabled: boolean;

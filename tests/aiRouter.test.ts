@@ -36,22 +36,19 @@ const SAMPLE_SNAPSHOT: AiBusinessSnapshot = {
     currency: 'INR',
     sales: {
         revenueExTax: 100_000,
-        returnsExTax: 0,
-        netRevenueExTax: 100_000,
+        returnsValue: 0,
         cogs: 70_000,
         grossProfit: 30_000,
-        grossMarginPct: 30,
         operatingExpenses: 10_000,
         netProfit: 20_000,
+        grossMarginPct: 30,
         netMarginPct: 20,
-        invoiceCount: 12,
-        avgTicketExTax: 8333,
-        topProducts: [],
-        revenueByCategory: [],
+        transactionCount: 12,
     },
+    momGrowth: null,
+    salesTrend: [],
+    topProducts: [],
     inventory: {
-        inStockUnits: 40,
-        inStockValueInr: 200_000,
         lowStockProductCount: 2,
         slowMovingProductCount: 1,
     },
@@ -68,7 +65,7 @@ const SAMPLE_SNAPSHOT: AiBusinessSnapshot = {
 };
 
 const SAMPLE_ACTION_CONTEXT: AiActionContext = {
-    allowedPages: ['dashboard', 'sales'],
+    allowedPages: ['Dashboard', 'Sales'],
     expenseCategories: ['Rent'],
     paymentMethods: ['Cash'],
     voucherMethods: ['Cash'],

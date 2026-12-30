@@ -1,4 +1,4 @@
-import type { AiSettings } from '../../../types.ts';
+import type { AiSettings } from '../../../types.js';
 import { createAiRouter } from './router.js';
 import { getActiveSemanticLayerUrl } from './semanticLayerProcess.js';
 import type { AiProvider, ResolvedAiSettings } from './types.js';

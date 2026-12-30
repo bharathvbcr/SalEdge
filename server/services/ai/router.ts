@@ -22,7 +22,7 @@ import type {
     AiInsightsResult,
     AiResponseMeta,
     PurchaseExtractionResult,
-} from '../../../types.ts';
+} from '../../../types.js';
 import {
     CircuitBreakerRegistry,
     RequestBudget,
