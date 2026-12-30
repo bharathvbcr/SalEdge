@@ -48,6 +48,7 @@
     "server",
     "tests",
     "src-tauri/**/target/**",
+    "utils/transactionStatus.ts",
     "utils/gstCompliance.ts",
     "utils/gstr3b.ts",
     "utils/reports.ts",

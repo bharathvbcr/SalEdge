@@ -1,5 +1,6 @@
 import type { PaymentVoucher, Purchase, Supplier, Transaction } from '../types.js';
 import { roundPaise } from '../indianGST.js';
+import { isNonSaleTransaction } from './transactionStatus.js';
 
 export type PartyType = 'Customer' | 'Supplier';
 
@@ -227,8 +228,8 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
 
     for (const t of options.transactions) {
         if (firmFilter && t.firmId !== firmFilter) continue;
-        // Quotations are non-binding estimates and must never appear in a ledger.
-        if (t.status === 'Quotation') continue;
+        // Quotations (open, converted, or expired) are non-binding estimates and must never appear in a ledger.
+        if (isNonSaleTransaction(t)) continue;
 
         const txKey = normalizeCustomerKey(t.customerName || '', t.customerPhone || '');
         if (txKey !== normalizedId) continue;

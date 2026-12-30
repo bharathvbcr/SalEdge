@@ -1,6 +1,7 @@
 import type { Expense, PaymentVoucher, Purchase, Supplier, Transaction } from '../../../types.js';
 import { roundPaise, splitTaxAmount } from '../../../indianGST.js';
 import { parseDateValue } from '../../../utils/partyLedger.js';
+import { isNonSaleTransaction } from '../../../utils/transactionStatus.js';
 
 export interface TallyLedgerEntry {
     ledgerName: string;
@@ -59,7 +60,7 @@ export function validateVoucherBalance(voucher: TallyVoucherSpec): void {
 }
 
 function buildSaleOrReturnVoucher(t: Transaction): TallyVoucherSpec | null {
-    if (t.status === 'Quotation') return null;
+    if (isNonSaleTransaction(t)) return null;
     const total = roundPaise(t.total);
     if (total <= 0) return null;
 
