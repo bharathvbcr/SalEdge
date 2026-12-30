@@ -1,4 +1,5 @@
 import { Customer, ReminderLog, Transaction } from '../types.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export const MAX_REMINDER_LOGS = 2000;
 export const REMINDER_LOG_MAX_AGE_DAYS = 180;
@@ -114,7 +115,7 @@ export interface CustomerOverdueMeta {
 }
 
 export function computeTransactionBalanceDue(tx: Transaction): number {
-    if (tx.status === 'Quotation' || tx.type === 'Return') return 0;
+    if (isNonSaleTransaction(tx) || tx.type === 'Return') return 0;
     const paid = tx.payments.reduce((sum, p) => sum + p.amount, 0);
     return Math.max(0, tx.total - paid);
 }
@@ -134,7 +135,7 @@ export function computeCustomerOverdueMeta(
     const txIdSet = new Set(customer.transactionIds);
     const dueSales = transactions.filter(t => {
         if (!txIdSet.has(t.id)) return false;
-        if (t.type !== 'Sale' || t.status === 'Quotation') return false;
+        if (t.type !== 'Sale' || isNonSaleTransaction(t)) return false;
         return computeTransactionBalanceDue(t) > 0;
     });
 

@@ -4,6 +4,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { Page } from '../types.ts';
+import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { IconX, IconBell, IconClock } from './icons.tsx';
 import { requestViewReceipt } from '../utils/pageActions.ts';
 import {
@@ -80,7 +81,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
             payeeName: firm?.shopDetails.name || 'SalEdge',
             amount: amountDue,
             note: `Invoice ${tx.invoiceNumber || tx.id}`,
-            isQuotation: tx.status === 'Quotation',
+            isQuotation: isNonSaleTransaction(tx),
         });
 
         const message = renderWhatsAppTemplate(templates.paymentReminder, {
