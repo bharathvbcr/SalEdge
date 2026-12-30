@@ -6,6 +6,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
@@ -105,12 +106,18 @@ def create_orchestrator(
         ),
     )
     tier_small, tier_medium, tier_large = resolve_tier_models(cfg)
+    tier_refresh_fn = (
+        (lambda: resolve_tier_models(cfg))
+        if cfg.inference_backend == InferenceBackend.OLLAMA
+        else None
+    )
     router = SemanticRouter(
         tier_small_model=tier_small,
         tier_medium_model=tier_medium,
         tier_large_model=tier_large,
         threshold_low=cfg.complexity_threshold_low,
         threshold_high=cfg.complexity_threshold_high,
+        tier_refresh_fn=tier_refresh_fn,
     )
     compressor = SemanticCompressor(
         embedder=embedder,
@@ -185,20 +192,72 @@ class FeedbackInput(BaseModel):
     similarity: float = 0.0
 
 
+def _map_inference_exception(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException, TimeoutError, ConnectionError)):
+        return HTTPException(
+            status_code=503,
+            detail={
+                "error": "inference_backend_unavailable",
+                "message": str(exc) or "Inference backend is unreachable or timed out.",
+            },
+        )
+    if isinstance(exc, httpx.HTTPStatusError):
+        return HTTPException(
+            status_code=502,
+            detail={
+                "error": "inference_backend_error",
+                "upstream_status": exc.response.status_code,
+                "message": str(exc),
+            },
+        )
+    if isinstance(exc, RuntimeError):
+        msg = str(exc)
+        lower = msg.lower()
+        is_unavailable = any(
+            token in lower for token in ("tier", "unavailable", "unreachable", "not reachable")
+        )
+        return HTTPException(
+            status_code=503 if is_unavailable else 502,
+            detail={
+                "error": "inference_backend_unavailable" if is_unavailable else "inference_failed",
+                "message": msg or "Inference failed.",
+            },
+        )
+    return HTTPException(
+        status_code=502,
+        detail={
+            "error": "inference_failed",
+            "message": str(exc) or "Unexpected inference error.",
+        },
+    )
+
+
 @app.post("/v1/query", response_model=QueryOutput)
 def query_endpoint(body: QueryInput) -> QueryOutput:
     if orchestrator is None:
-        raise HTTPException(status_code=503, detail="Orchestrator not initialized")
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "orchestrator_not_initialized", "message": "Orchestrator not initialized"},
+        )
 
     chunks = [DocumentChunk(id=c.id, text=c.text, metadata=c.metadata) for c in body.rag_chunks]
-    result = orchestrator.run(
-        PipelineRequest(
-            query=body.query,
-            rag_chunks=chunks,
-            system_prompt=body.system_prompt,
-            session_id=body.session_id,
+    try:
+        result = orchestrator.run(
+            PipelineRequest(
+                query=body.query,
+                rag_chunks=chunks,
+                system_prompt=body.system_prompt,
+                session_id=body.session_id,
+            )
         )
-    )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Semantic layer query inference failed: %s", exc)
+        raise _map_inference_exception(exc) from exc
+
     return QueryOutput(
         response=result.text,
         cache_hit=result.cache_hit,

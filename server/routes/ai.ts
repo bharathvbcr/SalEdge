@@ -193,12 +193,18 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
             if (bypassCache) {
                 clearOllamaModelCache(resolved.ollamaBaseUrl);
             }
-            const ollamaModels = await resolveOllamaModels({
-                baseUrl: resolved.ollamaBaseUrl,
-                visionModel: resolved.ollamaVisionModel,
-                textModel: resolved.ollamaTextModel,
-            });
-            resolvedModel = ollamaModels.visionModel;
+            try {
+                const ollamaModels = await resolveOllamaModels({
+                    baseUrl: resolved.ollamaBaseUrl,
+                    visionModel: resolved.ollamaVisionModel,
+                    textModel: resolved.ollamaTextModel,
+                });
+                resolvedModel = ollamaModels.visionModel;
+            } catch {
+                // Defer discovery failures to the AI router so circuit breakers
+                // and optional Gemini cloud failover can handle Ollama outages.
+                resolvedModel = resolved.ollamaVisionModel;
+            }
         }
 
         const key = buildExtractionCacheKey({
@@ -210,7 +216,14 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         if (!bypassCache) {
             const cached = getCachedExtraction(key);
             if (cached) {
-                res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
+                res.json({
+                    ...cached,
+                    warnings: [...cached.warnings, 'Served from extraction cache (identical image).'],
+                    meta: {
+                        ...(cached.meta ?? { provider: resolved.provider, fallback: false }),
+                        cacheHit: true,
+                    },
+                });
                 return;
             }
         }
