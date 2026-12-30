@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, PurchaseExtractionResult } from '../../types.ts';
+import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, PurchaseExtractionResult } from '../../types.js';
 import {
     clearOllamaModelCache as defaultClearOllamaModelCache,
     createAiProvider as defaultCreateAiProvider,
