@@ -38,8 +38,9 @@ export const VoucherForm: React.FC<{
         const unique = new Map<string, { name: string; phone: string }>();
         transactions.forEach(t => {
             if (t.customerName && t.customerName !== 'Walk-in') {
-                const key = `${t.customerName}|${t.customerPhone}`;
-                if (!unique.has(key)) unique.set(key, { name: t.customerName, phone: t.customerPhone });
+                const phone = t.customerPhone ?? '';
+                const key = `${t.customerName}|${phone}`;
+                if (!unique.has(key)) unique.set(key, { name: t.customerName, phone });
             }
         });
         return Array.from(unique.values());
@@ -118,8 +119,9 @@ export const VoucherForm: React.FC<{
             setFormData({ ...formData, partyId: party.id!, partyName: party.name });
             setSearchTerm(party.name);
         } else {
-            setFormData({ ...formData, partyId: `${party.name}|${party.phone}`, partyName: party.name });
-            setSearchTerm(`${party.name} ${party.phone ? `(${party.phone})` : ''}`);
+            const phone = party.phone ?? '';
+            setFormData({ ...formData, partyId: `${party.name}|${phone}`, partyName: party.name });
+            setSearchTerm(phone ? `${party.name} (${phone})` : party.name);
         }
         setShowSuggestions(false);
     };
