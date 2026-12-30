@@ -1,8 +1,9 @@
 import React, { RefObject } from 'react';
-import { IconPlus, IconScan } from '../icons.tsx';
+import { IconPlus, IconScan, IconAlertTriangle } from '../icons.tsx';
 import { CartItem, InventorySuggestion } from './types.ts';
 import { CartItemCard, BuybackItemCard } from './CartItemCards.tsx';
 import { useSuggestionList } from '../../hooks/useSuggestionList.ts';
+import { HeldBillSerialConflict } from '../../utils/saleDraft.ts';
 
 interface SalesFormCartSectionProps {
     cart: CartItem[];
@@ -23,13 +24,14 @@ interface SalesFormCartSectionProps {
     onUpdateCart: (itemId: string, field: string, value: unknown) => void;
     onRemoveItem: (itemId: string) => void;
     searchInputRef: RefObject<HTMLInputElement | null>;
+    serialConflicts?: HeldBillSerialConflict[];
 }
 
 export const SalesFormCartSection: React.FC<SalesFormCartSectionProps> = ({
     cart, isReturnMode, viewMode, showValidation, currencySymbol, gstRate,
     itemSearchQuery, onItemSearchChange, itemSuggestions, showItemSuggestions,
     setShowItemSuggestions, onSelectItemSuggestion, onAddItem, onAddBuyback,
-    onScanClick, onUpdateCart, onRemoveItem, searchInputRef,
+    onScanClick, onUpdateCart, onRemoveItem, searchInputRef, serialConflicts = [],
 }) => {
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         itemSuggestions,
@@ -41,6 +43,24 @@ export const SalesFormCartSection: React.FC<SalesFormCartSectionProps> = ({
             {isReturnMode && (
                 <div className="p-2 alert-panel-warning text-sm rounded font-semibold text-center">
                     Select items to return and specify quantity. Remove items not being returned.
+                </div>
+            )}
+            {serialConflicts.length > 0 && (
+                <div className="p-3 alert-panel-warning text-sm rounded-lg flex items-start gap-2" role="alert">
+                    <IconAlertTriangle className="h-5 w-5 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                        <p className="font-semibold">
+                            Serial number reserved in another active held bill
+                        </p>
+                        <ul className="text-xs list-disc list-inside space-y-0.5">
+                            {serialConflicts.map(c => (
+                                <li key={`${c.serial}-${c.heldBillId}`}>
+                                    <span className="font-mono font-semibold">{c.serial}</span> is already parked in{' '}
+                                    <span className="font-semibold">{c.heldBillLabel}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
                 </div>
             )}
             {cart.map(item =>
