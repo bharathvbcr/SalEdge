@@ -11,6 +11,7 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts';
 
 interface AddServiceJobModalProps {
@@ -22,6 +23,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     const { transactions, warrantyLogs } = useAppData();
     const { customerProfiles } = useMasterData();
     const { addToast } = useToast();
+    const { t, subtitle } = useTerminology();
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<any[]>([]);
     const [showDropdown, setShowDropdown] = useState(false);
@@ -89,7 +91,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             if (now <= guaranteeEnd) {
                 setWarrantyAlert({ type: 'valid', message: `✅ In Guarantee (Free Replacement) until ${guaranteeEnd.toLocaleDateString()}` });
             } else if (now <= warrantyEnd) {
-                setWarrantyAlert({ type: 'valid', message: `⚠️ In Pro-rata Warranty until ${warrantyEnd.toLocaleDateString()}` });
+                setWarrantyAlert({ type: 'valid', message: `⚠️ In ${t('proRataWarrantyStatus')} until ${warrantyEnd.toLocaleDateString()} — ${subtitle('proRataWarrantyStatus')}` });
             } else {
                 setWarrantyAlert({ type: 'expired', message: `❌ Warranty Expired on ${warrantyEnd.toLocaleDateString()}` });
             }
@@ -202,8 +204,9 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                          <div className="form-group md:col-span-2 pt-2">
                              <div className="flex items-center gap-2">
                                 <input type="checkbox" id="isWarrantyClaim" name="isWarrantyClaim" checked={formData.isWarrantyClaim} onChange={handleCheckboxChange} className="h-4 w-4" />
-                                <label htmlFor="isWarrantyClaim" className="text-brand-red font-semibold cursor-pointer">Is this a Company Warranty Claim (RMA)?</label>
+                                <label htmlFor="isWarrantyClaim" className="text-brand-red font-semibold cursor-pointer">{t('companyWarrantyClaimRma')}</label>
                              </div>
+                             <p className="text-xs text-text-muted mt-1">{subtitle('companyWarrantyClaimRma')}</p>
                              {formData.isWarrantyClaim && (
                                  <input type="text" name="warrantyCompany" value={formData.warrantyCompany} onChange={handleInputChange} placeholder="Company Name (e.g. Exide, Amaron)" className="mt-2" />
                              )}
