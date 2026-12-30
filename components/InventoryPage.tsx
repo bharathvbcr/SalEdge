@@ -122,12 +122,12 @@ const ProductFormModal: React.FC<{
                         <h4 className="text-base font-semibold text-text-primary">Technical Specs</h4>
                         <div className="grid grid-cols-2 gap-4">
                             <FormField label="Technology" hint={formData.technology === 'SMF' ? subtitle('smf') : undefined}>
-                                <select value={formData.technology} onChange={e => setFormData({...formData, technology: e.target.value as ProductType['specifications']['technology']})} className="form-input">
+                                <select value={formData.technology} onChange={e => setFormData({...formData, technology: e.target.value as NonNullable<ProductType['specifications']['technology']>})} className="form-input">
                                     {technologies.map(tech => <option key={tech} value={tech}>{formatTechnology(tech)}</option>)}
                                 </select>
                             </FormField>
                              <FormField label={t('cRatingSolarLabel')} hint={subtitle('cRatingSolarLabel')}>
-                                <select value={formData.cRating} onChange={e => setFormData({...formData, cRating: e.target.value as ProductType['specifications']['cRating']})} className="form-input">
+                                <select value={formData.cRating} onChange={e => setFormData({...formData, cRating: e.target.value as NonNullable<ProductType['specifications']['cRating']>})} className="form-input">
                                     {cRatings.map(r => <option key={r} value={r}>{r}</option>)}
                                 </select>
                             </FormField>
