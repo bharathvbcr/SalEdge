@@ -217,6 +217,7 @@ export const api = {
     checkout(payload: {
         transaction: Omit<Transaction, 'id'>;
         existingTransactionId?: string;
+        convertFromQuotationId?: string;
     }): Promise<CheckoutResponse> {
         return request<CheckoutResponse>('/api/checkout', {
             method: 'POST',

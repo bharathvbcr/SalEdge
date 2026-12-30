@@ -6,6 +6,7 @@ import type {
     InvoiceSeriesRule,
     Transaction,
 } from '../types.js';
+import { isNonSaleStatus } from './transactionStatus.js';
 
 /**
  * GST Rule 46(b) limits invoice numbers to 16 characters containing only
@@ -96,7 +97,7 @@ export function formatFinancialYearToken(
 export function resolveDocumentType(
     tx: Pick<Transaction, 'type' | 'status' | 'taxRegime'>,
 ): InvoiceDocumentType {
-    if (tx.status === 'Quotation') return 'quotation';
+    if (isNonSaleStatus(tx.status)) return 'quotation';
     if (tx.type === 'Return') return 'creditNote';
     if (tx.taxRegime === 'Composition') return 'billOfSupply';
     return 'taxInvoice';

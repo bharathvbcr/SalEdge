@@ -4,40 +4,52 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
-import { Transaction } from '../types.ts';
+import { Transaction, HeldBill } from '../types.ts';
 import { TransactionsLog } from './TransactionsLog.tsx';
 import { SalesForm } from './SalesForm.tsx';
 import { TransactionDetailModal } from './TransactionDetailModal.tsx';
+import { HeldBillsDrawer } from './sales/HeldBillsDrawer.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { IconPlus, IconScan } from './icons.tsx';
+import { IconPlus, IconScan, IconClock } from './icons.tsx';
 import { consumeOpenSaleRequest, getSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { consumeViewReceiptRequest } from '../utils/pageActions.ts';
-import { hasSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
+import { clearSaleDraft } from '../utils/saleDraft.ts';
+import { getEffectiveQuotationStatus, isNonSaleTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 
 type ActiveTab = 'sales' | 'quotations' | 'returns';
+type QuotationFilter = 'all' | EffectiveQuotationStatus;
 const DEFAULT_ITEMS_PER_PAGE = 25;
 
 export const SalesPage: React.FC = () => {
-    const { inventory, transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings } = useAppData();
+    const {
+        inventory, transactions, addTransaction, convertQuotationToSale, updateTransaction,
+        deleteTransaction, getTransactionDeleteWarnings,
+        heldBills, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
+    } = useAppData();
     const { productTypes } = useMasterData();
     const { userRole } = useAuth();
-    const { config } = useConfig();
+    const { config, defaultFirm } = useConfig();
     const saleCategories = config.preferences.saleCategories ?? [];
+    const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
     const [isFormOpen, setFormOpen] = useState(false);
     const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
     const [transactionToEdit, setTransactionToEdit] = useState<Transaction | null>(null);
     const [transactionToReturn, setTransactionToReturn] = useState<Transaction | null>(null);
+    const [quotationToConvert, setQuotationToConvert] = useState<Transaction | null>(null);
+    const [quotationToRevise, setQuotationToRevise] = useState<Transaction | null>(null);
+    const [heldBillToResume, setHeldBillToResume] = useState<HeldBill | null>(null);
+    const [isHeldBillsOpen, setIsHeldBillsOpen] = useState(false);
+    const [quotationStatusFilter, setQuotationStatusFilter] = useState<QuotationFilter>('all');
     const [isViewMode, setIsViewMode] = useState(false);
     const [activeTab, setActiveTab] = useState<ActiveTab>('sales');
     const [isQuickPrint, setIsQuickPrint] = useState(false);
     const [transactionToDelete, setTransactionToDelete] = useState<Transaction | null>(null);
     const [stockDeleteWarnings, setStockDeleteWarnings] = useState<string[] | null>(null);
-    const [pendingDraftPrompt, setPendingDraftPrompt] = useState(false);
     const [queueCount, setQueueCount] = useState(0);
 
     const [searchQuery, setSearchQuery] = useState('');
@@ -59,23 +71,22 @@ export const SalesPage: React.FC = () => {
         return () => window.removeEventListener('focus', onFocus);
     }, [refreshQueueCount]);
 
-    const openNewSaleForm = useCallback((fromDraft = false) => {
+    const openNewSaleForm = useCallback(() => {
         setSelectedTransaction(null);
         setTransactionToEdit(null);
         setTransactionToReturn(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         setIsViewMode(false);
-        if (!fromDraft) clearSaleDraft();
+        clearSaleDraft();
         setNewSaleKey(k => k + 1);
         setFormOpen(true);
         refreshQueueCount();
     }, [refreshQueueCount]);
 
     const tryOpenNewSale = useCallback(() => {
-        if (hasSaleDraft()) {
-            setPendingDraftPrompt(true);
-        } else {
-            openNewSaleForm(false);
-        }
+        openNewSaleForm();
     }, [openNewSaleForm]);
 
     useKeyboardShortcuts(useMemo(() => [
@@ -84,16 +95,37 @@ export const SalesPage: React.FC = () => {
 
     const salesFormKey = transactionToEdit
         ? `${isViewMode ? 'view' : 'edit'}-${transactionToEdit.id}`
-        : transactionToReturn
-            ? `return-${transactionToReturn.id}`
-            : `new-${newSaleKey}`;
+        : quotationToConvert
+            ? `convert-${quotationToConvert.id}`
+            : quotationToRevise
+                ? `revise-${quotationToRevise.id}`
+                : transactionToReturn
+                    ? `return-${transactionToReturn.id}`
+                    : heldBillToResume
+                        ? `hold-${heldBillToResume.id}-${heldBillToResume.savedAt}`
+                        : `new-${newSaleKey}`;
+
+    const quotationCounts = useMemo(() => {
+        const counts = { all: 0, Open: 0, Converted: 0, Expired: 0 };
+        transactions.forEach(t => {
+            if (!isNonSaleTransaction(t)) return;
+            counts.all += 1;
+            const status = getEffectiveQuotationStatus(t);
+            if (status) counts[status] += 1;
+        });
+        return counts;
+    }, [transactions]);
 
     const filteredAndSortedTransactions = useMemo(() => {
         const sourceTransactions = activeTab === 'sales'
-            ? transactions.filter(t => t.status !== 'Quotation' && t.type !== 'Return')
+            ? transactions.filter(t => !isNonSaleTransaction(t) && t.type !== 'Return')
             : activeTab === 'returns'
                 ? transactions.filter(t => t.type === 'Return')
-                : transactions.filter(t => t.status === 'Quotation');
+                : transactions.filter(t => {
+                    if (!isNonSaleTransaction(t)) return false;
+                    if (quotationStatusFilter === 'all') return true;
+                    return getEffectiveQuotationStatus(t) === quotationStatusFilter;
+                });
 
         let filtered = [...sourceTransactions].filter(t => {
             const transactionDate = new Date(t.date);
@@ -126,14 +158,17 @@ export const SalesPage: React.FC = () => {
         });
 
         return filtered;
-    }, [transactions, searchQuery, categoryFilter, dateRange, sortConfig, activeTab]);
+    }, [transactions, searchQuery, categoryFilter, dateRange, sortConfig, activeTab, quotationStatusFilter]);
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchQuery, categoryFilter, dateRange, sortConfig, activeTab, itemsPerPage]);
+    }, [searchQuery, categoryFilter, dateRange, sortConfig, activeTab, quotationStatusFilter, itemsPerPage]);
 
     const openReceiptForTransaction = useCallback((transaction: Transaction) => {
         setTransactionToEdit(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         setFormOpen(false);
         setIsQuickPrint(true);
         setSelectedTransaction(transaction);
@@ -142,7 +177,7 @@ export const SalesPage: React.FC = () => {
     const applySalesPageIntent = useCallback(() => {
         if (consumeOpenSaleRequest()) {
             setActiveTab('sales');
-            openNewSaleForm(false);
+            openNewSaleForm();
         }
         const receiptId = consumeViewReceiptRequest();
         if (receiptId) {
@@ -167,8 +202,10 @@ export const SalesPage: React.FC = () => {
         const created = await addTransaction(saleData);
         setFormOpen(false);
         setTransactionToReturn(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         refreshQueueCount();
-        if (created.status === 'Quotation') {
+        if (isNonSaleTransaction(created)) {
             setActiveTab('quotations');
         } else if (created.type === 'Return') {
             setActiveTab('returns');
@@ -178,13 +215,22 @@ export const SalesPage: React.FC = () => {
         }
     };
 
+    const handleConvertQuotationSubmit = async (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => {
+        const createdInvoice = await convertQuotationToSale(quotation, saleData);
+        setQuotationToConvert(null);
+        setFormOpen(false);
+        setIsViewMode(false);
+        setActiveTab('sales');
+        openReceiptForTransaction(createdInvoice);
+    };
+
     const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
         const updated = await updateTransaction(originalTransaction, updatedSaleData);
-        const wasQuotationConversion = originalTransaction.status === 'Quotation' && updated.status !== 'Quotation';
+        const wasQuotationConversion = isNonSaleTransaction(originalTransaction) && !isNonSaleTransaction(updated);
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
-        if (updated.status === 'Quotation') {
+        if (isNonSaleTransaction(updated)) {
             setActiveTab('quotations');
         } else if (updated.type === 'Return') {
             setActiveTab('returns');
@@ -199,14 +245,62 @@ export const SalesPage: React.FC = () => {
     const handleEditClick = (transaction: Transaction) => {
         setSelectedTransaction(null);
         setTransactionToReturn(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         setTransactionToEdit(transaction);
         setIsViewMode(false);
         setFormOpen(true);
     };
 
+    const handleConvertQuotationClick = (quotation: Transaction) => {
+        setSelectedTransaction(null);
+        setTransactionToEdit(null);
+        setTransactionToReturn(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
+        setQuotationToConvert(quotation);
+        setIsViewMode(false);
+        setFormOpen(true);
+    };
+
+    const handleReviseQuotationClick = (quotation: Transaction) => {
+        setSelectedTransaction(null);
+        setTransactionToEdit(null);
+        setTransactionToReturn(null);
+        setQuotationToConvert(null);
+        setHeldBillToResume(null);
+        setQuotationToRevise(quotation);
+        setIsViewMode(false);
+        setFormOpen(true);
+    };
+
+    const handleResumeHeldBill = (bill: HeldBill) => {
+        setIsHeldBillsOpen(false);
+        setSelectedTransaction(null);
+        setTransactionToEdit(null);
+        setTransactionToReturn(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(bill);
+        setIsViewMode(false);
+        setFormOpen(true);
+    };
+
+    const handleViewLinkedInvoice = (invoiceId: string) => {
+        const linked = transactions.find(t => t.id === invoiceId);
+        if (linked) {
+            setIsQuickPrint(false);
+            setSelectedTransaction(linked);
+        }
+    };
+
     const handleReturnClick = (transaction: Transaction) => {
         setSelectedTransaction(null);
         setTransactionToEdit(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         setTransactionToReturn(transaction);
         setIsViewMode(false);
         setFormOpen(true);
@@ -215,6 +309,9 @@ export const SalesPage: React.FC = () => {
     const handleViewDetails = (transaction: Transaction) => {
         setSelectedTransaction(null);
         setTransactionToReturn(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         setTransactionToEdit(transaction);
         setIsViewMode(true);
         setFormOpen(true);
@@ -251,6 +348,9 @@ export const SalesPage: React.FC = () => {
         setFormOpen(false);
         setTransactionToEdit(null);
         setTransactionToReturn(null);
+        setQuotationToConvert(null);
+        setQuotationToRevise(null);
+        setHeldBillToResume(null);
         setIsViewMode(false);
         refreshQueueCount();
     };
@@ -269,18 +369,31 @@ export const SalesPage: React.FC = () => {
     return (
         <div className="page-shell relative">
             <PageHeader title="Sales & Billing" subtitle="Create invoices, track payments, and manage returns">
-                {activeTab === 'sales' && (
-                    <div className="flex items-center gap-2">
-                        {queueCount > 0 && (
-                            <span className="text-xs font-bold bg-brand-red text-white px-2 py-0.5 rounded-full">
-                                {queueCount} scanned
+                <div className="flex items-center gap-2">
+                    {queueCount > 0 && activeTab === 'sales' && (
+                        <span className="text-xs font-bold bg-brand-red text-white px-2 py-0.5 rounded-full">
+                            {queueCount} scanned
+                        </span>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => setIsHeldBillsOpen(true)}
+                        className="btn-secondary flex items-center gap-1.5 flex-shrink-0"
+                    >
+                        <IconClock className="h-4 w-4" />
+                        Held Bills
+                        {heldBills.length > 0 && (
+                            <span className="ml-0.5 text-xs font-bold bg-brand-red text-white px-1.5 py-0.5 rounded-full">
+                                {heldBills.length}
                             </span>
                         )}
+                    </button>
+                    {activeTab !== 'returns' && (
                         <button type="button" onClick={tryOpenNewSale} className="btn-primary flex-shrink-0">
                             <IconPlus className="h-4 w-4" /> New Sale
                         </button>
-                    </div>
-                )}
+                    )}
+                </div>
             </PageHeader>
 
             {queueCount > 0 && !isFormOpen && activeTab === 'sales' && (
@@ -291,7 +404,7 @@ export const SalesPage: React.FC = () => {
                             {queueCount} item{queueCount !== 1 ? 's' : ''} scanned on mobile — continue billing on desktop
                         </p>
                     </div>
-                    <button type="button" onClick={() => openNewSaleForm(false)} className="btn-primary btn-sm whitespace-nowrap">
+                    <button type="button" onClick={() => openNewSaleForm()} className="btn-primary btn-sm whitespace-nowrap">
                         Continue Sale
                     </button>
                 </div>
@@ -300,8 +413,28 @@ export const SalesPage: React.FC = () => {
             <div className="tab-bar">
                 <TabButton tab="sales" label="Sales Log" />
                 <TabButton tab="returns" label="Returns" />
-                <TabButton tab="quotations" label="Quotations" />
+                <TabButton tab="quotations" label={`Quotations${quotationCounts.Open > 0 ? ` (${quotationCounts.Open})` : ''}`} />
             </div>
+
+            {activeTab === 'quotations' && (
+                <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Filter quotations by status">
+                    {([
+                        { id: 'all', label: 'All', count: quotationCounts.all },
+                        { id: 'Open', label: 'Open', count: quotationCounts.Open },
+                        { id: 'Converted', label: 'Converted', count: quotationCounts.Converted },
+                        { id: 'Expired', label: 'Expired', count: quotationCounts.Expired },
+                    ] as { id: QuotationFilter; label: string; count: number }[]).map(pill => (
+                        <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setQuotationStatusFilter(pill.id)}
+                            className={`filter-pill ${quotationStatusFilter === pill.id ? 'active bg-brand-red text-white border-brand-red' : ''}`}
+                        >
+                            {pill.label} ({pill.count})
+                        </button>
+                    ))}
+                </div>
+            )}
 
             <TransactionsLog
                 transactions={paginatedTransactions}
@@ -325,7 +458,9 @@ export const SalesPage: React.FC = () => {
                 itemsPerPage={itemsPerPage}
                 onItemsPerPageChange={setItemsPerPage}
                 logMode={activeTab}
-                onConvertQuotation={handleEditClick}
+                onConvertQuotation={handleConvertQuotationClick}
+                onReviseQuotation={handleReviseQuotationClick}
+                onViewLinkedInvoice={handleViewLinkedInvoice}
             />
 
             {activeTab === 'sales' && !isFormOpen && (
@@ -347,11 +482,27 @@ export const SalesPage: React.FC = () => {
                     transactions={transactions}
                     transactionToEdit={transactionToEdit}
                     transactionToReturn={transactionToReturn}
+                    quotationToConvert={quotationToConvert}
+                    quotationToRevise={quotationToRevise}
+                    heldBillToResume={heldBillToResume}
                     initialViewMode={isViewMode}
                     onAddSale={handleAddSale}
                     onUpdateSale={handleUpdateSale}
+                    onConvertQuotation={handleConvertQuotationSubmit}
                     onClose={closeForm}
                     onViewReceipt={handleViewReceiptManual}
+                />
+            )}
+
+            {isHeldBillsOpen && (
+                <HeldBillsDrawer
+                    heldBills={heldBills}
+                    currencySymbol={currencySymbol}
+                    onResume={handleResumeHeldBill}
+                    onDelete={removeHeldBill}
+                    onClearExpired={clearExpiredHeldBills}
+                    onClearAll={clearAllHeldBills}
+                    onClose={() => setIsHeldBillsOpen(false)}
                 />
             )}
 
@@ -362,21 +513,12 @@ export const SalesPage: React.FC = () => {
                         setSelectedTransaction(null);
                         setIsQuickPrint(false);
                     }}
-                    onEdit={selectedTransaction.type === 'Sale' && selectedTransaction.status !== 'Quotation' ? handleReturnClick : handleEditClick}
+                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : handleEditClick}
+                    onConvert={handleConvertQuotationClick}
+                    onRevise={handleReviseQuotationClick}
+                    onViewLinkedTransaction={handleViewLinkedInvoice}
                     onDelete={handleDeleteTransaction}
                     autoPrint={isQuickPrint}
-                />
-            )}
-
-            {pendingDraftPrompt && (
-                <ConfirmationModal
-                    title="Resume Unfinished Sale?"
-                    message="You have an unfinished sale draft. Resume where you left off or start fresh?"
-                    variant="default"
-                    confirmText="Resume Draft"
-                    cancelText="Start Fresh"
-                    onConfirm={() => { setPendingDraftPrompt(false); openNewSaleForm(true); }}
-                    onCancel={() => { clearSaleDraft(); setPendingDraftPrompt(false); openNewSaleForm(false); }}
                 />
             )}
 

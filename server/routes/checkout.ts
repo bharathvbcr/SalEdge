@@ -15,6 +15,9 @@ export function checkoutHandler(req: Request, res: Response): void {
                 existingTransactionId: typeof body.existingTransactionId === 'string'
                     ? body.existingTransactionId
                     : undefined,
+                convertFromQuotationId: typeof body.convertFromQuotationId === 'string'
+                    ? body.convertFromQuotationId
+                    : undefined,
             },
             {
                 userId: req.user?.userId,

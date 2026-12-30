@@ -29,6 +29,7 @@ import {
     validateUniqueCartSerials,
 } from '../../utils/serialNumbers.js';
 import { computeWarrantyEnds } from '../../utils/warrantyDates.js';
+import { isFinalizedSaleStatus, isNonSaleStatus } from '../../utils/transactionStatus.js';
 
 const MAX_INVENTORY_LOGS = 1000;
 
@@ -51,6 +52,8 @@ export interface CheckoutActor {
 export interface CheckoutPayload {
     transaction: Omit<Transaction, 'id'>;
     existingTransactionId?: string;
+    /** When set, creates a new finalized Sale invoice and marks the referenced quotation as 'Converted'. */
+    convertFromQuotationId?: string;
 }
 
 export interface CheckoutResult {
@@ -125,8 +128,8 @@ function validateTransactionInput(tx: Omit<Transaction, 'id'>): void {
     if (tx.type !== 'Sale' && tx.type !== 'Return') {
         throw new CheckoutError('Transaction type must be "Sale" or "Return".', 400, 'invalid_type');
     }
-    if (tx.status !== 'Paid' && tx.status !== 'Due' && tx.status !== 'Quotation') {
-        throw new CheckoutError('Transaction status must be "Paid", "Due", or "Quotation".', 400, 'invalid_status');
+    if (!isFinalizedSaleStatus(tx.status) && !isNonSaleStatus(tx.status)) {
+        throw new CheckoutError('Transaction status must be "Paid", "Due", "Quotation", "Converted", or "Expired".', 400, 'invalid_status');
     }
     if (!tx.customerName || typeof tx.customerName !== 'string' || !tx.customerName.trim()) {
         throw new CheckoutError('Customer name is required.', 400, 'invalid_customer');
@@ -147,7 +150,7 @@ function validateTransactionInput(tx: Omit<Transaction, 'id'>): void {
         }
     }
 
-    if (tx.status !== 'Quotation' && tx.type !== 'Return') {
+    if (!isNonSaleStatus(tx.status) && tx.type !== 'Return') {
         const serials = tx.items
             .filter(item => !item.isCustom && !item.isBuyback)
             .flatMap(item => parseTransactionSerials(item.serialNumbers));
@@ -232,14 +235,29 @@ export function executeCheckout(
             throw new CheckoutError(`Transaction "${payload.existingTransactionId}" not found.`, 404, 'not_found');
         }
 
-        const isConversion = !!existingTx && existingTx.status === 'Quotation' && txInput.status !== 'Quotation';
-        const isUpdateOfCommitted = !!existingTx && existingTx.status !== 'Quotation';
-        const isReturn = txInput.type === 'Return';
+        const sourceQuotation = payload.convertFromQuotationId
+            ? existingTransactions.find(t => t.id === payload.convertFromQuotationId)
+            : undefined;
+        if (payload.convertFromQuotationId && !sourceQuotation) {
+            throw new CheckoutError(`Quotation "${payload.convertFromQuotationId}" not found.`, 404, 'not_found');
+        }
+        if (sourceQuotation && !isNonSaleStatus(sourceQuotation.status)) {
+            throw new CheckoutError('Only quotations can be converted to an invoice.', 400, 'invalid_conversion');
+        }
+
+        const effectiveStatus: Transaction['status'] = sourceQuotation
+            ? (isFinalizedSaleStatus(txInput.status) ? txInput.status : 'Paid')
+            : txInput.status;
+        const effectiveType: Transaction['type'] = sourceQuotation ? 'Sale' : txInput.type;
+
+        const isConversion = Boolean(sourceQuotation) || (!!existingTx && isNonSaleStatus(existingTx.status) && !isNonSaleStatus(effectiveStatus));
+        const isUpdateOfCommitted = !!existingTx && !isNonSaleStatus(existingTx.status);
+        const isReturn = effectiveType === 'Return';
 
         // 1. Validate & compute inventory adjustments BEFORE committing anything
         const stockAdjustments = new Map<string, number>();
         if (!existingTx) {
-            if (txInput.status !== 'Quotation') {
+            if (!isNonSaleStatus(effectiveStatus)) {
                 for (const item of txInput.items) {
                     if (item.isCustom || item.isBuyback) continue;
                     const delta = isReturn ? item.quantity : -item.quantity;
@@ -247,8 +265,8 @@ export function executeCheckout(
                 }
             }
         } else {
-            const wasQuotation = existingTx.status === 'Quotation';
-            const isNowActive = txInput.status !== 'Quotation';
+            const wasQuotation = isNonSaleStatus(existingTx.status);
+            const isNowActive = !isNonSaleStatus(effectiveStatus);
             const origMap = new Map<string, number>();
             const nextMap = new Map<string, number>();
 
@@ -331,14 +349,15 @@ export function executeCheckout(
 
         // 2. Allocate or validate GST Rule 46 invoice number
         const docType = resolveDocumentType({
-            type: txInput.type,
-            status: txInput.status,
+            type: effectiveType,
+            status: effectiveStatus,
             taxRegime: txInput.taxRegime,
         });
 
         const rawManual = typeof txInput.invoiceNumber === 'string' ? txInput.invoiceNumber.trim() : '';
         let assignedInvoiceNumber: string;
-        let preservedQuotationNumber = txInput.quotationNumber ?? existingTx?.quotationNumber;
+        const conversionSource = sourceQuotation ?? existingTx;
+        let preservedQuotationNumber = txInput.quotationNumber ?? conversionSource?.quotationNumber;
 
         if (isUpdateOfCommitted) {
             // Guardrail: never retroactively renumber historical filed invoices
@@ -372,12 +391,12 @@ export function executeCheckout(
             }
         } else {
             // New transaction OR Quotation-to-Sale conversion
-            if (isConversion && existingTx?.invoiceNumber) {
-                preservedQuotationNumber = existingTx.invoiceNumber;
+            if (isConversion && conversionSource?.invoiceNumber) {
+                preservedQuotationNumber = conversionSource.invoiceNumber;
             }
 
             // If converting a quotation and the UI still carried the quotation number, treat as auto-generate
-            const effectiveManual = (isConversion && rawManual && rawManual === existingTx?.invoiceNumber)
+            const effectiveManual = (isConversion && rawManual && rawManual === conversionSource?.invoiceNumber)
                 ? ''
                 : rawManual;
 
@@ -448,6 +467,9 @@ export function executeCheckout(
         const committedTx: Transaction = {
             ...txInput,
             id: txId,
+            type: effectiveType,
+            status: effectiveStatus,
+            validUntil: sourceQuotation ? undefined : txInput.validUntil,
             date: dateIso,
             invoiceNumber: assignedInvoiceNumber || undefined,
             ...(resolvedOriginalInvoiceNumber ? { originalInvoiceNumber: resolvedOriginalInvoiceNumber } : {}),
@@ -455,9 +477,18 @@ export function executeCheckout(
         };
 
         // 4. Update transactions collection
-        const updatedTransactions = existingTx
-            ? existingTransactions.map(t => (t.id === existingTx.id ? committedTx : t))
-            : [committedTx, ...existingTransactions];
+        const updatedTransactions = sourceQuotation
+            ? [
+                committedTx,
+                ...existingTransactions.map(t =>
+                    t.id === sourceQuotation.id
+                        ? { ...t, status: 'Converted' as const, convertedToTransactionId: committedTx.id }
+                        : t,
+                ),
+            ]
+            : existingTx
+                ? existingTransactions.map(t => (t.id === existingTx.id ? committedTx : t))
+                : [committedTx, ...existingTransactions];
 
         const versions: Record<string, number> = {};
         const collections: CheckoutResult['collections'] = {
@@ -480,7 +511,7 @@ export function executeCheckout(
         }
 
         // 6. Update scrapInventory for buybacks (on new active sale or quotation conversion)
-        if ((!existingTx || isConversion) && committedTx.status !== 'Quotation') {
+        if ((!existingTx || isConversion) && !isNonSaleStatus(committedTx.status)) {
             const newScrapItems: ScrapItem[] = [];
             for (const item of committedTx.items) {
                 if (item.isBuyback) {
@@ -517,7 +548,7 @@ export function executeCheckout(
             }
         }
 
-        if (committedTx.status !== 'Quotation') {
+        if (!isNonSaleStatus(committedTx.status)) {
             if (isReturn && committedTx.originalTransactionId) {
                 const returnedSerials = new Set(
                     committedTx.items.flatMap(item => parseTransactionSerials(item.serialNumbers)),
@@ -553,7 +584,7 @@ export function executeCheckout(
             : existingTx
                 ? 'UPDATE'
                 : 'CREATE';
-        const docSummary = committedTx.status === 'Quotation'
+        const docSummary = isNonSaleStatus(committedTx.status)
             ? 'Quotation'
             : isReturn
                 ? 'Credit Note'
@@ -569,7 +600,7 @@ export function executeCheckout(
             entityType: 'Transaction',
             entityId: committedTx.id,
             details: isConversion
-                ? `Converted Quotation ${preservedQuotationNumber || existingTx?.id} to ${docSummary} ${committedTx.invoiceNumber || committedTx.id} for ${committedTx.customerName} (Total: ${committedTx.total})`
+                ? `Converted Quotation ${preservedQuotationNumber || conversionSource?.id} to ${docSummary} ${committedTx.invoiceNumber || committedTx.id} for ${committedTx.customerName} (Total: ${committedTx.total})`
                 : `${existingTx ? 'Updated' : 'Created'} ${docSummary} ${committedTx.invoiceNumber || committedTx.id} for ${committedTx.customerName} (Firm: ${committedTx.firmId}, Total: ${committedTx.total})`,
         });
 

@@ -367,6 +367,34 @@ describe('SQLite transactional checkout engine', () => {
         );
     });
 
+    it('supports non-destructive convertFromQuotationId marking the source quotation Converted while issuing a new Tax Invoice', () => {
+        const stockBefore = getData<InventoryItem[]>('inventory')!.value.find(i => i.id === 'INV-BULK-1')!.stock;
+
+        const qtn = executeCheckout({
+            transaction: makeSalePayload({ status: 'Quotation', payments: [] }),
+        }, ACTOR);
+        assert.equal(qtn.transaction.invoiceNumber, 'QT/26-27/0002');
+        assert.equal(getData<InventoryItem[]>('inventory')!.value.find(i => i.id === 'INV-BULK-1')!.stock, stockBefore);
+
+        const converted = executeCheckout({
+            convertFromQuotationId: qtn.transaction.id,
+            transaction: makeSalePayload({
+                status: 'Paid',
+                invoiceNumber: qtn.transaction.invoiceNumber,
+            }),
+        }, ACTOR);
+
+        assert.notEqual(converted.transaction.id, qtn.transaction.id);
+        assert.equal(converted.transaction.status, 'Paid');
+        assert.equal(converted.transaction.quotationNumber, 'QT/26-27/0002');
+        assert.ok(converted.transaction.invoiceNumber?.startsWith('INV/26-27/'));
+        assert.equal(getData<InventoryItem[]>('inventory')!.value.find(i => i.id === 'INV-BULK-1')!.stock, stockBefore - 1);
+
+        const persistedQuotation = converted.collections.transactions.find(t => t.id === qtn.transaction.id);
+        assert.equal(persistedQuotation?.status, 'Converted');
+        assert.equal(persistedQuotation?.convertedToTransactionId, converted.transaction.id);
+    });
+
     it('issues Credit Note linked to original invoice number and exports compliant GSTR-1 B2B & CDNR rows with no TRN fallbacks', () => {
         const allTx = getData<Transaction[]>('transactions')!.value;
         const origSale = allTx.find(t => t.invoiceNumber === 'INV/26-27/0001')!;
