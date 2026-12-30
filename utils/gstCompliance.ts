@@ -1,4 +1,4 @@
-import type { Firm, Transaction } from '../types.ts';
+import type { Firm, Transaction } from '../types.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
