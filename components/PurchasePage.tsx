@@ -1,8 +1,9 @@
 
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, useId } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { Purchase, PurchaseItem, ProductType, PaymentMethod, PurchaseInvoiceUpload, Supplier } from '../types.ts';
 import { INDIAN_STATES, getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.ts';
 import { IconPlus, IconShoppingBag, IconTrash, IconChevronDown, IconUpload, IconDownload } from './icons.tsx';
@@ -937,6 +938,10 @@ export const PurchasePage: React.FC = () => {
     const { config } = useConfig();
     const { userRole } = useAuth();
     const { addToast } = useToast();
+    const { t, subtitle } = useTerminology();
+    const [advancedBackupOpen, setAdvancedBackupOpen] = useState(false);
+    const advancedBackupRef = useRef<HTMLDivElement>(null);
+    const advancedBackupMenuId = useId();
     const [isModalOpen, setModalOpen] = useState(false);
     const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
     const [purchaseToDelete, setPurchaseToDelete] = useState<Purchase | null>(null);
@@ -983,6 +988,26 @@ export const PurchasePage: React.FC = () => {
             setCurrentPage(totalPages);
         }
     }, [currentPage, totalPages]);
+
+    useEffect(() => {
+        if (!advancedBackupOpen) return;
+        const handleClickOutside = (event: MouseEvent) => {
+            if (advancedBackupRef.current && !advancedBackupRef.current.contains(event.target as Node)) {
+                setAdvancedBackupOpen(false);
+            }
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setAdvancedBackupOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [advancedBackupOpen]);
 
     const paginatedPurchases = useMemo(() => {
         const startIndex = (currentPage - 1) * itemsPerPage;
@@ -1129,15 +1154,51 @@ export const PurchasePage: React.FC = () => {
                     <button onClick={() => handleExport('csv')} className="btn-secondary inline-flex items-center gap-2">
                         <IconDownload className="h-4 w-4" /> Export CSV
                     </button>
-                    <button onClick={() => handleExport('json')} className="btn-secondary inline-flex items-center gap-2">
-                        <IconDownload className="h-4 w-4" /> Export JSON
-                    </button>
                     <button onClick={() => setImportFormat('csv')} className="btn-secondary inline-flex items-center gap-2">
                         <IconUpload className="h-4 w-4" /> Import CSV
                     </button>
-                    <button onClick={() => setImportFormat('json')} className="btn-secondary inline-flex items-center gap-2">
-                        <IconUpload className="h-4 w-4" /> Import JSON
-                    </button>
+                    <div className="relative" ref={advancedBackupRef}>
+                        <button
+                            type="button"
+                            onClick={() => setAdvancedBackupOpen(prev => !prev)}
+                            aria-expanded={advancedBackupOpen}
+                            aria-haspopup="menu"
+                            aria-controls={advancedBackupMenuId}
+                            className="btn-secondary inline-flex items-center gap-1.5"
+                        >
+                            <span>{t('advancedBackup')}</span>
+                            <IconChevronDown className={`h-3.5 w-3.5 transition-transform duration-150 ${advancedBackupOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                        {advancedBackupOpen && (
+                            <div
+                                id={advancedBackupMenuId}
+                                role="menu"
+                                className="absolute right-0 mt-1.5 w-60 rounded-lg border border-border-color bg-bg-secondary shadow-xl p-1.5 z-30 space-y-1"
+                            >
+                                <p className="px-2.5 py-1 text-[11px] text-text-muted">
+                                    {subtitle('advancedBackup')}
+                                </p>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => { setAdvancedBackupOpen(false); handleExport('json'); }}
+                                    className="w-full flex items-center gap-2 px-2.5 py-2 text-sm text-left text-text-primary rounded-md hover:bg-bg-tertiary transition-colors"
+                                >
+                                    <IconDownload className="h-4 w-4 text-text-muted" />
+                                    <span>{t('exportJson')}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => { setAdvancedBackupOpen(false); setImportFormat('json'); }}
+                                    className="w-full flex items-center gap-2 px-2.5 py-2 text-sm text-left text-text-primary rounded-md hover:bg-bg-tertiary transition-colors"
+                                >
+                                    <IconUpload className="h-4 w-4 text-text-muted" />
+                                    <span>{t('importJson')}</span>
+                                </button>
+                            </div>
+                        )}
+                    </div>
                     <button onClick={() => openNewPurchase(null)} className="btn-primary">
                         <IconPlus className="h-4 w-4" /> New Purchase Bill
                     </button>
