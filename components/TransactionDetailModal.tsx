@@ -10,17 +10,23 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import { getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface TransactionDetailModalProps {
     transaction: Transaction;
     onClose: () => void;
     onEdit: (transaction: Transaction) => void;
+    onConvert?: (transaction: Transaction) => void;
+    onRevise?: (transaction: Transaction) => void;
+    onViewLinkedTransaction?: (transactionId: string) => void;
     onDelete?: (transaction: Transaction) => void;
     autoPrint?: boolean;
 }
 
-export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ transaction, onEdit, onClose, onDelete, autoPrint = false }) => {
+export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
+    transaction, onEdit, onConvert, onRevise, onViewLinkedTransaction, onClose, onDelete, autoPrint = false,
+}) => {
     const { config } = useConfig();
     const { userRole } = useAuth();
     const { productTypes } = useMasterData();
@@ -162,7 +168,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         }
     }, [autoPrint]);
 
-    const isQuotation = tx.status === 'Quotation';
+    const isQuotation = isNonSaleTransaction(tx);
+    const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
 
     // Helper to find HSN from product type
     const getHsn = (itemName: string) => {
@@ -262,6 +269,30 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                 <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{isQuotation ? 'Quotation' : 'Tax Invoice'}</h4>
                                 <p className="font-mono font-bold text-black mt-1">#{tx.invoiceNumber || tx.id}</p>
                                 <p className="text-gray-600">{new Date(tx.date).toLocaleString()}</p>
+                                {isQuotation && (
+                                    <div className="mt-1 space-y-0.5 text-xs">
+                                        {effectiveQuoteStatus && (
+                                            <p className={`font-semibold ${effectiveQuoteStatus === 'Converted' ? 'text-green-600' : effectiveQuoteStatus === 'Expired' ? 'text-red-600' : 'text-amber-600'}`}>
+                                                Status: {effectiveQuoteStatus}
+                                            </p>
+                                        )}
+                                        {tx.validUntil && (
+                                            <p className="text-gray-600">
+                                                Valid Until: {new Date(`${tx.validUntil.slice(0, 10)}T00:00:00`).toLocaleDateString()}
+                                            </p>
+                                        )}
+                                        {tx.convertedToTransactionId && (
+                                            <p className="text-green-700 font-mono">
+                                                Converted to: #{tx.convertedToTransactionId}
+                                            </p>
+                                        )}
+                                        {tx.revisedFromTransactionId && (
+                                            <p className="text-gray-500 font-mono">
+                                                Revised from: #{tx.revisedFromTransactionId}
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         </div>
 
@@ -591,15 +622,29 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 <ModalFooter className="print-hidden flex-wrap">
                     <div className="flex gap-2 flex-wrap">
                     {isQuotation ? (
-                        <button type="button" onClick={() => onEdit(tx)} className="btn-success">
-                            Convert to Sale
-                        </button>
+                        <>
+                            {effectiveQuoteStatus === 'Open' && (
+                                <button type="button" onClick={() => (onConvert || onEdit)(tx)} className="btn-success">
+                                    Convert to Sale
+                                </button>
+                            )}
+                            {onRevise && (
+                                <button type="button" onClick={() => onRevise(tx)} className="btn-secondary">
+                                    Revise Quotation
+                                </button>
+                            )}
+                            {tx.convertedToTransactionId && onViewLinkedTransaction && (
+                                <button type="button" onClick={() => onViewLinkedTransaction(tx.convertedToTransactionId!)} className="btn-info">
+                                    View Linked Invoice
+                                </button>
+                            )}
+                        </>
                     ) : (
                         <>
                             <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
                                 Edit Sale
                             </button>
-                            {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
+                            {true && tx.type === 'Sale' && !isQuotation && (
                                 <>
                                     <button
                                         type="button"
