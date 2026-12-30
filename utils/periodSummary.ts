@@ -61,7 +61,7 @@ export function computeDayBook(
             if (p.method === 'Cash') cashIn += direction * p.amount;
             else if (p.method === 'UPI') upiIn += direction * p.amount;
             else if (p.method === 'Card') cardIn += direction * p.amount;
-            else if (p.method === 'Bank Transfer') bankIn += direction * p.amount;
+            else if (p.method === 'Bank Transfer' || p.method === 'Cheque') bankIn += direction * p.amount;
         });
     });
 

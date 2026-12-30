@@ -10,6 +10,7 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import { generateUpiQrDataUrl } from '../utils/upiQr.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface TransactionDetailModalProps {
@@ -219,19 +220,28 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         }
     };
 
-    const upiQrCodeUrl = useMemo(() => {
-        if (!firm.financials.upiId || isQuotation || tx.type === 'Return') return null;
+    const [upiQrCodeUrl, setUpiQrCodeUrl] = useState<string | null>(null);
 
-        const upiId = firm.financials.upiId;
-        const name = encodeURIComponent(firm.shopDetails.name);
-        const amount = tx.total.toFixed(2);
-        const note = encodeURIComponent(`Invoice ${tx.invoiceNumber || tx.id}`);
-
-        const upiString = `upi://pay?pa=${upiId}&pn=${name}&am=${amount}&tn=${note}`;
-
-        // Using a reliable public QR code API
-        return `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(upiString)}`;
-    }, [firm, transaction, isQuotation]);
+    useEffect(() => {
+        const upiId = firm?.financials.upiId?.trim();
+        if (!upiId || isQuotation || tx.type === 'Return') {
+            setUpiQrCodeUrl(null);
+            return;
+        }
+        let cancelled = false;
+        generateUpiQrDataUrl({
+            upiId,
+            payeeName: firm.shopDetails.name,
+            amount: tx.total,
+            note: `Invoice ${tx.invoiceNumber || tx.id}`,
+            width: 150,
+        }).then(dataUrl => {
+            if (!cancelled) setUpiQrCodeUrl(dataUrl);
+        }).catch(() => {
+            if (!cancelled) setUpiQrCodeUrl(null);
+        });
+        return () => { cancelled = true; };
+    }, [firm, tx.total, tx.invoiceNumber, tx.id, tx.type, isQuotation]);
 
 
     return (
@@ -511,6 +521,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                                 {tx.payments.map((p, i) => (
                                                     <li key={i}>
                                                         Paid via <span className="font-semibold">{p.method}</span>: {firm.financials.currencySymbol}{p.amount.toFixed(2)}
+                                                        {p.referenceNumber && <span className="text-gray-500"> (Ref: {p.referenceNumber})</span>}
                                                     </li>
                                                 ))}
                                             </ul>

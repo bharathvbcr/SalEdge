@@ -17,6 +17,7 @@ import { getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction } from
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { consumeSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
+import { addDaysToDateKey, todayKeyLocal } from '../utils/localDate.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { MobileScanModal } from './MobileScanModal.tsx';
@@ -93,6 +94,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const categoryLabels = useMemo(() => getCategorySectionLabels(saleCategory), [saleCategory]);
     const [additionalCharges, setAdditionalCharges] = useState({ description: 'Installation / Service', amount: 0 });
     const [paymentDueDate, setPaymentDueDate] = useState('');
+    const [isCreditMode, setIsCreditMode] = useState(false);
     const [creditLimitWarning, setCreditLimitWarning] = useState<string | null>(null);
     const [selectedCustomerData, setSelectedCustomerData] = useState<CustomerData | null>(null);
     const customerProfile = useMemo(() => {
@@ -624,14 +626,55 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleRemoveItem = (itemId: string) => setCart(prev => prev.filter(item => item.itemId !== itemId));
     const handleAddPayment = () => setPayments(prev => [...prev, { id: Date.now(), method: getLastPaymentMethod(), amount: amountDue > 0 ? amountDue : 0 }]);
     const handleRemovePayment = (id: number) => { if (payments.length > 1) setPayments(prev => prev.filter(p => p.id !== id)); };
-    const handleUpdatePayment = (id: number, field: 'method' | 'amount', value: string | number) => {
+    const handleUpdatePayment = (id: number, field: 'method' | 'amount' | 'referenceNumber', value: string | number) => {
         if (field === 'amount') paymentTouchedRef.current = true;
-        setPayments(prev => prev.map(p => p.id === id ? { ...p, [field]: value } : p));
+        setPayments(prev => prev.map(p => {
+            if (p.id !== id) return p;
+            if (field === 'method' && (value === 'Cash' || value === 'Card')) {
+                return { ...p, method: value, referenceNumber: undefined };
+            }
+            return { ...p, [field]: value };
+        }));
     };
     const handleSetFullPayment = (id: number) => {
         const otherPayments = payments.filter(p => p.id !== id).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
         handleUpdatePayment(id, 'amount', Math.max(0, Math.abs(total) - otherPayments));
+        setIsCreditMode(false);
     };
+    const handleToggleCreditMode = () => {
+        if (isCreditMode) {
+            setIsCreditMode(false);
+            paymentTouchedRef.current = false;
+            setPayments(prev =>
+                prev.length > 0
+                    ? [{ ...prev[0], amount: Math.abs(total) }, ...prev.slice(1)]
+                    : [{ id: Date.now(), method: getLastPaymentMethod(), amount: Math.abs(total) }]
+            );
+        } else {
+            setIsCreditMode(true);
+            paymentTouchedRef.current = true;
+            setPayments(prev =>
+                prev.length > 0
+                    ? [{ ...prev[0], amount: 0 }]
+                    : [{ id: Date.now(), method: getLastPaymentMethod(), amount: 0 }]
+            );
+            if (!paymentDueDate) {
+                setPaymentDueDate(addDaysToDateKey(saleDate || todayKeyLocal(), 15));
+            }
+        }
+    };
+
+    const buildFinalPayments = (): Transaction['payments'] =>
+        payments
+            .map(({ method, amount, referenceNumber }) => {
+                const trimmedRef = referenceNumber?.trim();
+                return {
+                    method,
+                    amount: Number(amount) || 0,
+                    ...(trimmedRef ? { referenceNumber: trimmedRef } : {}),
+                };
+            })
+            .filter(p => p.amount > 0);
 
     const validateCart = () => {
         if (cart.length === 0) { addToast('Add at least one item to the cart.', 'warning'); return false; }
@@ -676,7 +719,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             if (duplicateSerialError) { addToast(duplicateSerialError, 'warning'); return; }
         }
 
-        const finalPayments = payments.map(({ method, amount }) => ({ method, amount: Number(amount) || 0 })).filter(p => p.amount > 0);
+        const finalPayments = buildFinalPayments();
         const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
 
         if (saveAs !== 'quotation' && finalDue > 0.01) {
@@ -684,12 +727,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             if (selectedCustomerData?.creditLimit && wouldExceedCreditLimit(selectedCustomerData.totalDue, finalDue, selectedCustomerData.creditLimit)) {
                 setSaveConfirm({ saveAs, step: 'credit' }); return;
             }
-            setSaveConfirm({ saveAs, step: 'due' }); return;
+            if (!isCreditMode) {
+                setSaveConfirm({ saveAs, step: 'due' }); return;
+            }
         }
         executeSave(saveAs, finalPayments, finalDue);
     };
 
-    const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
+    const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: Transaction['payments'], finalDue: number) => {
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
         const saleData = {
@@ -742,9 +787,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleConfirmSave = () => {
         if (!saveConfirm) return;
         const { saveAs, step } = saveConfirm;
-        const finalPayments = payments.map(({ method, amount }) => ({ method, amount: Number(amount) || 0 })).filter(p => p.amount > 0);
+        const finalPayments = buildFinalPayments();
         const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
-        if (step === 'credit' && finalDue > 0.01) { setSaveConfirm({ saveAs, step: 'due' }); return; }
+        if (step === 'credit' && finalDue > 0.01 && !isCreditMode) { setSaveConfirm({ saveAs, step: 'due' }); return; }
         setSaveConfirm(null);
         executeSave(saveAs, finalPayments, finalDue);
     };
@@ -827,6 +872,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxRegime={taxRegime} setTaxRegime={setTaxRegime} notes={notes} setNotes={setNotes}
             payments={payments} onAddPayment={handleAddPayment} onRemovePayment={handleRemovePayment}
             onUpdatePayment={handleUpdatePayment} onSetFullPayment={handleSetFullPayment}
+            isCreditMode={isCreditMode} onToggleCreditMode={handleToggleCreditMode}
+            saleDate={saleDate} firmUpiId={activeFirm.financials.upiId}
+            firmName={activeFirm.shopDetails.name}
+            invoiceNote={invoiceNumber.trim() ? `Invoice ${invoiceNumber.trim()}` : 'POS Sale'}
             paymentDueDate={paymentDueDate} setPaymentDueDate={setPaymentDueDate}
             amountDue={amountDue} totalPaid={totalPaid} totals={totals}
             additionalCharges={additionalCharges} setAdditionalCharges={setAdditionalCharges}

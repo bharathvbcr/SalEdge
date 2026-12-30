@@ -177,8 +177,9 @@ export interface Transaction {
     totalIgst?: number;
     total: number;
     payments: {
-        method: 'Cash' | 'Card' | 'UPI';
+        method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
         amount: number;
+        referenceNumber?: string;
     }[];
     status: 'Paid' | 'Due' | 'Quotation';
     paymentDueDate?: string; // New: Track when udhaar is promised

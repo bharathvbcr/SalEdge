@@ -7,7 +7,8 @@ import { computeBalances } from '../utils/bankingBalances.ts';
 import { addMonthsClamped, computeWarrantyEnds, calendarDaysUntil, isOnOrBeforeDay } from '../utils/warrantyDates.ts';
 import { getWarrantyStatus } from '../utils/warrantyLookup.ts';
 import { toDateKey } from '../utils/reportPeriods.ts';
-import { toDateKeyLocal } from '../utils/localDate.ts';
+import { toDateKeyLocal, addDaysToDateKey } from '../utils/localDate.ts';
+import { formatUpiPayUri, generateUpiQrDataUrl } from '../utils/upiQr.ts';
 import { setSaleQueue, getSaleQueue, MobileSaleQueueItem } from '../utils/mobileSaleQueue.ts';
 import { Expense, PaymentVoucher, Transaction, WarrantyLog } from '../types.ts';
 
@@ -223,5 +224,103 @@ describe('mobile scan queue storage failures', () => {
                 value: original,
             });
         }
+    });
+});
+
+describe('POS payment modes (Bank Transfer & Cheque)', () => {
+    it('computeDayBook routes both Bank Transfer and Cheque into bankIn (and reverses on Return)', () => {
+        const db = computeDayBook(
+            [
+                txn({
+                    id: 'T-BT',
+                    date: '2026-08-22T10:00:00Z',
+                    total: 8000,
+                    payments: [
+                        { method: 'Bank Transfer', amount: 5000, referenceNumber: 'UTR123456' },
+                        { method: 'Cheque', amount: 3000, referenceNumber: 'CHQ-00981' },
+                    ],
+                }),
+                txn({
+                    id: 'R-CHQ',
+                    type: 'Return',
+                    date: '2026-08-22T12:00:00Z',
+                    total: 1000,
+                    payments: [{ method: 'Cheque', amount: 1000, referenceNumber: 'CHQ-REF-1' }],
+                }),
+            ],
+            [],
+            '2026-08-22',
+            'F1',
+        );
+        assert.equal(db.cashIn, 0);
+        assert.equal(db.upiIn, 0);
+        assert.equal(db.cardIn, 0);
+        assert.equal(db.bankIn, 7000);
+    });
+
+    it('computeBalances routes Bank Transfer and Cheque payments to bankBalance', () => {
+        const b = computeBalances(
+            [
+                txn({
+                    id: 'T-MIX',
+                    total: 12000,
+                    payments: [
+                        { method: 'Cash', amount: 2000 },
+                        { method: 'Bank Transfer', amount: 6000, referenceNumber: 'NEFT-88' },
+                        { method: 'Cheque', amount: 4000, referenceNumber: 'CHQ-77' },
+                    ],
+                }),
+            ],
+            [],
+            [],
+            [],
+        );
+        assert.equal(b.cashBalance, 2000);
+        assert.equal(b.bankBalance, 10000);
+    });
+});
+
+describe('local UPI QR helper', () => {
+    it('formats a valid upi://pay URI with encoded payee name and note', () => {
+        const uri = formatUpiPayUri({
+            upiId: ' shop@okaxis ',
+            payeeName: 'Power Cell & Co',
+            amount: 4599.5,
+            note: 'Invoice INV-101',
+        });
+        assert.equal(
+            uri,
+            'upi://pay?pa=shop@okaxis&pn=Power%20Cell%20%26%20Co&am=4599.50&cu=INR&tn=Invoice%20INV-101'
+        );
+    });
+
+    it('omits tn parameter when note is empty', () => {
+        const uri = formatUpiPayUri({
+            upiId: 'merchant@upi',
+            payeeName: 'SalEdge',
+            amount: 100,
+            note: '   ',
+        });
+        assert.equal(uri, 'upi://pay?pa=merchant@upi&pn=SalEdge&am=100.00&cu=INR');
+    });
+
+    it('generates a local PNG data URL offline via qrcode', async () => {
+        const dataUrl = await generateUpiQrDataUrl({
+            upiId: 'merchant@upi',
+            payeeName: 'SalEdge',
+            amount: 1250,
+            note: 'POS Sale',
+        });
+        assert.ok(dataUrl.startsWith('data:image/png;base64,'));
+        assert.ok(dataUrl.length > 100);
+    });
+});
+
+describe('due-date preset calculation', () => {
+    it('computes +7d, +15d, and +30d presets including month and year rollovers', () => {
+        assert.equal(addDaysToDateKey('2026-08-22', 7), '2026-08-29');
+        assert.equal(addDaysToDateKey('2026-08-22', 15), '2026-09-06');
+        assert.equal(addDaysToDateKey('2026-08-22', 30), '2026-09-21');
+        assert.equal(addDaysToDateKey('2026-12-20', 15), '2027-01-04');
     });
 });

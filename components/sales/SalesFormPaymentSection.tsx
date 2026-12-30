@@ -1,7 +1,18 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { IconPlus, IconTrash, IconAlertTriangle } from '../icons.tsx';
 import { Payment, CustomerData, SaleTotals, PricingMode } from './types.ts';
 import { FormField } from '../FormField.tsx';
+import { generateUpiQrDataUrl } from '../../utils/upiQr.ts';
+import { addDaysToDateKey, todayKeyLocal } from '../../utils/localDate.ts';
+
+const METHODS_WITH_REF = new Set<Payment['method']>(['UPI', 'Bank Transfer', 'Cheque']);
+const DUE_DATE_PRESETS = [7, 15, 30] as const;
+
+function getRefPlaceholder(method: Payment['method']): string {
+    if (method === 'Cheque') return 'Cheque No. (optional)';
+    if (method === 'Bank Transfer') return 'UTR / Transaction Ref (optional)';
+    return 'UTR / UPI Ref (optional)';
+}
 
 interface LoyaltySettings {
     enabled: boolean;
@@ -22,8 +33,14 @@ interface SalesFormPaymentSectionProps {
     payments: Payment[];
     onAddPayment: () => void;
     onRemovePayment: (id: number) => void;
-    onUpdatePayment: (id: number, field: 'method' | 'amount', value: string | number) => void;
+    onUpdatePayment: (id: number, field: 'method' | 'amount' | 'referenceNumber', value: string | number) => void;
     onSetFullPayment: (id: number) => void;
+    isCreditMode: boolean;
+    onToggleCreditMode: () => void;
+    saleDate: string;
+    firmUpiId?: string;
+    firmName: string;
+    invoiceNote?: string;
     paymentDueDate: string;
     setPaymentDueDate: (v: string) => void;
     amountDue: number;
@@ -51,6 +68,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     overallDiscount, setOverallDiscount, pointsToRedeem, setPointsToRedeem,
     selectedCustomerData, loyaltySettings, taxRegime, setTaxRegime, notes, setNotes,
     payments, onAddPayment, onRemovePayment, onUpdatePayment, onSetFullPayment,
+    isCreditMode, onToggleCreditMode, saleDate, firmUpiId, firmName, invoiceNote,
     paymentDueDate, setPaymentDueDate, amountDue, totalPaid, totals, additionalCharges,
     setAdditionalCharges, currencySymbol, viewMode, isReturnMode, paymentDueDateError,
     gstRate, pricingMode, finalPriceLocked, finalPriceOverride,
@@ -69,6 +87,34 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
         && finalPriceOverride > baseBeforeDisc + 0.01;
 
     const displayFinalPrice = finalPriceOverride ?? total;
+
+    const upiAmount = useMemo(
+        () => payments.reduce((sum, p) => (p.method === 'UPI' && Number(p.amount) > 0 ? sum + Number(p.amount) : sum), 0),
+        [payments]
+    );
+    const hasPositiveUpi = !isReturnMode && upiAmount > 0;
+    const trimmedUpiId = firmUpiId?.trim() ?? '';
+    const [upiQrDataUrl, setUpiQrDataUrl] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!hasPositiveUpi || !trimmedUpiId) {
+            setUpiQrDataUrl(null);
+            return;
+        }
+        let cancelled = false;
+        generateUpiQrDataUrl({
+            upiId: trimmedUpiId,
+            payeeName: firmName,
+            amount: upiAmount,
+            note: invoiceNote,
+            width: 140,
+        }).then(url => {
+            if (!cancelled) setUpiQrDataUrl(url);
+        }).catch(() => {
+            if (!cancelled) setUpiQrDataUrl(null);
+        });
+        return () => { cancelled = true; };
+    }, [hasPositiveUpi, trimmedUpiId, firmName, upiAmount, invoiceNote]);
 
     return (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4 pt-4 border-t border-border-color">
@@ -144,23 +190,79 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                     <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2} className="form-input" placeholder="e.g., Delivery required by 5 PM." />
                 </div>
                 <div>
-                    <label className="font-medium text-text-secondary mb-2 block">{isReturnMode ? 'Refund Details' : 'Payments'}</label>
+                    <div className="flex items-center justify-between mb-2">
+                        <label className="font-medium text-text-secondary">{isReturnMode ? 'Refund Details' : 'Payments'}</label>
+                        {!isReturnMode && !viewMode && (
+                            <button
+                                type="button"
+                                onClick={onToggleCreditMode}
+                                aria-pressed={isCreditMode}
+                                className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
+                                    isCreditMode
+                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/40'
+                                        : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                                }`}
+                            >
+                                {isCreditMode ? '✓ Credit / Udhaar' : 'Credit / Udhaar'}
+                            </button>
+                        )}
+                    </div>
                     <div className="space-y-2">
                         {payments.map(payment => (
-                            <div key={payment.id} className="grid grid-cols-12 gap-2 items-center">
-                                <select value={payment.method} onChange={e => onUpdatePayment(payment.id, 'method', e.target.value as Payment['method'])} className="form-input col-span-4"><option value="Cash">Cash</option><option value="Card">Card</option><option value="UPI">UPI</option></select>
-                                <input type="number" placeholder="0.00" value={payment.amount} onChange={e => onUpdatePayment(payment.id, 'amount', e.target.value ? parseFloat(e.target.value) : '')} className="form-input col-span-5 text-right" />
-                                {!viewMode && (
-                                    <div className="col-span-3 flex justify-end gap-1">
-                                        <button type="button" onClick={() => onSetFullPayment(payment.id)} title="Set Full Amount" className="px-2 py-1 badge badge-green text-xs hover:opacity-80">Full</button>
-                                        <button type="button" onClick={() => onRemovePayment(payment.id)} className="btn-icon text-negative hover:opacity-80 disabled:opacity-50" disabled={payments.length <= 1} aria-label="Remove payment"><IconTrash /></button>
-                                    </div>
+                            <div key={payment.id} className="space-y-1.5">
+                                <div className="grid grid-cols-12 gap-2 items-center">
+                                    <select value={payment.method} onChange={e => onUpdatePayment(payment.id, 'method', e.target.value as Payment['method'])} className="form-input col-span-4">
+                                        <option value="Cash">Cash</option>
+                                        <option value="Card">Card</option>
+                                        <option value="UPI">UPI</option>
+                                        <option value="Bank Transfer">Bank Transfer</option>
+                                        <option value="Cheque">Cheque</option>
+                                    </select>
+                                    <input type="number" placeholder="0.00" value={payment.amount} onChange={e => onUpdatePayment(payment.id, 'amount', e.target.value ? parseFloat(e.target.value) : '')} className="form-input col-span-5 text-right" />
+                                    {!viewMode && (
+                                        <div className="col-span-3 flex justify-end gap-1">
+                                            <button type="button" onClick={() => onSetFullPayment(payment.id)} title="Set Full Amount" className="px-2 py-1 badge badge-green text-xs hover:opacity-80">Full</button>
+                                            <button type="button" onClick={() => onRemovePayment(payment.id)} className="btn-icon text-negative hover:opacity-80 disabled:opacity-50" disabled={payments.length <= 1} aria-label="Remove payment"><IconTrash /></button>
+                                        </div>
+                                    )}
+                                </div>
+                                {METHODS_WITH_REF.has(payment.method) && (
+                                    <input
+                                        type="text"
+                                        value={payment.referenceNumber ?? ''}
+                                        onChange={e => onUpdatePayment(payment.id, 'referenceNumber', e.target.value)}
+                                        placeholder={getRefPlaceholder(payment.method)}
+                                        className="form-input text-xs py-1.5"
+                                        aria-label={`${payment.method} reference number`}
+                                    />
                                 )}
                             </div>
                         ))}
                     </div>
                     {!viewMode && (
                         <button type="button" onClick={onAddPayment} className="btn-link-danger text-sm font-semibold mt-2 flex items-center gap-1"><IconPlus /> Add Payment Method</button>
+                    )}
+                    {hasPositiveUpi && (
+                        trimmedUpiId ? (
+                            upiQrDataUrl && (
+                                <div className="mt-3 flex items-center gap-3 p-3 rounded-lg border border-border-color bg-bg-tertiary/60">
+                                    <img
+                                        src={upiQrDataUrl}
+                                        alt="Checkout UPI QR"
+                                        className="h-24 w-24 rounded bg-white p-1 border border-border-color flex-shrink-0"
+                                    />
+                                    <div className="text-xs space-y-0.5 min-w-0">
+                                        <p className="font-bold text-text-primary text-sm">Scan to Pay via UPI</p>
+                                        <p className="text-text-secondary truncate">UPI ID: <span className="font-mono">{trimmedUpiId}</span></p>
+                                        <p className="text-text-primary font-semibold">Amount: {currencySymbol}{upiAmount.toFixed(2)}</p>
+                                    </div>
+                                </div>
+                            )
+                        ) : (
+                            <p className="mt-2 text-xs text-text-muted">
+                                Tip: Configure your UPI ID in Settings to display a checkout QR code.
+                            </p>
+                        )
                     )}
                 </div>
                 {amountDue > 0.01 && !isReturnMode && (
@@ -181,6 +283,29 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                                 aria-invalid={!!paymentDueDateError}
                             />
                         </div>
+                        {!viewMode && (
+                            <div className="flex items-center gap-1.5 mt-2">
+                                <span className="text-xs text-text-muted mr-1">Quick set:</span>
+                                {DUE_DATE_PRESETS.map(days => {
+                                    const presetDate = addDaysToDateKey(saleDate || todayKeyLocal(), days);
+                                    const isSelected = paymentDueDate === presetDate;
+                                    return (
+                                        <button
+                                            key={days}
+                                            type="button"
+                                            onClick={() => setPaymentDueDate(presetDate)}
+                                            className={`px-2 py-0.5 rounded text-xs font-semibold border transition-colors ${
+                                                isSelected
+                                                    ? 'bg-brand-red/15 text-brand-red border-brand-red/40'
+                                                    : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                                            }`}
+                                        >
+                                            +{days}d
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
                     </FormField>
                 )}
             </div>

@@ -70,9 +70,10 @@ export const CustomerDetailModal: React.FC<{
                 // Add payments made ON this transaction immediately as credits
                 // Note: Ideally these should be separate if dates differ, but current model stores them in array without date
                 t.payments.forEach(p => {
+                    const refSuffix = p.referenceNumber ? ` [Ref: ${p.referenceNumber}]` : '';
                     entries.push({
                         date: t.date, // Assuming payment on same day for now
-                        description: `Payment (${p.method}) for #${t.invoiceNumber || t.id}`,
+                        description: `Payment (${p.method}${refSuffix}) for #${t.invoiceNumber || t.id}`,
                         debit: 0,
                         credit: p.amount,
                         ref: t.id
