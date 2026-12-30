@@ -1,5 +1,6 @@
 import { PaymentVoucher, Transaction } from '../types.ts';
 import { isStandbyDepositVoucher } from './standbyPool.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export interface CustomerFinancials {
     totalSpent: number;
@@ -39,7 +40,7 @@ export function computeCustomerFinancials(
     let loyaltyPoints = 0;
 
     transactions.forEach(t => {
-        if (t.status === 'Quotation') return;
+        if (isNonSaleTransaction(t)) return;
 
         const paidOnInvoice = (t.payments ?? []).reduce((sum, p) => sum + p.amount, 0);
         const isReturn = t.type === 'Return';
