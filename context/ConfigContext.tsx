@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useCallback, Reac
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { AppConfig, Firm, AppPreferences } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
+import { resolveInvoiceTemplate } from '../utils/invoiceTemplate.ts';
 
 export const INITIAL_CONFIG: AppConfig = {
     firms: [
@@ -71,7 +72,7 @@ export const INITIAL_CONFIG: AppConfig = {
     },
 };
 
-function mergeFirmWithDefaults(firm: Firm): Firm {
+export function mergeFirmWithDefaults(firm: Firm): Firm {
     const defaults = INITIAL_CONFIG.firms.find(d => d.id === firm.id);
     return {
         ...firm,
@@ -85,6 +86,7 @@ function mergeFirmWithDefaults(firm: Firm): Firm {
             ...firm.financials,
             upiId: firm.financials?.upiId || '',
         },
+        invoiceTemplate: resolveInvoiceTemplate(firm.invoiceTemplate ?? defaults?.invoiceTemplate),
     };
 }
 

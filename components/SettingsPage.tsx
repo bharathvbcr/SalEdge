@@ -8,10 +8,11 @@ import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
 import { IconSun, IconMoon, IconX } from './icons.tsx';
 import { api, aiTestConnection, aiOllamaModels, aiSemanticStatus } from '../utils/api.ts';
-import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
+import { Firm, AiSettings, ReportPeriodPreference, InvoiceTemplateConfig } from '../types.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
+import { InvoiceTemplateSettingsPanel, InvoiceLivePreviewPane } from './InvoiceTemplateSettingsPanel.tsx';
 
 const SettingsSection: React.FC<{ title: string; description: string; children: React.ReactNode }> = ({ title, description, children }) => (
     <div className="card-section-padded">
@@ -115,6 +116,14 @@ export const SettingsPage: React.FC = () => {
                 ...firmData[field],
                 [key]: value
             }
+        });
+    };
+
+    const handleInvoiceTemplateChange = (nextTemplate: InvoiceTemplateConfig) => {
+        if (!firmData) return;
+        setFirmData({
+            ...firmData,
+            invoiceTemplate: nextTemplate,
         });
     };
     
@@ -375,13 +384,13 @@ export const SettingsPage: React.FC = () => {
         <div className="page-shell">
             <PageHeader title="Settings" />
             
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                <div className="space-y-6">
-                    {/* Firm Settings */}
-                    <div className="card-section">
-                        <div className="p-4 border-b border-border-color">
-                            <h3 className="text-lg font-bold text-text-primary">Firm Management</h3>
-                            <p className="text-sm text-text-muted">Configure invoice and GST details for each billing entity.</p>
+            <div className="space-y-6">
+                {/* Firm Management + Invoice Template & Live Preview */}
+                <div className="card-section !overflow-visible">
+                    <div className="p-4 border-b border-border-color flex flex-wrap items-start justify-between gap-4">
+                        <div>
+                            <h3 className="text-lg font-bold text-text-primary">Firm Management &amp; Invoice Template</h3>
+                            <p className="text-sm text-text-muted">Configure shop identity, GST, bank details, signature, and invoice layout per billing entity.</p>
                             {config.firms.length > 1 && (
                                 <p className="text-xs text-status-blue-text mt-2 bg-status-blue-bg/40 border border-status-blue-text/20 rounded-lg px-3 py-2">
                                     Inventory is shared — all firms draw from the same physical stock. Firm settings only affect invoices, purchases, and reports.
@@ -399,11 +408,18 @@ export const SettingsPage: React.FC = () => {
                                 ))}
                             </div>
                         </div>
-
                         {firmData && (
-                            <div className="p-4 md:p-6 space-y-6">
+                            <button onClick={handleSaveFirm} className="btn-primary btn-sm self-end">
+                                Save {firmData.shopDetails.name} Details
+                            </button>
+                        )}
+                    </div>
+
+                    {firmData && (
+                        <div className="p-4 md:p-6 space-y-8">
+                            <div className="grid grid-cols-1 xl:grid-cols-2 gap-8 items-start">
                                 <div className="space-y-4">
-                                     <h4 className="font-bold text-text-primary">Shop & Invoice Details</h4>
+                                    <h4 className="font-bold text-text-primary">Shop &amp; Invoice Details</h4>
                                     <FormField label="Shop Name"><input type="text" value={firmData.shopDetails.name} onChange={e => handleFirmDataChange('shopDetails', 'name', e.target.value)} className="form-input" /></FormField>
                                     <FormField label="Address"><input type="text" value={firmData.shopDetails.address} onChange={e => handleFirmDataChange('shopDetails', 'address', e.target.value)} className="form-input" /></FormField>
                                     <FormField label="Phone"><input type="text" value={firmData.shopDetails.phone} onChange={e => handleFirmDataChange('shopDetails', 'phone', e.target.value)} className="form-input" /></FormField>
@@ -439,8 +455,9 @@ export const SettingsPage: React.FC = () => {
                                         </div>
                                     </FormField>
                                 </div>
-                                <div className="space-y-4 pt-6 border-t border-border-color">
-                                    <h4 className="font-bold text-text-primary">Financial & Tax</h4>
+
+                                <div className="space-y-4">
+                                    <h4 className="font-bold text-text-primary">Financial &amp; Tax</h4>
                                     <FormField label="Tax Regime">
                                         <select value={firmData.financials.taxRegime} onChange={e => handleFirmDataChange('financials', 'taxRegime', e.target.value)} className="form-input">
                                             <option value="Regular">Regular</option><option value="Composition">Composition</option>
@@ -460,14 +477,33 @@ export const SettingsPage: React.FC = () => {
                                         <p className="text-xs text-text-muted mt-1">Customers can scan a generated QR code on the bill to pay directly to this ID.</p>
                                     </FormField>
                                 </div>
-                                <div className="flex justify-end"><button onClick={handleSaveFirm} className="btn-primary btn-sm">Save {firmData.shopDetails.name} Details</button></div>
                             </div>
-                        )}
-                    </div>
+
+                            <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start pt-6 border-t border-border-color">
+                                <div className="xl:col-span-6 space-y-6">
+                                    <InvoiceTemplateSettingsPanel
+                                        firm={firmData}
+                                        onUpdateTemplate={handleInvoiceTemplateChange}
+                                        onError={msg => addToast(msg, 'error')}
+                                    />
+                                    <div className="flex justify-end pt-2">
+                                        <button onClick={handleSaveFirm} className="btn-primary btn-sm">
+                                            Save {firmData.shopDetails.name} Details
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="xl:col-span-6">
+                                    <InvoiceLivePreviewPane firm={firmData} />
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
 
-                <div className="space-y-6">
-                     <SettingsSection title="Appearance" description="Choose how the application looks.">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                    <div className="space-y-6">
+                        <SettingsSection title="Appearance" description="Choose how the application looks.">
                         <FormField label="Theme">
                              <div className="flex items-center gap-2 p-1 bg-bg-primary rounded-lg border border-border-color">
                                 <button onClick={() => setTheme('light')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'light' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'light'}><IconSun className="h-5 w-5" /> Light</button>
@@ -752,7 +788,8 @@ export const SettingsPage: React.FC = () => {
                             )}
                         </SettingsSection>
                     )}
-                    
+                    </div>
+                    <div className="space-y-6">
                     <SettingsSection title="Loyalty Program" description="Configure point system tiers.">
                         <FormField label="Enable Loyalty Program">
                              <div className="flex items-center gap-2 pt-2">
@@ -854,6 +891,7 @@ export const SettingsPage: React.FC = () => {
                     <SettingsSection title="Audit Log" description="History of deletions and critical actions.">
                         <AuditLogViewer />
                     </SettingsSection>
+                    </div>
                 </div>
             </div>
 

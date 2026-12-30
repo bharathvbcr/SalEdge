@@ -1,0 +1,618 @@
+import QRCode from 'qrcode';
+import {
+    Firm,
+    InvoiceBankDetails,
+    InvoiceFieldVisibility,
+    InvoicePaperSize,
+    InvoiceTemplateConfig,
+    InvoiceTheme,
+    LoyaltySettings,
+    ProductType,
+    ServiceJob,
+    Transaction,
+} from '../types.ts';
+import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
+
+export const DEFAULT_BANK_DETAILS: InvoiceBankDetails = {
+    bankName: '',
+    accountHolderName: '',
+    accountNumber: '',
+    ifscCode: '',
+    branchName: '',
+};
+
+export const DEFAULT_INVOICE_FIELDS: InvoiceFieldVisibility = {
+    showLogo: true,
+    showHsnSac: true,
+    showItemDiscount: true,
+    showSerialNumbers: true,
+    showVehicleDetails: true,
+    showUpiQr: true,
+    showBankDetails: true,
+    showSignature: true,
+    showAmountInWords: true,
+    showTerms: true,
+};
+
+export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplateConfig = {
+    theme: 'classic-gst',
+    paperSize: 'a4',
+    accentColor: '#1e293b',
+    bankDetails: { ...DEFAULT_BANK_DETAILS },
+    signatoryImage: undefined,
+    signatoryLabel: 'Authorized Signatory',
+    fields: { ...DEFAULT_INVOICE_FIELDS },
+};
+
+export interface PaperSizeMeta {
+    id: InvoicePaperSize;
+    label: string;
+    shortLabel: string;
+    widthMm: number;
+    heightMm: number | null; // null = continuous thermal roll
+    marginMm: number;
+    isThermal: boolean;
+    previewMaxWidthPx: number;
+    cssPageSize: string;
+    cssPageMargin: string;
+}
+
+export const PAPER_SIZE_META: Record<InvoicePaperSize, PaperSizeMeta> = {
+    a4: {
+        id: 'a4',
+        label: 'A4 (210 × 297 mm)',
+        shortLabel: 'A4',
+        widthMm: 210,
+        heightMm: 297,
+        marginMm: 10,
+        isThermal: false,
+        previewMaxWidthPx: 794,
+        cssPageSize: 'A4 portrait',
+        cssPageMargin: '10mm',
+    },
+    a5: {
+        id: 'a5',
+        label: 'A5 (148 × 210 mm)',
+        shortLabel: 'A5',
+        widthMm: 148,
+        heightMm: 210,
+        marginMm: 8,
+        isThermal: false,
+        previewMaxWidthPx: 560,
+        cssPageSize: 'A5 portrait',
+        cssPageMargin: '8mm',
+    },
+    'thermal-80mm': {
+        id: 'thermal-80mm',
+        label: 'Thermal 80mm (3-inch)',
+        shortLabel: '80mm',
+        widthMm: 80,
+        heightMm: null,
+        marginMm: 3,
+        isThermal: true,
+        previewMaxWidthPx: 302,
+        cssPageSize: '80mm auto',
+        cssPageMargin: '2mm',
+    },
+    'thermal-58mm': {
+        id: 'thermal-58mm',
+        label: 'Thermal 58mm (2-inch)',
+        shortLabel: '58mm',
+        widthMm: 58,
+        heightMm: null,
+        marginMm: 2.5,
+        isThermal: true,
+        previewMaxWidthPx: 220,
+        cssPageSize: '58mm auto',
+        cssPageMargin: '2mm',
+    },
+};
+
+export const PAPER_SIZE_ORDER: InvoicePaperSize[] = ['thermal-58mm', 'thermal-80mm', 'a5', 'a4'];
+
+export interface ThemeMeta {
+    id: InvoiceTheme;
+    label: string;
+    description: string;
+    recommendedPaperSize: InvoicePaperSize;
+}
+
+export const THEME_META: Record<InvoiceTheme, ThemeMeta> = {
+    'classic-gst': {
+        id: 'classic-gst',
+        label: 'Classic GST',
+        description: 'Structured B2B tax invoice with bordered table, GST split, bank block, and signature.',
+        recommendedPaperSize: 'a4',
+    },
+    'compact-modern': {
+        id: 'compact-modern',
+        label: 'Compact Modern',
+        description: 'Clean high-density layout with accent header bar, ideal for A4 and A5 sheets.',
+        recommendedPaperSize: 'a5',
+    },
+    'thermal-80mm': {
+        id: 'thermal-80mm',
+        label: 'Thermal 80mm',
+        description: '3-inch retail counter receipt with centered header, dashed separators, and UPI QR.',
+        recommendedPaperSize: 'thermal-80mm',
+    },
+    'thermal-58mm': {
+        id: 'thermal-58mm',
+        label: 'Thermal 58mm',
+        description: '2-inch compact counter receipt optimized for narrow thermal rolls.',
+        recommendedPaperSize: 'thermal-58mm',
+    },
+};
+
+export const ACCENT_COLOR_PRESETS = [
+    { label: 'Slate', value: '#1e293b' },
+    { label: 'Crimson', value: '#b91c1c' },
+    { label: 'Royal Blue', value: '#1d4ed8' },
+    { label: 'Emerald', value: '#047857' },
+    { label: 'Indigo', value: '#4338ca' },
+    { label: 'Charcoal', value: '#111827' },
+];
+
+export function resolveInvoiceTemplate(
+    template?: Partial<InvoiceTemplateConfig> | null
+): InvoiceTemplateConfig {
+    return {
+        theme: template?.theme ?? DEFAULT_INVOICE_TEMPLATE.theme,
+        paperSize: template?.paperSize ?? DEFAULT_INVOICE_TEMPLATE.paperSize,
+        accentColor: template?.accentColor || DEFAULT_INVOICE_TEMPLATE.accentColor,
+        bankDetails: {
+            ...DEFAULT_BANK_DETAILS,
+            ...(template?.bankDetails || {}),
+        },
+        signatoryImage: template?.signatoryImage,
+        signatoryLabel: template?.signatoryLabel?.trim()
+            ? template.signatoryLabel
+            : DEFAULT_INVOICE_TEMPLATE.signatoryLabel,
+        fields: {
+            ...DEFAULT_INVOICE_FIELDS,
+            ...(template?.fields || {}),
+        },
+    };
+}
+
+export function resolveEffectiveTheme(
+    templateTheme: InvoiceTheme,
+    paperSize: InvoicePaperSize
+): InvoiceTheme {
+    if (paperSize === 'thermal-58mm') return 'thermal-58mm';
+    if (paperSize === 'thermal-80mm') return 'thermal-80mm';
+    if (templateTheme === 'compact-modern') return 'compact-modern';
+    return 'classic-gst';
+}
+
+export function hasBankDetails(bank?: InvoiceBankDetails | null): boolean {
+    if (!bank) return false;
+    return Boolean(
+        bank.bankName?.trim() ||
+        bank.accountHolderName?.trim() ||
+        bank.accountNumber?.trim() ||
+        bank.ifscCode?.trim() ||
+        bank.branchName?.trim()
+    );
+}
+
+export interface InvoiceLineItem {
+    id: string;
+    name: string;
+    specs?: string;
+    hsnCode?: string;
+    quantity: number;
+    unitPrice: number;
+    discountAmount: number;
+    discountPercent?: number;
+    netAmount: number;
+    isBuyback?: boolean;
+    serialNumbers?: string;
+    buybackDetails?: string;
+    notes?: string;
+    internalProfit?: number | null;
+}
+
+export interface InvoiceDocumentData {
+    kind: 'sale' | 'return' | 'quotation' | 'service';
+    documentTitle: string;
+    documentNumber: string;
+    date: string;
+    customerName: string;
+    customerPhone?: string;
+    customerGst?: string;
+    billingAddress?: string;
+    vehicleNumber?: string;
+    vehicleModel?: string;
+    saleCategory?: string;
+    vehicleSummary?: string;
+    items: InvoiceLineItem[];
+    itemsTotal: number;
+    totalItemDiscount: number;
+    netSubtotal: number;
+    buybackTotal: number;
+    clubBuybackDiscount?: boolean;
+    additionalCharges?: { description: string; amount: number };
+    overallDiscountAmount: number;
+    redeemedPoints?: number;
+    pointsValue: number;
+    priceIncludesTax: boolean;
+    taxRegime: 'Regular' | 'Composition';
+    gstRate: number;
+    taxAmount: number;
+    taxableValue: number;
+    isInterstate: boolean;
+    placeOfSupplyLabel?: string;
+    cgst: number;
+    sgst: number;
+    igst: number;
+    total: number;
+    amountInWords: string;
+    payments: { method: string; amount: number }[];
+    balanceDue: number;
+    status: string;
+    paymentDueDate?: string;
+    notes?: string;
+    estimatedProfit?: number;
+    isMandatoryGstInvoice: boolean;
+}
+
+export function normalizeInvoiceDocumentFromTransaction(
+    tx: Transaction,
+    firm: Firm,
+    productTypes: ProductType[] = [],
+    loyaltySettings?: LoyaltySettings
+): InvoiceDocumentData {
+    const isQuotation = tx.status === 'Quotation';
+    const isReturn = tx.type === 'Return';
+
+    let runningItemsTotal = 0;
+    let runningItemDiscount = 0;
+    let runningTotalCost = 0;
+    let runningRegularItemsGross = 0;
+    let runningBuybackTotal = 0;
+
+    const getHsn = (item: Transaction['items'][number]) => {
+        if (item.hsnCode) return item.hsnCode;
+        const match = productTypes.find(pt => `${pt.brandName} ${pt.name}` === item.name || pt.name === item.name);
+        return match?.hsnCode || '';
+    };
+
+    const items: InvoiceLineItem[] = tx.items.map((item, idx) => {
+        const gross = item.price * item.quantity;
+        let discountAmount = 0;
+        if (item.discount) {
+            if (item.discount.type === 'percentage') {
+                discountAmount = gross * (item.discount.value / 100);
+            } else {
+                discountAmount = item.discount.value * item.quantity;
+            }
+        }
+        const net = gross - discountAmount;
+
+        let itemProfit: number | null = null;
+        if (!item.isBuyback && !item.isCustom && item.purchasePrice !== undefined) {
+            const cost = item.purchasePrice * item.quantity;
+            const exTaxNet = tx.priceIncludesTax && firm.financials.gstRate > 0
+                ? net / (1 + firm.financials.gstRate / 100)
+                : net;
+            itemProfit = exTaxNet - cost;
+        }
+
+        if (item.isBuyback) {
+            runningBuybackTotal += gross;
+        } else {
+            runningRegularItemsGross += gross;
+            runningItemDiscount += discountAmount;
+            if (item.purchasePrice !== undefined) {
+                runningTotalCost += item.purchasePrice * item.quantity;
+            }
+        }
+        runningItemsTotal += gross;
+
+        const specs = [
+            item.specifications?.capacity,
+            item.specifications?.technology,
+            item.specifications?.cRating,
+        ].filter(Boolean).join(' / ');
+
+        const buybackDetails = item.isBuyback
+            ? [item.buybackBrand, item.buybackCapacity, item.buybackSerialNumber].filter(Boolean).join(' / ')
+            : undefined;
+
+        return {
+            id: `${item.id}-${idx}`,
+            name: item.name,
+            specs: specs || undefined,
+            hsnCode: getHsn(item) || undefined,
+            quantity: item.quantity,
+            unitPrice: Math.abs(item.price),
+            discountAmount,
+            discountPercent: item.discount?.type === 'percentage' && discountAmount > 0 ? item.discount.value : undefined,
+            netAmount: net,
+            isBuyback: item.isBuyback,
+            serialNumbers: item.serialNumbers || undefined,
+            buybackDetails: buybackDetails || undefined,
+            notes: item.notes || undefined,
+            internalProfit: itemProfit,
+        };
+    });
+
+    const netSubtotal = runningItemsTotal - runningItemDiscount;
+    const additionalChargesAmount = tx.additionalCharges?.amount || 0;
+    const baseForOverallDiscount = netSubtotal + additionalChargesAmount;
+    const overallDiscountAmount = tx.discount.type === 'percentage'
+        ? baseForOverallDiscount * (tx.discount.value / 100)
+        : tx.discount.value;
+
+    const pointsValue = (tx.redeemedPoints || 0) * (loyaltySettings?.redemptionValue || 1);
+
+    const revenueForProfit = tx.priceIncludesTax
+        ? tx.total - tx.taxAmount
+        : (runningRegularItemsGross - runningItemDiscount) + additionalChargesAmount - overallDiscountAmount - pointsValue;
+    const estimatedProfit = revenueForProfit - runningTotalCost;
+
+    const sellerStateCode = firm.shopDetails.gstin?.substring(0, 2) || '';
+    const buyerStateCode = tx.placeOfSupply || tx.customerGst?.substring(0, 2) || sellerStateCode;
+    const isInterstate = tx.isInterstate ?? isInterstateTransaction(sellerStateCode, buyerStateCode);
+    const placeOfSupplyName = INDIAN_STATES.find(s => s.code === buyerStateCode)?.name;
+    const placeOfSupplyLabel = placeOfSupplyName ? `${buyerStateCode} - ${placeOfSupplyName}` : undefined;
+
+    const { cgst, sgst, igst } = (tx.totalCgst != null && tx.totalSgst != null)
+        ? { cgst: tx.totalCgst, sgst: tx.totalSgst, igst: tx.totalIgst ?? 0 }
+        : splitTaxAmount(tx.taxAmount, isInterstate);
+
+    const paidTotal = tx.payments.reduce((sum, p) => sum + p.amount, 0);
+    const balanceDue = Math.max(0, tx.total - paidTotal);
+
+    const documentTitle = isQuotation
+        ? 'Quotation'
+        : isReturn
+            ? 'Credit Note'
+            : tx.taxRegime === 'Regular'
+                ? 'Tax Invoice'
+                : 'Bill of Supply';
+
+    return {
+        kind: isQuotation ? 'quotation' : isReturn ? 'return' : 'sale',
+        documentTitle,
+        documentNumber: tx.invoiceNumber || tx.id,
+        date: tx.date,
+        customerName: tx.customerName,
+        customerPhone: tx.customerPhone,
+        customerGst: tx.customerGst,
+        billingAddress: tx.billingAddress,
+        vehicleNumber: tx.vehicleNumber,
+        vehicleModel: tx.vehicleModel,
+        saleCategory: tx.saleCategory,
+        items,
+        itemsTotal: tx.priceIncludesTax ? runningItemsTotal - runningBuybackTotal : runningItemsTotal,
+        totalItemDiscount: runningItemDiscount,
+        netSubtotal,
+        buybackTotal: runningBuybackTotal,
+        clubBuybackDiscount: tx.clubBuybackDiscount,
+        additionalCharges: tx.additionalCharges && tx.additionalCharges.amount > 0
+            ? { description: tx.additionalCharges.description, amount: tx.additionalCharges.amount }
+            : undefined,
+        overallDiscountAmount,
+        redeemedPoints: tx.redeemedPoints,
+        pointsValue,
+        priceIncludesTax: Boolean(tx.priceIncludesTax),
+        taxRegime: tx.taxRegime,
+        gstRate: firm.financials.gstRate,
+        taxAmount: tx.taxAmount,
+        taxableValue: tx.total - tx.taxAmount,
+        isInterstate,
+        placeOfSupplyLabel,
+        cgst,
+        sgst,
+        igst,
+        total: tx.total,
+        amountInWords: numberToIndianWords(Math.max(0, tx.total)),
+        payments: tx.payments.map(p => ({ method: p.method, amount: p.amount })),
+        balanceDue,
+        status: tx.status,
+        paymentDueDate: tx.paymentDueDate,
+        notes: tx.notes,
+        estimatedProfit,
+        isMandatoryGstInvoice: !isQuotation && !isReturn && tx.taxRegime === 'Regular',
+    };
+}
+
+export function normalizeInvoiceDocumentFromServiceJob(
+    job: ServiceJob,
+    firm: Firm
+): InvoiceDocumentData {
+    const amount = Number(job.chargeAmount || 0);
+    return {
+        kind: 'service',
+        documentTitle: 'Service Receipt',
+        documentNumber: job.id,
+        date: job.receivedDate || new Date().toISOString(),
+        customerName: job.customerName,
+        customerPhone: job.customerPhone,
+        vehicleSummary: job.vehicleDetails,
+        items: [
+            {
+                id: job.id,
+                name: job.issueDescription || 'Battery Charging / Service',
+                hsnCode: '9985',
+                quantity: 1,
+                unitPrice: amount,
+                discountAmount: 0,
+                netAmount: amount,
+                notes: job.notes,
+            },
+        ],
+        itemsTotal: amount,
+        totalItemDiscount: 0,
+        netSubtotal: amount,
+        buybackTotal: 0,
+        overallDiscountAmount: 0,
+        pointsValue: 0,
+        priceIncludesTax: false,
+        taxRegime: firm.financials.taxRegime,
+        gstRate: 0,
+        taxAmount: 0,
+        taxableValue: amount,
+        isInterstate: false,
+        cgst: 0,
+        sgst: 0,
+        igst: 0,
+        total: amount,
+        amountInWords: numberToIndianWords(Math.max(0, amount)),
+        payments: [],
+        balanceDue: 0,
+        status: job.status,
+        notes: job.loanerItemDetails
+            ? `Standby Battery: ${job.loanerItemDetails}${job.loanerStatus ? ` (${job.loanerStatus})` : ''}`
+            : undefined,
+        isMandatoryGstInvoice: false,
+    };
+}
+
+export function buildSampleInvoiceDocument(firm: Firm): InvoiceDocumentData {
+    const isRegular = firm.financials.taxRegime === 'Regular';
+    const gstRate = isRegular ? (firm.financials.gstRate || 18) : 0;
+    const sampleTx: Transaction = {
+        id: 'INV-2026-0142',
+        invoiceNumber: 'INV-2026-0142',
+        firmId: firm.id,
+        type: 'Sale',
+        date: new Date().toISOString(),
+        customerName: 'Sharma Auto Electricals',
+        customerPhone: '+91 98111 22334',
+        customerGst: '07AABCS1429B1Z5',
+        billingAddress: 'Plot 14, Industrial Area Phase 2, New Delhi',
+        vehicleNumber: 'DL 01 CA 4821',
+        vehicleModel: 'Maruti Swift Dzire',
+        saleCategory: '4-Wheeler',
+        placeOfSupply: firm.shopDetails.gstin?.substring(0, 2) || '07',
+        items: [
+            {
+                id: 'SAMPLE-1',
+                name: 'Exide Mileage MRED35L',
+                quantity: 2,
+                price: 4500,
+                serialNumbers: 'EXM-2604-8821, EXM-2604-8822',
+                hsnCode: '85071000',
+                discount: { type: 'percentage', value: 5 },
+                specifications: { capacity: '35Ah', voltage: '12V', technology: 'Flat Plate' },
+            },
+            {
+                id: 'SAMPLE-2',
+                name: 'Distilled Water & Terminal Service',
+                quantity: 1,
+                price: 450,
+                hsnCode: '9985',
+                discount: { type: 'fixed', value: 0 },
+            },
+        ],
+        subtotal: 9000,
+        discount: { type: 'fixed', value: 0 },
+        taxRegime: firm.financials.taxRegime,
+        priceIncludesTax: false,
+        taxAmount: isRegular ? Number(((9000 * gstRate) / 100).toFixed(2)) : 0,
+        total: isRegular ? Number((9000 + (9000 * gstRate) / 100).toFixed(2)) : 9000,
+        payments: [{ method: 'UPI', amount: isRegular ? Number((9000 + (9000 * gstRate) / 100).toFixed(2)) : 9000 }],
+        status: 'Paid',
+        notes: 'Warranty card handed over at delivery.',
+    };
+    return normalizeInvoiceDocumentFromTransaction(sampleTx, firm);
+}
+
+export function buildSampleServiceReceiptDocument(firm: Firm): InvoiceDocumentData {
+    const sampleJob: ServiceJob = {
+        id: 'SRV-2026-089',
+        customerName: 'Rajesh Kumar',
+        customerPhone: '+91 98765 00123',
+        vehicleDetails: 'Honda Activa 6G • DL 04 SB 7731',
+        issueDescription: 'Deep Discharge Battery Charging & Specific Gravity Test',
+        receivedDate: new Date().toISOString(),
+        status: 'Completed' as ServiceJob['status'],
+        chargeAmount: 350,
+        notes: 'Gravity restored to 1.260 across all cells.',
+        priority: 'Medium',
+    };
+    return normalizeInvoiceDocumentFromServiceJob(sampleJob, firm);
+}
+
+export function buildUpiPaymentUri(firm: Firm, amount: number, reference: string): string | null {
+    const upiId = firm.financials.upiId?.trim();
+    if (!upiId || amount <= 0) return null;
+    const name = encodeURIComponent(firm.shopDetails.name || 'Merchant');
+    const note = encodeURIComponent(`Invoice ${reference}`);
+    return `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${name}&am=${amount.toFixed(2)}&tn=${note}`;
+}
+
+export async function generateUpiQrDataUrl(upiUri: string): Promise<string> {
+    return QRCode.toDataURL(upiUri, {
+        width: 180,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+    });
+}
+
+/**
+ * Formats currency values safely for built-in jsPDF WinAnsi fonts (Helvetica).
+ * The standard Helvetica font lacks the Unicode Rupee glyph (₹ / U+20B9),
+ * so we cleanly fall back to "Rs. " for INR while preserving ASCII symbols.
+ */
+export function formatPdfCurrency(amount: number, currencySymbol = '₹'): string {
+    const safePrefix = currencySymbol === '₹' || /[^\x20-\x7E]/.test(currencySymbol)
+        ? 'Rs. '
+        : currencySymbol;
+    const abs = Math.abs(amount);
+    const formatted = abs.toLocaleString('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+    return amount < 0 ? `-${safePrefix}${formatted}` : `${safePrefix}${formatted}`;
+}
+
+/**
+ * Replaces characters unsupported by standard PDF WinAnsi encoding
+ * so jsPDF never emits garbled symbols.
+ */
+export function sanitizePdfText(text: string): string {
+    return text
+        .replace(/₹/g, 'Rs. ')
+        .replace(/[–—]/g, '-')
+        .replace(/[‘’]/g, "'")
+        .replace(/[“”]/g, '"')
+        .replace(/•/g, '-')
+        .replace(/×/g, 'x')
+        .replace(/[^\x09\x0A\x0D\x20-\xFF]/g, '');
+}
+
+const DYNAMIC_PRINT_STYLE_ID = 'saledge-dynamic-print-page';
+
+export function applyDynamicPrintPageStyle(paperSize: InvoicePaperSize): void {
+    if (typeof document === 'undefined') return;
+    const meta = PAPER_SIZE_META[paperSize];
+    let styleEl = document.getElementById(DYNAMIC_PRINT_STYLE_ID) as HTMLStyleElement | null;
+    if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = DYNAMIC_PRINT_STYLE_ID;
+        document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = `@media print {
+  @page {
+    size: ${meta.cssPageSize};
+    margin: ${meta.cssPageMargin};
+  }
+  #receipt-content {
+    width: ${meta.isThermal ? `${meta.widthMm}mm` : '100%'} !important;
+    max-width: ${meta.isThermal ? `${meta.widthMm}mm` : '100%'} !important;
+    margin: 0 auto !important;
+  }
+}`;
+}
+
+export function removeDynamicPrintPageStyle(): void {
+    if (typeof document === 'undefined') return;
+    const styleEl = document.getElementById(DYNAMIC_PRINT_STYLE_ID);
+    if (styleEl) {
+        styleEl.remove();
+    }
+}
