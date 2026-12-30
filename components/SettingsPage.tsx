@@ -722,6 +722,22 @@ export const SettingsPage: React.FC = () => {
                                                     ) : null}
                                                 </div>
                                             </FormField>
+                                            <FormField label="Cloud Failover">
+                                                <div className="space-y-1">
+                                                    <label className="inline-flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={aiSettings.allowCloudFallback === true}
+                                                            onChange={e => updateAiSettings({ allowCloudFallback: e.target.checked })}
+                                                            className="h-4 w-4 rounded border-border-color text-brand-red focus:ring-brand-red"
+                                                        />
+                                                        Allow Gemini cloud failover when Ollama is unavailable
+                                                    </label>
+                                                    <p className="text-xs text-text-muted">
+                                                        Opt-in only. Uses the server-side Gemini API key if local Ollama fails; leave unchecked to keep all shop data strictly local.
+                                                    </p>
+                                                </div>
+                                            </FormField>
                                         </>
                                     )}
                                 </CollapsibleDisclosure>
