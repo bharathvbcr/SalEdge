@@ -48,6 +48,7 @@
     ".tsbuild",
     "server",
     "tests",
+    "utils/gstCompliance.ts",
     "src-tauri/**/target/**"
   ],
   "references": [
