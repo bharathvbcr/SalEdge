@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { IconTrash, IconChevronDown, IconAlertTriangle } from '../icons.tsx';
 import { CartItem } from './types.ts';
 import { FormField, FormInput } from '../FormField.tsx';
+import { useTerminology } from '../../context/TerminologyContext.tsx';
 
 export const CartItemCard: React.FC<{
     item: CartItem;
@@ -13,6 +14,7 @@ export const CartItemCard: React.FC<{
     showValidation: boolean;
     isReturnMode: boolean;
 }> = ({ item, onUpdate, onRemove, currencySymbol, gstRate, readOnly, showValidation, isReturnMode }) => {
+    const { formatTechnology } = useTerminology();
     const serialsEntered = useMemo(() => item.serialNumbers.filter(s => s.trim() !== '').length, [item.serialNumbers]);
     const hasSerialError = showValidation && !item.isCustom && item.serialNumbers.some(s => !s.trim());
 
@@ -61,7 +63,7 @@ export const CartItemCard: React.FC<{
                                 <>
                                     <input type="text" placeholder="Capacity (e.g. 150Ah)" value={item.specifications?.capacity || ''} onChange={e => handleSpecChange('capacity', e.target.value)} className="form-input py-0.5 px-2 w-32 text-xs" />
                                     <select value={item.specifications?.technology || ''} onChange={e => handleSpecChange('technology', e.target.value)} className="form-input py-0.5 px-2 w-auto text-xs">
-                                        <option value="">Tech</option><option value="Tubular">Tubular</option><option value="Flat Plate">Flat Plate</option><option value="SMF">SMF</option><option value="Gel">Gel</option><option value="Lithium">Lithium</option>
+                                        <option value="">Tech</option><option value="Tubular">Tubular</option><option value="Flat Plate">Flat Plate</option><option value="SMF">{formatTechnology('SMF')}</option><option value="Gel">Gel</option><option value="Lithium">Lithium</option>
                                     </select>
                                     <select value={item.specifications?.cRating || ''} onChange={e => handleSpecChange('cRating', e.target.value)} className="form-input py-0.5 px-2 w-auto text-xs">
                                         <option value="">Rating</option><option value="C10">C10 (Solar)</option><option value="C20">C20 (Inv)</option><option value="C5">C5</option>
@@ -70,7 +72,7 @@ export const CartItemCard: React.FC<{
                             ) : (
                                 <>
                                     {item.specifications?.capacity && <span className="badge badge-blue">{item.specifications.capacity}</span>}
-                                    {item.specifications?.technology && <span className="badge bg-bg-tertiary text-text-secondary">{item.specifications.technology}</span>}
+                                    {item.specifications?.technology && <span className="badge bg-bg-tertiary text-text-secondary">{formatTechnology(item.specifications.technology)}</span>}
                                     {item.specifications?.cRating && item.specifications.cRating !== 'N/A' && <span className="badge badge-yellow font-semibold">{item.specifications.cRating}</span>}
                                 </>
                             )}

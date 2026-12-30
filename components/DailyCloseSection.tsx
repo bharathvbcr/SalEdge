@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
 import { IconCalendar, IconLock } from './icons.tsx';
@@ -30,6 +31,7 @@ type DailyCloseSectionProps = {
 export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter }) => {
     const { transactions, expenses, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
     const { defaultFirm } = useConfig();
+    const { t } = useTerminology();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
 
     const todayKey = toDateKey(new Date());
@@ -171,7 +173,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
             </div>
 
             <p className="text-xs text-text-muted mb-4">
-                Expected cash = cash received (sales, udhaar receipts) minus cash expenses, adjusted for bank deposits/withdrawals (Contra).
+                {t('dailyCloseFormula')}
             </p>
 
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">

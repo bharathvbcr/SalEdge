@@ -10,6 +10,7 @@ import { COMMON_HSN_CODES, DEFAULT_BATTERY_HSN } from '../indianGST.ts';
 import { EmptyState } from './EmptyState.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { StockAdjustmentModal } from './StockAdjustmentModal.tsx';
 import { InventoryHistoryModal } from './InventoryHistoryModal.tsx';
 import { SuppliersView } from './SuppliersPage.tsx';
@@ -36,6 +37,7 @@ const ProductFormModal: React.FC<{
     onClose: () => void;
 }> = ({ product, onSave, onClose }) => {
     const { config } = useConfig();
+    const { t, subtitle, formatTechnology } = useTerminology();
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : ['Inverter', '2-Wheeler', '3-Wheeler', '4-Wheeler', 'Truck', 'Generator', 'Solar', 'E-Rickshaw', 'Other'];
@@ -43,6 +45,7 @@ const ProductFormModal: React.FC<{
     const {
         register,
         handleSubmit,
+        watch,
         formState: { errors },
     } = useForm<ProductFormValues>({
         resolver: zodResolver(productFormSchema),
@@ -83,6 +86,7 @@ const ProductFormModal: React.FC<{
         onSave(product ? { ...saveData, id: product.id } : saveData);
     };
 
+    const selectedTechnology = watch('technology');
     const categories = productCategories;
     const technologies = ['Tubular', 'Flat Plate', 'SMF', 'Gel', 'Lithium'];
     const cRatings = ['C20', 'C10', 'C5', 'N/A'];
@@ -109,7 +113,7 @@ const ProductFormModal: React.FC<{
                         <FormField label="Barcode / SKU (optional)" error={errors.barcode?.message}>
                             <FormInput type="text" placeholder="Product-level barcode for scanning" {...register('barcode')} className="form-input font-mono" />
                         </FormField>
-                        <FormField label="HSN Code" error={errors.hsnCode?.message}>
+                        <FormField label={t('hsnCodeLabel')} hint={subtitle('hsnCodeLabel')} error={errors.hsnCode?.message}>
                             <FormInput
                                 type="text"
                                 list="common-hsn-codes"
@@ -128,12 +132,12 @@ const ProductFormModal: React.FC<{
                      <div className="space-y-4 pt-4 mt-4 border-t border-border-color">
                         <h4 className="text-base font-semibold text-text-primary">Technical Specs</h4>
                         <div className="grid grid-cols-2 gap-4">
-                            <FormField label="Technology" error={errors.technology?.message}>
+                            <FormField label="Technology" hint={selectedTechnology === 'SMF' ? subtitle('smf') : undefined} error={errors.technology?.message}>
                                 <FormSelect {...register('technology')} className="form-input">
-                                    {technologies.map(t => <option key={t} value={t}>{t}</option>)}
+                                    {technologies.map(tech => <option key={tech} value={tech}>{formatTechnology(tech)}</option>)}
                                 </FormSelect>
                             </FormField>
-                             <FormField label="C-Rating (Solar)" error={errors.cRating?.message}>
+                             <FormField label={t('cRatingSolarLabel')} hint={subtitle('cRatingSolarLabel')} error={errors.cRating?.message}>
                                 <FormSelect {...register('cRating')} className="form-input">
                                     {cRatings.map(r => <option key={r} value={r}>{r}</option>)}
                                 </FormSelect>
@@ -156,7 +160,7 @@ const ProductFormModal: React.FC<{
                             <FormField label="Free Replacement (Months)" error={errors.defaultGuaranteeMonths?.message}>
                                 <FormInput type="number" placeholder="0" {...register('defaultGuaranteeMonths')} className="form-input" min="0" />
                             </FormField>
-                            <FormField label="Pro-rata Warranty (Months)" error={errors.defaultWarrantyMonths?.message}>
+                            <FormField label={t('proRataWarrantyMonths')} hint={subtitle('proRataWarrantyMonths')} error={errors.defaultWarrantyMonths?.message}>
                                 <FormInput type="number" placeholder="0" {...register('defaultWarrantyMonths')} className="form-input" min="0" />
                             </FormField>
                         </div>
@@ -199,6 +203,7 @@ export const InventoryPage: React.FC = () => {
     const { productTypes, addProductType, updateProductType, deleteProductType } = useMasterData();
     const { config } = useConfig();
     const { userRole } = useAuth();
+    const { formatTechnology } = useTerminology();
     
     const defaultFirm = config.firms.find(f => f.id === config.preferences.defaultFirmId) || config.firms[0];
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
@@ -513,7 +518,7 @@ export const InventoryPage: React.FC = () => {
                                             <td className="p-4"><span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs rounded-full">{p.category}</span></td>
                                             <td className="p-4 text-xs text-text-muted">
                                                 <div>{p.specifications.capacity} / {p.specifications.voltage}</div>
-                                                {p.specifications.technology && <div>{p.specifications.technology}</div>}
+                                                {p.specifications.technology && <div>{formatTechnology(p.specifications.technology)}</div>}
                                                 {p.specifications.cRating && p.specifications.cRating !== 'N/A' && <div className="font-semibold text-brand-red">{p.specifications.cRating}</div>}
                                             </td>
                                             {userRole === 'admin' && (

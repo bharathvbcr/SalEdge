@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { IconPlus, IconTrash, IconAlertTriangle } from '../icons.tsx';
 import { Payment, CustomerData, SaleTotals, PricingMode } from './types.ts';
 import { FormField, FormInput, FormTextarea } from '../FormField.tsx';
+import { useTerminology } from '../../context/TerminologyContext.tsx';
 
 interface LoyaltySettings {
     enabled: boolean;
@@ -63,6 +64,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     clubBuybackWithDiscount, setClubBuybackWithDiscount,
     validUntil = '', setValidUntil, showValidUntil = false,
 }) => {
+    const { t, subtitle } = useTerminology();
     const paymentDueDateRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -74,7 +76,6 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
             return () => clearTimeout(timer);
         }
     }, [focusField, onFocusHandled]);
-
     const {
         itemsTotal, buybackTotal, totalItemDiscount, subtotal, overallDiscountAmount,
         pointsDiscountValue, taxAmount, total, estimatedProfit, taxableAmount, combinedConcession,
@@ -159,14 +160,19 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                     </FormField>
                 )}
 
-                <div className="grid grid-cols-3 gap-2 items-center">
-                    <span className="font-medium text-text-secondary col-span-1">Tax Regime:</span>
-                    <div className="col-span-2 flex items-center justify-between px-3 py-2 rounded-lg bg-bg-tertiary border border-border-color text-sm">
-                        <span className="font-semibold text-text-primary">
-                            {taxRegime === 'Composition' ? 'Composition (Bill of Supply)' : 'Regular GST'}
-                        </span>
-                        <span className="text-[11px] text-text-muted">Locked to firm</span>
+                <div className="space-y-1">
+                    <div className="grid grid-cols-3 gap-2 items-center">
+                        <span className="font-medium text-text-secondary col-span-1">Tax Regime:</span>
+                        <div className="col-span-2 flex items-center justify-between px-3 py-2 rounded-lg bg-bg-tertiary border border-border-color text-sm">
+                            <span className="font-semibold text-text-primary">
+                                {taxRegime === 'Composition' ? `${t('taxRegimeComposition')} (Bill of Supply)` : 'Regular GST'}
+                            </span>
+                            <span className="text-[11px] text-text-muted">Locked to firm</span>
+                        </div>
                     </div>
+                    {taxRegime === 'Composition' && (
+                        <p className="text-xs text-text-muted md:pl-[33.333%]">{subtitle('taxRegimeComposition')}</p>
+                    )}
                 </div>
                 {showValidUntil && setValidUntil && !isReturnMode && (
                     <FormField
@@ -228,16 +234,19 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
             </div>
 
             <div className="space-y-2 text-right font-medium text-text-secondary pr-2">
-                <label className="flex items-center justify-end gap-2 text-sm text-text-muted cursor-pointer">
-                    <input
-                        type="checkbox"
-                        checked={clubBuybackWithDiscount}
-                        onChange={e => setClubBuybackWithDiscount(e.target.checked)}
-                        disabled={viewMode}
-                        className="rounded border-border-color"
-                    />
-                    Club buyback &amp; discount
-                </label>
+                <div className="text-right">
+                    <label className="inline-flex items-center justify-end gap-2 text-sm text-text-muted cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={clubBuybackWithDiscount}
+                            onChange={e => setClubBuybackWithDiscount(e.target.checked)}
+                            disabled={viewMode}
+                            className="rounded border-border-color"
+                        />
+                        {t('clubBuybackDiscount')}
+                    </label>
+                    <p className="text-[11px] text-text-muted mt-0.5">{subtitle('clubBuybackDiscount')}</p>
+                </div>
 
                 <div className="flex justify-between items-center">
                     <span className="text-text-muted">{taxRegime === 'Composition' ? 'Items Total:' : 'Items Total (Incl. GST):'}</span>
@@ -336,7 +345,11 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                         )}
                     </div>
                 ) : (
-                    <div className="pt-2 mt-2 border-t border-dashed border-border-color">
+                    <div className="pt-2 mt-2 border-t border-dashed border-border-color space-y-1">
+                        <div className="flex justify-between items-center text-sm">
+                            <span className="text-text-muted">{t('taxCompositionLine')}</span>
+                            <span>{currencySymbol}0.00</span>
+                        </div>
                         <p className="text-xs text-text-muted italic text-right">
                             Bill of Supply — Composition taxable person, not eligible to collect tax on supplies
                         </p>

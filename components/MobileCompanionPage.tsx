@@ -1045,7 +1045,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 {showSettings && (
                     <div className="mb-3 p-3 bg-bg-secondary rounded-lg border border-border-color space-y-2 text-sm">
                         <label className="flex items-center justify-between">
-                            <span>Continuous scan (Sale/Count/Add/Bill)</span>
+                            <span>Continuous scan (Sale/Count/Add/Vendor Bill)</span>
                             <input type="checkbox" checked={prefs.continuousScan} onChange={e => updatePrefs({ continuousScan: e.target.checked })} />
                         </label>
                         <label className="flex items-center justify-between">
@@ -1061,7 +1061,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
                     <ModeTab label="Scan" active={mode === 'scan'} onClick={() => switchMode('scan')} />
                     <ModeTab label="Sale" active={mode === 'sale'} onClick={() => switchMode('sale')} badge={saleQueue.length} />
-                    <ModeTab label="Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
+                    <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
                     <ModeTab label="Warranty" active={mode === 'warranty'} onClick={() => switchMode('warranty')} />
                     <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={addSessionCount || undefined} />
                     <ModeTab label="Count" active={mode === 'count'} onClick={() => switchMode('count')} badge={countRows.length} />
