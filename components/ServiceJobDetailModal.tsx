@@ -5,6 +5,7 @@ import { IconDownload, IconAlertTriangle } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { StandbyReturnInput, useAppData } from '../context/AppDataContext.tsx';
 import { generateWarrantyClaimPdf } from '../utils/warrantyClaimPdf.ts';
+import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { StandbyReturnModal } from './StandbyReturnModal.tsx';
 import {
@@ -54,6 +55,19 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
+        if (name === 'chargeAmount') {
+            const trimmed = value.trim();
+            if (trimmed === '') {
+                setFormData(prev => ({ ...prev, chargeAmount: undefined }));
+                return;
+            }
+            const parsed = Number(trimmed);
+            setFormData(prev => ({
+                ...prev,
+                chargeAmount: Number.isFinite(parsed) ? parsed : undefined,
+            }));
+            return;
+        }
         setFormData(prev => ({ ...prev, [name]: value }));
     };
 
@@ -145,7 +159,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                                 <option value="Medium">Medium</option>
                                 <option value="High">High</option>
                             </select>
-                            <input type="number" name="chargeAmount" value={formData.chargeAmount || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Charge Amount" />
+                            <input type="number" name="chargeAmount" min="0" value={formData.chargeAmount ?? ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Charge Amount" />
                             <div className="col-span-2 border-t border-border-color pt-3 mt-2 space-y-3">
                                 <p className="text-xs font-bold uppercase text-blue-600 dark:text-blue-400">Standby Battery (Loaner Pool)</p>
                                 {formData.standbyLoaner ? (
@@ -284,7 +298,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                             {renderField("Assigned To", formData.assignedTo)}
                              {renderField("Est. Completion", formData.estimatedCompletionDate ? new Date(formData.estimatedCompletionDate).toLocaleDateString() : 'N/A')}
                             <div className="col-span-2">{renderField("Issue", formData.issueDescription)}</div>
-                            {formData.chargeAmount && renderField("Charge Amount", `${defaultFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount}`)}
+                            {hasChargeAmount(formData.chargeAmount) && renderField("Charge Amount", `${defaultFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount}`)}
                             {formData.standbyLoaner ? (
                                 <div className="col-span-2 p-3 bg-status-blue-bg rounded-lg border border-status-blue-text/20 space-y-2">
                                     <div className="flex flex-wrap justify-between items-center gap-2">

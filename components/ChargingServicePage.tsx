@@ -18,6 +18,7 @@ import { consumeOpenServiceJobRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { hasActiveLoaner, isStandbyLoanerOverdue } from '../utils/standbyPool.ts';
+import { evaluateDeliveryGuards, hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
 export const ChargingServicePage: React.FC = () => {
     const { serviceJobs, standbyBatteries, addServiceJob, updateServiceJob, settleStandbyReturn } = useAppData();
@@ -87,15 +88,18 @@ export const ChargingServicePage: React.FC = () => {
 
     const handleUpdateStatus = (jobId: string, newStatus: ServiceJobStatus) => {
         const job = serviceJobs.find(j => j.id === jobId);
-        if (job) {
-            if (newStatus === ServiceJobStatus.COMPLETED && !job.chargeAmount) {
-                setJobToSetCharge(job); // Prompt for charge before marking as complete
-            } else if (newStatus === ServiceJobStatus.DELIVERED) {
-                handleDeliver(job);
-            } else {
-                updateServiceJob({ ...job, status: newStatus });
-            }
+        if (!job || job.status === newStatus) {
+            return;
         }
+        if (newStatus === ServiceJobStatus.DELIVERED) {
+            handleDeliver(job);
+            return;
+        }
+        if (newStatus === ServiceJobStatus.COMPLETED && !hasChargeAmount(job.chargeAmount)) {
+            setJobToSetCharge(job); // Prompt for charge before marking as complete
+            return;
+        }
+        updateServiceJob({ ...job, status: newStatus });
     };
 
     const handleSetChargeAndUpdate = (updatedJob: ServiceJob) => {
@@ -103,26 +107,63 @@ export const ChargingServicePage: React.FC = () => {
         setJobToSetCharge(null);
     };
 
-    const handleDeliver = (job: ServiceJob) => {
-        if (job.chargeAmount === undefined || job.chargeAmount === null) {
-            addToast('Please set a charge amount before delivering.', 'warning');
-            setJobToSetCharge(job);
-            return;
-        }
+    const handleDeliver = (
+        job: ServiceJob,
+        options?: { preserveEdits?: boolean; fallbackStatus?: ServiceJobStatus }
+    ) => {
+        const guard = evaluateDeliveryGuards(job);
+        const persistPendingEdits = () => {
+            if (!options?.preserveEdits) return job;
+            const preservedJob: ServiceJob = {
+                ...job,
+                status: options.fallbackStatus ?? ServiceJobStatus.COMPLETED,
+            };
+            updateServiceJob(preservedJob);
+            setJobToView(null);
+            return preservedJob;
+        };
 
-        if (job.standbyLoaner && hasActiveLoaner(job)) {
-            setStandbyReturnJob(job);
-            return;
-        }
-
-        if (job.loanerItemDetails && job.loanerStatus !== 'Returned') {
-            setLoanerConfirmJob(job);
-            return;
+        if (!guard.allowed) {
+            const pendingJob = persistPendingEdits();
+            if (guard.reason === 'missing_charge') {
+                addToast('Please set a charge amount before delivering.', 'warning');
+                setJobToSetCharge(pendingJob);
+                return;
+            }
+            if (guard.reason === 'loaner_unreturned') {
+                if (pendingJob.standbyLoaner && hasActiveLoaner(pendingJob)) {
+                    setStandbyReturnJob(pendingJob);
+                } else {
+                    setLoanerConfirmJob(pendingJob);
+                }
+                return;
+            }
         }
 
         const deliveredJob: ServiceJob = { ...job, status: ServiceJobStatus.DELIVERED };
         updateServiceJob(deliveredJob);
+        if (options?.preserveEdits) {
+            setJobToView(null);
+        }
         setJobToPrint(deliveredJob);
+    };
+
+    const handleModalUpdate = (updatedJob: ServiceJob) => {
+        const existingJob = serviceJobs.find(j => j.id === updatedJob.id) ?? jobToView;
+        const isTransitioningToDelivered =
+            updatedJob.status === ServiceJobStatus.DELIVERED &&
+            existingJob?.status !== ServiceJobStatus.DELIVERED;
+
+        if (isTransitioningToDelivered) {
+            handleDeliver(updatedJob, {
+                preserveEdits: true,
+                fallbackStatus: existingJob?.status ?? ServiceJobStatus.COMPLETED,
+            });
+            return;
+        }
+
+        updateServiceJob(updatedJob);
+        setJobToView(updatedJob);
     };
 
     const handleStandbyReturnDeliver = (input: StandbyReturnInput) => {
@@ -222,7 +263,7 @@ export const ChargingServicePage: React.FC = () => {
             {isAddModalOpen && <AddServiceJobModal onClose={() => setAddModalOpen(false)} onAdd={addServiceJob} />}
             {jobToSetCharge && <SetChargeModal job={jobToSetCharge} onClose={() => setJobToSetCharge(null)} onUpdate={handleSetChargeAndUpdate} />}
             {jobToPrint && <PrintReceiptModal job={jobToPrint} onClose={() => setJobToPrint(null)} />}
-            {jobToView && <ServiceJobDetailModal job={jobToView} onClose={() => setJobToView(null)} onUpdate={updateServiceJob} />}
+            {jobToView && <ServiceJobDetailModal job={jobToView} onClose={() => setJobToView(null)} onUpdate={handleModalUpdate} />}
             {standbyReturnJob && standbyReturnJob.standbyLoaner && (
                 <StandbyReturnModal
                     job={standbyReturnJob}
@@ -238,9 +279,13 @@ export const ChargingServicePage: React.FC = () => {
                     variant="default"
                     confirmText="Mark Returned & Deliver"
                     onConfirm={() => {
-                        const updated: ServiceJob = { ...loanerConfirmJob, status: ServiceJobStatus.DELIVERED, loanerStatus: 'Returned' };
-                        updateServiceJob(updated);
-                        setJobToPrint(updated);
+                        const deliveredJob: ServiceJob = {
+                            ...loanerConfirmJob,
+                            status: ServiceJobStatus.DELIVERED,
+                            loanerStatus: 'Returned',
+                        };
+                        updateServiceJob(deliveredJob);
+                        setJobToPrint(deliveredJob);
                         setLoanerConfirmJob(null);
                     }}
                     onCancel={() => setLoanerConfirmJob(null)}
