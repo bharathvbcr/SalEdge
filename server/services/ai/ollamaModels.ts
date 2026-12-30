@@ -34,6 +34,7 @@ export interface OllamaModelPreferences {
     baseUrl: string;
     visionModel?: string;
     textModel?: string;
+    timeoutMs?: number;
 }
 
 const CACHE_TTL_MS = 30_000;
@@ -87,16 +88,17 @@ export function isCompletionCapableModel(name: string, capabilities?: string[]):
     return !/\bembed(?:ding)?\b|minilm|nomic-embed|bge-|e5-|mxbai-embed/.test(lower);
 }
 
-export async function fetchOllamaModels(baseUrl: string): Promise<OllamaModelEntry[]> {
+export async function fetchOllamaModels(baseUrl: string, timeoutMs = 8000): Promise<OllamaModelEntry[]> {
     const normalized = await validateOllamaBaseUrl(baseUrl);
     const cached = cache.get(normalized);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
         return cached.models;
     }
 
+    const effectiveTimeout = Math.max(1, Math.min(timeoutMs, 8000));
     const res = await fetch(`${normalized}/api/tags`, {
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(effectiveTimeout),
     });
 
     if (!res.ok) {
@@ -208,7 +210,7 @@ export function resolveModelsFromList(
 }
 
 export async function resolveOllamaModels(prefs: OllamaModelPreferences): Promise<ResolvedOllamaModels> {
-    const entries = await fetchOllamaModels(prefs.baseUrl);
+    const entries = await fetchOllamaModels(prefs.baseUrl, prefs.timeoutMs);
     return resolveModelsFromList(entries, prefs);
 }
 
