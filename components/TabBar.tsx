@@ -1,24 +1,11 @@
 import React, { useRef } from 'react';
+import { getNextTabIndex } from '../utils/tabNavigation.ts';
+
+export { getNextTabIndex };
 
 export interface TabItem<T extends string> {
     id: T;
     label: React.ReactNode;
-}
-
-export function getNextTabIndex(currentIndex: number, key: string, count: number): number | null {
-    if (count <= 0) return null;
-    switch (key) {
-        case 'ArrowRight':
-            return (currentIndex + 1) % count;
-        case 'ArrowLeft':
-            return (currentIndex - 1 + count) % count;
-        case 'Home':
-            return 0;
-        case 'End':
-            return count - 1;
-        default:
-            return null;
-    }
 }
 
 interface TabBarProps<T extends string> {

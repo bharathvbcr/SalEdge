@@ -9,7 +9,7 @@ import {
     isTopOverlay,
     getOverlayStackSize,
 } from '../hooks/useOverlayDialog.ts';
-import { getNextTabIndex } from '../components/TabBar.tsx';
+import { getNextTabIndex } from '../utils/tabNavigation.ts';
 
 function walkTsx(dir: string): string[] {
     const out: string[] = [];
