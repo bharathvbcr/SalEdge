@@ -36,6 +36,7 @@ const LEGACY_COLLECTION_KEYS = new Set([
     'purchases',
     'purchaseInvoiceQueue',
     'paymentVouchers',
+    'heldBills',
     'productTypes',
     'suppliers',
     'customerProfiles',

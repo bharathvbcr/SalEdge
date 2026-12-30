@@ -132,6 +132,7 @@ export function provisionWorkspaceHandler(req: Request, res: Response): void {
         purchases: [],
         purchaseInvoiceQueue: [],
         paymentVouchers: [],
+        heldBills: [],
         productTypes: [],
         suppliers: [],
         customerProfiles: [],

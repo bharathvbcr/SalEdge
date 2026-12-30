@@ -217,6 +217,7 @@ export function buildDemoSeedData(): Record<string, unknown> {
         purchases: [],
         purchaseInvoiceQueue: [],
         paymentVouchers: [],
+        heldBills: [],
         dailyCloses: [],
         monthlyCloses: [],
         yearlyCloses: [],
