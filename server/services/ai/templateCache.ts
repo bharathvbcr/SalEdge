@@ -1,4 +1,4 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatAction, AiChatResult } from '../../../types.ts';
+import type { AiActionContext, AiBusinessSnapshot, AiChatAction, AiChatResult } from '../../../types.js';
 import { validateChatResponse } from './jsonUtils.js';
 import type { SemanticCacheDomain } from './ragChunks.js';
 

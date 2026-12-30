@@ -8,7 +8,7 @@ import type { AiActionContext, AiBusinessSnapshot } from '../types.ts';
 import { mapDataKeysToCacheDomains, buildChatRagChunks } from '../server/services/ai/ragChunks.ts';
 import { extractIntentTemplate, hydrateTemplate, type IntentTemplate } from '../server/services/ai/templateCache.ts';
 import { createOllamaProvider } from '../server/services/ai/ollamaProvider.ts';
-import { initDb, closeDb } from '../server/db.ts';
+import { initDb, closeDb, clearAllData } from '../server/db.ts';
 import {
     putDataHandler,
     bulkImportHandler,
@@ -240,6 +240,7 @@ describe('server/routes/data.ts write invalidation hooks', () => {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-cache-test-'));
         process.env.DATABASE_PATH = path.join(tmpDir, 'test.sqlite');
         initDb();
+        clearAllData();
         calls.length = 0;
         setSemanticInvalidateHook(async (req) => {
             calls.push(req);
@@ -248,6 +249,7 @@ describe('server/routes/data.ts write invalidation hooks', () => {
 
     afterEach(() => {
         setSemanticInvalidateHook(null);
+        clearAllData();
         closeDb();
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });

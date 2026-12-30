@@ -1,4 +1,4 @@
-import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
+import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
 
 export interface ResolvedAiSettings {
     enabled: boolean;
