@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './passwords.js';
-import type { InventoryItem, InventoryLog, ScrapItem, Transaction, WarrantyLog } from '../types.ts';
+import type { InventoryItem, InventoryLog, ScrapItem, Transaction, WarrantyLog } from '../types.js';
 import type {
     CommitTransactionConflictResponse,
     CommitTransactionRequest,
@@ -14,7 +14,7 @@ import type {
     PatchDataOptions,
     PatchDataResponse,
     TransactionCollections,
-} from '../utils/dataPatchTypes.ts';
+} from '../utils/dataPatchTypes.js';
 import {
     clampSerialStock,
     findDuplicateSerials,
@@ -22,8 +22,8 @@ import {
     isSerialTrackedItem,
     normalizeSerial,
     parseTransactionSerials,
-} from '../utils/serialNumbers.ts';
-import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+} from '../utils/serialNumbers.js';
+import { computeWarrantyEnds } from '../utils/warrantyDates.js';
 
 const DATA_DIR = process.env.BSMS_DATA_DIR
     ? path.resolve(process.env.BSMS_DATA_DIR)

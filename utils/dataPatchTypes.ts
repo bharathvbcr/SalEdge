@@ -1,4 +1,4 @@
-import type { InventoryItem, InventoryLog, ScrapItem, Transaction, WarrantyLog } from '../types.ts';
+import type { InventoryItem, InventoryLog, ScrapItem, Transaction, WarrantyLog } from '../types.js';
 
 export interface EntityPrecondition {
     /** Require the entity to exist (true) or not exist (false). */

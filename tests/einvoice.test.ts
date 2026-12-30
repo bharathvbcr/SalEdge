@@ -57,6 +57,12 @@ describe('generateEInvoice', () => {
         assert.ok(isValidIrn(result.irn));
         assert.match(result.ackNo, /^\d{1,15}$/);
     });
+
+    it('rejects Composition transactions in both mock and live modes', async () => {
+        const compTx = { ...baseTransaction, taxRegime: 'Composition' as const };
+        await assert.rejects(() => generateEInvoice(compTx, 'mock'), /Composition/i);
+        await assert.rejects(() => generateEInvoice(compTx, 'live'), /Composition/i);
+    });
 });
 
 describe('generateEWayBill', () => {
@@ -94,9 +100,15 @@ describe('applicability rules', () => {
         assert.equal(requiresEInvoice(b2c, true), false);
     });
 
-    it('e-way bill still keys on the ₹50k movement threshold for sales', () => {
+    it('Composition sales never require an IRN even for B2B with mandate on', () => {
+        const compB2B = { ...baseTransaction, taxRegime: 'Composition' as const };
+        assert.equal(requiresEInvoice(compB2B, true), false);
+    });
+
+    it('e-way bill still keys on the ₹50k movement threshold for sales (including Composition)', () => {
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 49999 }), false);
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 50000 }), true);
+        assert.equal(requiresEWayBill({ ...baseTransaction, taxRegime: 'Composition' as const, total: 50000 }), true);
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 99999, type: 'Return' as const }), false);
     });
 });
