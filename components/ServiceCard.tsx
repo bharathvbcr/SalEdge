@@ -4,6 +4,7 @@
 
 import React from 'react';
 import { ServiceJob, ServiceJobStatus } from '../types.ts';
+import { needsLoanerReturn } from '../utils/serviceJobGuards.ts';
 
 interface ServiceCardProps {
     job: ServiceJob;
@@ -60,7 +61,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onSetCharge, onDe
             {job.loanerItemDetails && (
                 <div className="mb-2 p-1.5 bg-blue-50 border border-blue-100 rounded text-xs">
                     <span className="font-semibold text-blue-800">Standby:</span> <span className="text-blue-700">{job.loanerItemDetails}</span>
-                    {job.status === ServiceJobStatus.COMPLETED && (
+                    {job.status === ServiceJobStatus.COMPLETED && needsLoanerReturn(job) && (
                         <div className="mt-1 text-red-600 font-bold animate-pulse">Ensure Return!</div>
                     )}
                 </div>

@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { InventoryItem, Transaction, ProductType } from '../types.ts';
-import { IconX, IconPrint } from './icons.tsx';
+import { IconX, IconPrint, IconAlertTriangle } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { inferSaleCategoryFromProduct, getCategorySectionLabels } from '../utils/saleCategory.ts';
@@ -13,7 +13,12 @@ import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { saveSaleDraft, loadValidatedSaleDraft, clearSaleDraft } from '../utils/saleDraft.ts';
 import { computeSaleTotals, computeBaseBeforeOverallDiscount, deriveOverallDiscountFromFinal } from '../utils/salePricing.ts';
-import { getGstRateForHsn, getStateCodeFromGSTIN, isInterstateTransaction } from '../indianGST.ts';
+import { getGstRateForHsn } from '../indianGST.ts';
+import {
+    resolveSupplyStateCodes,
+    validateTransactionGstCompliance,
+    findAlternativeRegularFirm,
+} from '../utils/gstCompliance.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { consumeSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
@@ -101,7 +106,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     }, [customerName, customerPhone, getCustomerProfile]);
     const [phoneError, setPhoneError] = useState('');
     const [showValidation, setShowValidation] = useState(false);
-    const [taxRegime, setTaxRegime] = useState<'Regular' | 'Composition'>(activeFirm?.financials.taxRegime ?? 'Regular');
+    const taxRegime: 'Regular' | 'Composition' = activeFirm?.financials.taxRegime ?? 'Regular';
     const [overallDiscount, setOverallDiscount] = useState({ type: 'percentage' as 'percentage' | 'fixed', value: 0 });
     const [finalPriceOverride, setFinalPriceOverride] = useState<number | null>(null);
     const [finalPriceLocked, setFinalPriceLocked] = useState(false);
@@ -141,8 +146,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             setVehicleNumber(sourceTransaction.vehicleNumber || '');
             setVehicleModel(sourceTransaction.vehicleModel || '');
             setSaleCategory(sourceTransaction.saleCategory || '');
+            setPlaceOfSupply(sourceTransaction.placeOfSupply || '');
             setAdditionalCharges(sourceTransaction.additionalCharges || { description: 'Installation / Service', amount: 0 });
-            setTaxRegime(sourceTransaction.taxRegime);
             setOverallDiscount(sourceTransaction.discount || { type: 'percentage', value: 0 });
 
             if (transactionToEdit) {
@@ -249,19 +254,39 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         }
     }, [isReturnMode]);
 
-    useEffect(() => {
-        if (activeFirm) setTaxRegime(activeFirm.financials.taxRegime);
-    }, [selectedFirmId, activeFirm]);
-
     const pointsRedemptionValue = loyaltySettings.enabled ? loyaltySettings.redemptionValue : 0;
 
-    // Place of supply: derived from buyer vs seller GSTIN state codes when
-    // both are known — drives CGST+SGST vs IGST everywhere downstream.
-    const interstateSale = useMemo(() => {
-        const buyerState = getStateCodeFromGSTIN(customerGst || '');
-        const sellerState = getStateCodeFromGSTIN(activeFirm?.shopDetails.gstin || '');
-        return !!(buyerState && sellerState && isInterstateTransaction(sellerState, buyerState));
-    }, [customerGst, activeFirm]);
+    // Place of supply: derived from seller GSTIN vs buyer GSTIN or Place of Supply.
+    const supplyStates = useMemo(
+        () => resolveSupplyStateCodes({
+            sellerGstin: activeFirm?.shopDetails.gstin,
+            customerGst,
+            placeOfSupply,
+        }),
+        [activeFirm?.shopDetails.gstin, customerGst, placeOfSupply]
+    );
+    const interstateSale = supplyStates.isInterstate;
+
+    const gstCompliance = useMemo(
+        () => validateTransactionGstCompliance(
+            {
+                firmId: selectedFirmId,
+                taxRegime,
+                customerGst,
+                placeOfSupply,
+                isInterstate: interstateSale,
+                type: isReturnMode ? 'Return' : 'Sale',
+                status: 'Paid',
+            },
+            activeFirm
+        ),
+        [selectedFirmId, taxRegime, customerGst, placeOfSupply, interstateSale, isReturnMode, activeFirm]
+    );
+
+    const alternativeRegularFirm = useMemo(
+        () => findAlternativeRegularFirm(config.firms, selectedFirmId),
+        [config.firms, selectedFirmId]
+    );
 
     const totals: SaleTotals = useMemo(() => computeSaleTotals({
         cart,
@@ -667,6 +692,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setPhoneError('Phone number must be 10 digits.'); return; }
         setPhoneError('');
         if (cart.length === 0 || !customerName) { addToast('Please add items to the cart and enter a customer name.', 'warning'); return; }
+        if (!gstCompliance.valid) {
+            addToast(gstCompliance.error || 'Transaction violates GST compliance rules.', 'error');
+            return;
+        }
 
         if (saveAs !== 'quotation' && !isReturnMode) {
             const invalidItems = cart.filter(item => !item.isCustom && !item.isBuyback && item.serialNumbers.some(s => !s.trim()));
@@ -727,7 +756,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxAmount: isReturn ? Math.abs(totals.taxAmount) : totals.taxAmount,
             total: isReturn ? Math.abs(total) : total,
             payments: finalPayments, status: finalStatus, notes,
-            placeOfSupply: interstateSale ? getStateCodeFromGSTIN(customerGst || '') || undefined : getStateCodeFromGSTIN(activeFirm.shopDetails.gstin || '') || undefined,
+            placeOfSupply: supplyStates.buyerStateCode || supplyStates.sellerStateCode || undefined,
             isInterstate: interstateSale,
             totalCgst: isReturn && totals.totalCgst != null ? Math.abs(totals.totalCgst) : totals.totalCgst,
             totalSgst: isReturn && totals.totalSgst != null ? Math.abs(totals.totalSgst) : totals.totalSgst,
@@ -827,7 +856,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             overallDiscount={overallDiscount} setOverallDiscount={handleOverallDiscountChange}
             pointsToRedeem={pointsToRedeem} setPointsToRedeem={setPointsToRedeem}
             selectedCustomerData={selectedCustomerData} loyaltySettings={loyaltySettings}
-            taxRegime={taxRegime} setTaxRegime={setTaxRegime} notes={notes} setNotes={setNotes}
+            taxRegime={taxRegime} notes={notes} setNotes={setNotes}
             payments={payments} onAddPayment={handleAddPayment} onRemovePayment={handleRemovePayment}
             onUpdatePayment={handleUpdatePayment} onSetFullPayment={handleSetFullPayment}
             paymentDueDate={paymentDueDate} setPaymentDueDate={setPaymentDueDate}
@@ -871,6 +900,29 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 </header>
 
                 <main className="flex-1 overflow-y-auto p-6 space-y-6">
+                    {!gstCompliance.valid && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 p-4 alert-panel-danger text-sm" role="alert">
+                            <div className="flex items-start gap-2.5">
+                                <IconAlertTriangle className="h-5 w-5 flex-shrink-0 mt-0.5" />
+                                <div>
+                                    <p className="font-semibold">GST Compliance Block</p>
+                                    <p className="mt-0.5">{gstCompliance.error}</p>
+                                </div>
+                            </div>
+                            {gstCompliance.code === 'INTERSTATE_COMPOSITION' && alternativeRegularFirm && !viewMode && !isReturnMode && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedFirmId(alternativeRegularFirm.id);
+                                        addToast(`Switched billing firm to ${alternativeRegularFirm.shopDetails.name} (Regular GST).`, 'info');
+                                    }}
+                                    className="btn-primary btn-sm whitespace-nowrap"
+                                >
+                                    Switch to {alternativeRegularFirm.shopDetails.name} (Regular GST)
+                                </button>
+                            )}
+                        </div>
+                    )}
                     <fieldset disabled={viewMode} className="contents group">
                         {useWizard && (
                             <SalesFormWizard step={wizardStep} onStepChange={goToStep} />
