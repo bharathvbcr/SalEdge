@@ -78,7 +78,7 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
 
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
-        (c) => { onSelectCustomer(c); resetHighlight(); }
+        (c) => { if (c) { onSelectCustomer(c); resetHighlight(); } }
     );
 
     const openInlineNewCustomer = (seedQuery?: string) => {
