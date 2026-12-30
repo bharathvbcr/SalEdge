@@ -13,6 +13,8 @@
     "tsBuildInfoFile": "./.tsbuild/shared.tsbuildinfo"
   },
   "files": [
-    "types.ts"
+    "types.ts",
+    "utils/transactionStatus.ts",
+    "utils/gstCompliance.ts"
   ]
 }
