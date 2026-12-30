@@ -6,9 +6,9 @@ import type {
     Purchase,
     Supplier,
     Transaction,
-} from '../../../types.ts';
-import { buildAiBusinessSnapshot } from '../../../utils/aiBusinessSnapshot.ts';
-import type { ReportPeriod } from '../../../utils/reportPeriods.ts';
+} from '../../../types.js';
+import { buildAiBusinessSnapshot } from '../../../utils/aiBusinessSnapshot.js';
+import type { ReportPeriod } from '../../../utils/reportPeriods.js';
 import { getData } from '../../db.js';
 import { parseReferenceDateKey } from './periodParser.js';
 

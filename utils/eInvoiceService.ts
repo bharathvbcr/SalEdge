@@ -1,5 +1,6 @@
 import { Transaction } from '../types.ts';
 import { api } from './api.ts';
+import { isEInvoiceEligible, isEInvoiceRequired } from './gstCompliance.ts';
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
@@ -60,6 +61,10 @@ export async function generateEInvoice(
     transaction: Transaction,
     mode: EInvoiceMode = 'mock'
 ): Promise<EInvoiceGenerateResult> {
+    if (!isEInvoiceEligible(transaction)) {
+        throw new Error('E-Invoice (IRN) is not applicable for Composition scheme supplies or non-sale documents.');
+    }
+
     if (mode === 'live') {
         const result = await api.generateEInvoiceProxy(transaction);
         if (!isValidIrn(result.irn)) throw new Error('GSP returned invalid IRN format');
@@ -110,7 +115,7 @@ export async function generateEWayBill(
  * mandate-covered firm needs an IRN.
  */
 export function requiresEInvoice(transaction: Transaction, mandateApplied = false): boolean {
-    return !!(mandateApplied && transaction.customerGst);
+    return isEInvoiceRequired(transaction, mandateApplied);
 }
 
 export function requiresEWayBill(transaction: Transaction): boolean {

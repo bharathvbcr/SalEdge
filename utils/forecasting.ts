@@ -1,5 +1,5 @@
-import { Transaction } from '../types.ts';
-import { toDateKeyLocal } from './localDate.ts';
+import { Transaction } from '../types.js';
+import { toDateKeyLocal } from './localDate.js';
 
 export type MonthlySalesRow = {
     month: string; // YYYY-MM

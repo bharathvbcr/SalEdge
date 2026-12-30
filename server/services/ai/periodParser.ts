@@ -1,4 +1,4 @@
-import { REPORT_PERIOD_LABELS, type ReportPeriod } from '../../../utils/reportPeriods.ts';
+import { REPORT_PERIOD_LABELS, type ReportPeriod } from '../../../utils/reportPeriods.js';
 
 const VALID_REPORT_PERIODS = new Set<string>(Object.keys(REPORT_PERIOD_LABELS));
 

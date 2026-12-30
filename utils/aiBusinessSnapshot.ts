@@ -1,12 +1,12 @@
-import type { AiBusinessSnapshot, Expense, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.ts';
-import { computeMomGrowth, computeMonthlySales } from './forecasting.ts';
+import type { AiBusinessSnapshot, Expense, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
+import { computeMomGrowth, computeMonthlySales } from './forecasting.js';
 import {
     computePayablesAging,
     computeProfitLoss,
     computeReceivablesAging,
     computeSlowMovingStock,
     getUpcomingDues,
-} from './reports.ts';
+} from './reports.js';
 import {
     filterByDateRange,
     getReportDateRange,
@@ -14,7 +14,7 @@ import {
     startOfDay,
     toDateKey,
     type ReportPeriod,
-} from './reportPeriods.ts';
+} from './reportPeriods.js';
 
 export type AiSnapshotPeriod = ReportPeriod;
 

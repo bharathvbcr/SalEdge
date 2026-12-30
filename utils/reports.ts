@@ -1,5 +1,5 @@
-import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
-import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.ts';
+import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.js';
+import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.js';
 
 export type AgingBucket = {
     count: number;

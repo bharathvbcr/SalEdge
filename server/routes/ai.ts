@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
-import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, PurchaseExtractionResult } from '../../types.ts';
-import type { ReportPeriod } from '../../utils/reportPeriods.ts';
+import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, PurchaseExtractionResult } from '../../types.js';
+import type { ReportPeriod } from '../../utils/reportPeriods.js';
 import {
     buildServerAiBusinessSnapshot,
     clearOllamaModelCache,
