@@ -6,6 +6,7 @@ import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getWarrantyStatus as getWarrantyStatusFull } from '../utils/warrantyLookup.ts';
+import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
 const StatCard: React.FC<{ label: string; value: string; color?: string }> = ({ label, value, color = 'text-text-primary' }) => (
     <div className="bg-bg-tertiary p-3 rounded-lg text-center">
@@ -279,7 +280,7 @@ export const CustomerDetailModal: React.FC<{
                                         <p className="font-medium text-text-primary line-clamp-1">{j.issueDescription}</p>
                                     </div>
                                     <div className="text-right">
-                                        <p className="font-semibold text-text-primary">{j.chargeAmount ? `${defaultFirm?.financials.currencySymbol || '₹'}${j.chargeAmount.toLocaleString()}`: 'N/A'}</p>
+                                        <p className="font-semibold text-text-primary">{hasChargeAmount(j.chargeAmount) ? `${defaultFirm?.financials.currencySymbol || '₹'}${j.chargeAmount.toLocaleString()}` : 'N/A'}</p>
                                         <p className={`px-2 py-0.5 text-xs font-bold rounded-full inline-block mt-1 ${
                                             j.status === ServiceJobStatus.DELIVERED ? 'bg-status-green-bg text-status-green-text' :
                                             j.status === ServiceJobStatus.COMPLETED ? 'bg-status-blue-bg text-status-blue-text' :
