@@ -626,7 +626,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 warrantyPeriodMonths: pt?.defaultWarrantyMonths ?? 0,
             });
         }
-        const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
+        const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
         const totals = computeSaleTotals({
             cart,
@@ -697,7 +697,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             return;
         }
 
-        const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
+        const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
         const totals = computeSaleTotals({
             cart,
