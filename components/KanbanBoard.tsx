@@ -20,11 +20,12 @@ const KanbanColumn: React.FC<{
     title: string;
     status?: ServiceJobStatus;
     jobs: ServiceJob[];
+    onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
     onDrop?: (e: React.DragEvent, status: ServiceJobStatus) => void;
-}> = ({ title, status, jobs, onSetCharge, onDeliver, onViewDetails, onDrop }) => {
+}> = ({ title, status, jobs, onStatusChange, onSetCharge, onDeliver, onViewDetails, onDrop }) => {
     const [isDragOver, setIsDragOver] = useState(false);
     const canDrop = Boolean(status && onDrop);
 
@@ -62,6 +63,7 @@ const KanbanColumn: React.FC<{
                     <ServiceCard 
                         key={job.id} 
                         job={job} 
+                        onStatusChange={onStatusChange}
                         onSetCharge={onSetCharge}
                         onDeliver={onDeliver}
                         onViewDetails={onViewDetails}
@@ -96,6 +98,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '
                     title={col.title}
                     status={col.status}
                     jobs={grouped.byStatus[col.status]}
+                    onStatusChange={onStatusChange}
                     onSetCharge={onSetCharge}
                     onDeliver={onDeliver}
                     onViewDetails={onViewDetails}
@@ -107,6 +110,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '
                     key="__unknown__"
                     title="Other Status"
                     jobs={grouped.unknown}
+                    onStatusChange={onStatusChange}
                     onSetCharge={onSetCharge}
                     onDeliver={onDeliver}
                     onViewDetails={onViewDetails}
