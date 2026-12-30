@@ -1,6 +1,7 @@
 import { Transaction } from '../types.ts';
 import { api } from './api.ts';
 import { isEInvoiceEligible, isEInvoiceRequired } from './gstCompliance.ts';
+import { isNonSaleStatus } from './transactionStatus.ts';
 
 export { isEInvoiceEligible };
 
@@ -125,7 +126,7 @@ export function requiresEInvoice(transaction: Transaction, mandateApplied = fals
  * consignment value is at least ₹50,000 or the movement is interstate.
  */
 export function requiresEWayBill(transaction: Transaction): boolean {
-    if (transaction.status === 'Quotation') return false;
+    if (isNonSaleStatus(transaction.status)) return false;
     if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
     return Math.abs(transaction.total) >= 50000 || Boolean(transaction.isInterstate);
 }

@@ -1,4 +1,5 @@
 import type { Firm, Transaction } from '../types.js';
+import { isNonSaleStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
@@ -84,7 +85,7 @@ export function isInterstateCompositionSupply(params: {
 export function isBillOfSupply(
     transaction: Pick<Transaction, 'taxRegime' | 'status'>
 ): boolean {
-    return transaction.status !== 'Quotation' && transaction.taxRegime === 'Composition';
+    return !isNonSaleStatus(transaction.status) && transaction.taxRegime === 'Composition';
 }
 
 /**
@@ -93,7 +94,7 @@ export function isBillOfSupply(
 export function getReceiptDocumentTitle(
     transaction: Pick<Transaction, 'taxRegime' | 'status'>
 ): 'Quotation' | 'Bill of Supply' | 'Tax Invoice' {
-    if (transaction.status === 'Quotation') return 'Quotation';
+    if (isNonSaleStatus(transaction.status)) return 'Quotation';
     if (transaction.taxRegime === 'Composition') return 'Bill of Supply';
     return 'Tax Invoice';
 }
@@ -106,7 +107,7 @@ export function getReceiptDocumentTitle(
 export function isEInvoiceEligible(
     transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status' | 'customerGst'>
 ): boolean {
-    if (transaction.status === 'Quotation') return false;
+    if (isNonSaleStatus(transaction.status)) return false;
     if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
     if (transaction.taxRegime !== 'Regular') return false;
     return Boolean(transaction.customerGst?.trim());

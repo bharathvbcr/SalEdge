@@ -9,6 +9,7 @@ import { SearchInput } from './SearchInput.tsx';
 import { IconBox, IconChevronUp, IconChevronDown, IconPrint, IconTrash } from './icons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { getEffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 
 type SortKey = keyof Transaction;
 
@@ -35,6 +36,8 @@ interface TransactionsLogProps {
     onTodayFilter?: () => void;
     logMode?: 'sales' | 'quotations' | 'returns';
     onConvertQuotation?: (transaction: Transaction) => void;
+    onReviseQuotation?: (transaction: Transaction) => void;
+    onViewLinkedInvoice?: (transactionId: string) => void;
 }
 
 export const TransactionsLog: React.FC<TransactionsLogProps> = ({
@@ -60,6 +63,8 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
     onTodayFilter,
     logMode = 'sales',
     onConvertQuotation,
+    onReviseQuotation,
+    onViewLinkedInvoice,
 }) => {
     const { config } = useConfig();
     const { userRole } = useAuth();
@@ -126,16 +131,28 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                             <SortableHeader sortKey="saleCategory">Category</SortableHeader>
                             <SortableHeader sortKey="total" align="right">Amount</SortableHeader>
                             <SortableHeader sortKey="status" align="center">Status</SortableHeader>
-                            <th scope="col" className="text-center">Compliance</th>
+                            <th scope="col" className="text-center">{logMode === 'quotations' ? 'Valid Until' : 'Compliance'}</th>
                             <th scope="col" className="text-center">Action</th>
                         </tr>
                     </thead>
                     <tbody>
                         {transactions.length > 0 ? transactions.map(t => {
                             const firm = config.firms.find(f => f.id === t.firmId);
+                            const quoteStatus = logMode === 'quotations' ? getEffectiveQuotationStatus(t) : null;
+                            const displayStatus = quoteStatus ?? t.status;
+                            const statusBadgeClass = displayStatus === 'Paid' || displayStatus === 'Converted'
+                                ? 'badge-green'
+                                : displayStatus === 'Due' || displayStatus === 'Expired'
+                                    ? 'badge-red'
+                                    : 'badge-yellow';
                             return (
                                 <tr key={t.id}>
-                                    <td className="font-mono font-medium text-text-primary text-xs">{t.invoiceNumber || t.id}</td>
+                                    <td className="font-mono font-medium text-text-primary text-xs">
+                                        <div>{t.invoiceNumber || t.id}</div>
+                                        {logMode === 'quotations' && t.revisedFromTransactionId && (
+                                            <div className="text-[10px] text-text-muted">Rev. of {t.revisedFromTransactionId}</div>
+                                        )}
+                                    </td>
                                     <td className="whitespace-nowrap">{new Date(t.date).toLocaleDateString()}</td>
                                     <td className="font-medium text-text-primary">{t.customerName}</td>
                                     <td>
@@ -147,12 +164,32 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                     </td>
                                     <td className="text-right font-semibold text-text-primary whitespace-nowrap">{firm?.financials.currencySymbol || '₹'}{t.total.toFixed(2)}</td>
                                     <td className="text-center">
-                                        <span className={`badge ${t.status === 'Paid' ? 'badge-green' : t.status === 'Due' ? 'badge-red' : 'badge-yellow'}`}>
-                                            {t.status}
+                                        <span className={`badge ${statusBadgeClass}`}>
+                                            {displayStatus}
                                         </span>
                                     </td>
                                     <td className="text-center text-xs">
-                                        {(() => {
+                                        {logMode === 'quotations' ? (
+                                            <div className="flex flex-col items-center gap-0.5">
+                                                {t.validUntil ? (
+                                                    <span className={quoteStatus === 'Expired' ? 'text-negative font-semibold' : 'text-text-secondary'}>
+                                                        {new Date(`${t.validUntil.slice(0, 10)}T00:00:00`).toLocaleDateString()}
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-text-muted">—</span>
+                                                )}
+                                                {t.convertedToTransactionId && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onViewLinkedInvoice?.(t.convertedToTransactionId!)}
+                                                        className="text-[10px] font-mono text-green-600 hover:underline"
+                                                        title={`View linked invoice ${t.convertedToTransactionId}`}
+                                                    >
+                                                        → {t.convertedToTransactionId}
+                                                    </button>
+                                                )}
+                                            </div>
+                                        ) : (() => {
                                             const hasLiveIrn = t.eInvoiceStatus === 'Generated' && Boolean(t.eInvoiceIrn);
                                             const hasMockIrn = t.eInvoiceStatus === 'MockGenerated' && Boolean(t.eInvoiceIrn);
                                             const hasLiveEwb = t.eWayBillStatus === 'Generated' && Boolean(t.eWayBillNo);
@@ -194,25 +231,35 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                             );
                                         })()}
                                     </td>
-                                    <td className="text-center">
-                                        <div className="flex justify-center items-center gap-1">
-                                            <button onClick={() => onViewReceipt(t)} title="View Receipt" className="btn-icon" aria-label="View receipt">
-                                                <IconPrint className="w-5 h-5" />
+                                    <td className="text-right">
+                                        <div className="flex flex-wrap justify-end items-center gap-1">
+                                            <button onClick={() => onViewReceipt(t)} title="View Receipt" className="btn-icon !p-1.5" aria-label="View receipt">
+                                                <IconPrint className="w-4 h-4" />
                                             </button>
-                                            <button onClick={() => onViewDetails(t)} className="btn-link text-sm px-2 py-1">
+                                            <button onClick={() => onViewDetails(t)} className="btn-link text-xs px-1.5 py-1 whitespace-nowrap">
                                                 Details
                                             </button>
-                                            {logMode === 'quotations' && onConvertQuotation && (
+                                            {logMode === 'quotations' && quoteStatus === 'Open' && onConvertQuotation && (
                                                 <button
+                                                    type="button"
                                                     onClick={() => onConvertQuotation(t)}
-                                                    className="btn-success btn-sm whitespace-nowrap"
+                                                    className="btn-success btn-sm !px-2 !py-1 text-xs whitespace-nowrap"
                                                 >
                                                     Convert
                                                 </button>
                                             )}
+                                            {logMode === 'quotations' && onReviseQuotation && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onReviseQuotation(t)}
+                                                    className="btn-secondary btn-sm !px-2 !py-1 text-xs whitespace-nowrap"
+                                                >
+                                                    Revise
+                                                </button>
+                                            )}
                                             {userRole === 'admin' && onDelete && (
-                                                <button onClick={() => onDelete(t)} title="Delete" className="btn-icon text-red-500 hover:text-red-700" aria-label="Delete transaction">
-                                                    <IconTrash className="w-5 h-5" />
+                                                <button onClick={() => onDelete(t)} title="Delete" className="btn-icon !p-1.5 text-red-500 hover:text-red-700" aria-label="Delete transaction">
+                                                    <IconTrash className="w-4 h-4" />
                                                 </button>
                                             )}
                                         </div>
