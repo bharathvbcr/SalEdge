@@ -145,10 +145,10 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
     }
 
     it('forwards intent, ordered messages, and response_format to POST /v1/query', async () => {
-        let captured: Record<string, unknown> | null = null;
+        const capturedPayloads: Record<string, unknown>[] = [];
         const url = await startMockServer((req, body) => {
             assert.equal(req.url, '/v1/query');
-            captured = JSON.parse(body) as Record<string, unknown>;
+            capturedPayloads.push(JSON.parse(body) as Record<string, unknown>);
             return {
                 json: {
                     response: '{"reply":"ok"}',
@@ -170,6 +170,7 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
             rag_chunks: [],
         });
 
+        const captured = capturedPayloads[0];
         assert.ok(captured);
         assert.equal(captured.intent, 'chat_action');
         assert.equal(captured.response_format, 'json');
@@ -177,9 +178,9 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
     });
 
     it('sends insights intent, all 6 snapshot chunks, and response_format json from generateInsights', async () => {
-        let capturedSemantic: Record<string, unknown> | null = null;
+        const capturedSemanticPayloads: Record<string, unknown>[] = [];
         const semanticUrl = await startMockServer((_req, body) => {
-            capturedSemantic = JSON.parse(body) as Record<string, unknown>;
+            capturedSemanticPayloads.push(JSON.parse(body) as Record<string, unknown>);
             return {
                 json: {
                     response: JSON.stringify({
@@ -219,6 +220,7 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
         const insights = await provider.generateInsights(SAMPLE_SNAPSHOT, 'Last 30 Days');
 
         assert.equal(insights.highlights.length, 1);
+        const capturedSemantic = capturedSemanticPayloads[0];
         assert.ok(capturedSemantic);
         assert.equal(capturedSemantic.intent, 'insights');
         assert.equal(capturedSemantic.response_format, 'json');
@@ -227,10 +229,10 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
     });
 
     it('sends explicit chat intent, ordered prior messages, compact action chunk, and falls back to direct Ollama on failure', async () => {
-        let capturedSemantic: Record<string, unknown> | null = null;
+        const capturedSemanticPayloads: Record<string, unknown>[] = [];
         let failSemantic = false;
         const semanticUrl = await startMockServer((_req, body) => {
-            capturedSemantic = JSON.parse(body) as Record<string, unknown>;
+            capturedSemanticPayloads.push(JSON.parse(body) as Record<string, unknown>);
             if (failSemantic) {
                 return { status: 503, json: { detail: 'unavailable' } };
             }
@@ -280,6 +282,7 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
         const provider = createOllamaProvider(settings);
         const res = await provider.chat(SAMPLE_MESSAGES, SAMPLE_SNAPSHOT, SAMPLE_ACTION_CONTEXT);
         assert.equal(res.reply, 'Opening Reports page.');
+        const capturedSemantic = capturedSemanticPayloads[0];
         assert.ok(capturedSemantic);
         assert.equal(capturedSemantic.intent, 'chat_action');
         assert.equal(capturedSemantic.response_format, 'json');

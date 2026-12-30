@@ -1,4 +1,4 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage } from '../../../types.ts';
+import type { AiActionContext, AiBusinessSnapshot, AiChatMessage } from '../../../types.js';
 import type { SemanticChatMessage, SemanticIntent, SemanticRagChunk } from './semanticLayerClient.js';
 
 /**
