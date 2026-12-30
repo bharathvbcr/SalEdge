@@ -22,7 +22,11 @@ fn node_executable() -> PathBuf {
     // saledge-node so a deb install can never shadow a system `node`.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sidecar = dir.join(if cfg!(windows) { "saledge-node.exe" } else { "saledge-node" });
+            let sidecar = dir.join(if cfg!(windows) {
+                "saledge-node.exe"
+            } else {
+                "saledge-node"
+            });
             if sidecar.is_file() {
                 return sidecar;
             }
@@ -116,12 +120,9 @@ fn port_in_use(port: u16) -> bool {
 }
 
 fn find_available_port() -> Result<u16, String> {
-    let listener =
-        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Failed to find an open port: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .port();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to find an open port: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     Ok(port)
 }
 
@@ -145,9 +146,8 @@ fn check_api_health(port: u16) -> bool {
     };
 
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let request = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let request =
+        format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -207,7 +207,11 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
 
     let mut command = if cfg!(debug_assertions) {
         let mut cmd = Command::new("bun");
-        cmd.args(["x", "tsx", server_entry.to_str().unwrap_or("server/index.ts")]);
+        cmd.args([
+            "x",
+            "tsx",
+            server_entry.to_str().unwrap_or("server/index.ts"),
+        ]);
         cmd
     } else {
         let mut cmd = Command::new(node_exe);
@@ -227,16 +231,11 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
         // app-data dir; without this it (correctly) refuses to start.
         .env("BSMS_DESKTOP_MANAGED", "true")
         .env("BSMS_DATA_DIR", data_dir.to_string_lossy().into_owned())
-        .env(
-            "DATABASE_PATH",
-            db_path.to_string_lossy().into_owned(),
-        );
+        .env("DATABASE_PATH", db_path.to_string_lossy().into_owned());
 
-    command.spawn().map_err(|e| {
-        format!(
-            "Failed to start API server (is Node.js installed?): {e}"
-        )
-    })
+    command
+        .spawn()
+        .map_err(|e| format!("Failed to start API server (is Node.js installed?): {e}"))
 }
 
 fn wait_for_api_server(port: u16) -> Result<(), String> {

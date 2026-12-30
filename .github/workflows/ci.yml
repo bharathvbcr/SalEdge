@@ -39,6 +39,8 @@ jobs:
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
@@ -59,6 +61,9 @@ jobs:
       # (Node 22 above), so the binding matches the sidecar's ABI.
       - name: Install Node Dependencies
         run: bun install --frozen-lockfile
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
       # One project script: typecheck, client build, server bundle, tests, cargo check.
       # Tests boot dist-server/index.mjs, so the script builds before it tests.
