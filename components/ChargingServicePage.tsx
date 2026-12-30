@@ -18,6 +18,7 @@ import { consumeOpenServiceJobRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { buildDeliveredServiceJob, buildServiceTransaction } from '../utils/serviceDelivery.ts';
+import { evaluateDeliveryGuards, hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
 export const ChargingServicePage: React.FC = () => {
     const { serviceJobs, addServiceJob, updateServiceJob, addTransaction } = useAppData();
@@ -64,24 +65,53 @@ export const ChargingServicePage: React.FC = () => {
         );
     }, [serviceJobs, jobSearch]);
 
-    const handleDeliver = useCallback((job: ServiceJob) => {
-        if (job.loanerItemDetails && job.loanerStatus !== 'Returned') {
-            setLoanerConfirmJob(job);
-            return;
+    const handleDeliver = useCallback((
+        job: ServiceJob,
+        options?: { preserveEdits?: boolean; fallbackStatus?: ServiceJobStatus }
+    ) => {
+        const guard = evaluateDeliveryGuards(job);
+        const persistPendingEdits = () => {
+            if (!options?.preserveEdits) return job;
+            const preservedJob: ServiceJob = {
+                ...job,
+                status: options.fallbackStatus ?? ServiceJobStatus.COMPLETED,
+            };
+            updateServiceJob(preservedJob);
+            setJobToView(null);
+            return preservedJob;
+        };
+
+        if (!guard.allowed) {
+            const pendingJob = persistPendingEdits();
+            if (guard.reason === 'missing_charge') {
+                addToast('Please set a charge amount before delivering.', 'warning');
+                setJobToSetCharge(pendingJob);
+                return;
+            }
+            if (guard.reason === 'loaner_unreturned') {
+                setLoanerConfirmJob(pendingJob);
+                return;
+            }
         }
-        setJobToDeliver({ job, loanerReturned: false });
-    }, []);
+
+        const targetJob = persistPendingEdits();
+        setJobToDeliver({ job: targetJob, loanerReturned: false });
+    }, [updateServiceJob, addToast]);
 
     const handleUpdateStatus = (jobId: string, newStatus: ServiceJobStatus) => {
         const job = serviceJobs.find(j => j.id === jobId);
-        if (!job) return;
+        if (!job || job.status === newStatus) {
+            return;
+        }
         if (newStatus === ServiceJobStatus.DELIVERED) {
             handleDeliver(job);
-        } else if (newStatus === ServiceJobStatus.COMPLETED && (job.chargeAmount === undefined || job.chargeAmount === null)) {
-            setJobToSetCharge(job); // Prompt for charge before marking as complete
-        } else {
-            updateServiceJob({ ...job, status: newStatus });
+            return;
         }
+        if (newStatus === ServiceJobStatus.COMPLETED && !hasChargeAmount(job.chargeAmount)) {
+            setJobToSetCharge(job); // Prompt for charge before marking as complete
+            return;
+        }
+        updateServiceJob({ ...job, status: newStatus });
     };
 
     const handleSetChargeAndUpdate = (updatedJob: ServiceJob) => {
@@ -137,6 +167,24 @@ export const ChargingServicePage: React.FC = () => {
         setJobToPrint(updatedJob);
     }, [jobToDeliver, serviceJobs, config.firms, defaultFirm, addTransaction, updateServiceJob, addToast]);
 
+    const handleModalUpdate = (updatedJob: ServiceJob) => {
+        const existingJob = serviceJobs.find(j => j.id === updatedJob.id) ?? jobToView;
+        const isTransitioningToDelivered =
+            updatedJob.status === ServiceJobStatus.DELIVERED &&
+            existingJob?.status !== ServiceJobStatus.DELIVERED;
+
+        if (isTransitioningToDelivered) {
+            handleDeliver(updatedJob, {
+                preserveEdits: true,
+                fallbackStatus: existingJob?.status ?? ServiceJobStatus.COMPLETED,
+            });
+            return;
+        }
+
+        updateServiceJob(updatedJob);
+        setJobToView(updatedJob);
+    };
+
 
     return (
         <div className="page-shell flex-1 h-full">
@@ -179,10 +227,7 @@ export const ChargingServicePage: React.FC = () => {
                 <ServiceJobDetailModal
                     job={jobToView}
                     onClose={() => setJobToView(null)}
-                    onUpdate={(updated) => {
-                        updateServiceJob(updated);
-                        setJobToView(updated);
-                    }}
+                    onUpdate={handleModalUpdate}
                     onPrintReceipt={(job) => {
                         setJobToView(null);
                         setJobToPrint(job);
