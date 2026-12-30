@@ -56,7 +56,7 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     const [showAdvanced, setShowAdvanced] = useState(false);
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
-        (c) => { onSelectCustomer(c); resetHighlight(); }
+        (c) => { if (c) { onSelectCustomer(c); resetHighlight(); } }
     );
 
     const showGstFields = showAdvanced;

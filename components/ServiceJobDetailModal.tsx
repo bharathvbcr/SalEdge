@@ -5,6 +5,7 @@ import { IconDownload } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { generateWarrantyClaimPdf } from '../utils/warrantyClaimPdf.ts';
+import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface ServiceJobDetailModalProps {
@@ -26,6 +27,19 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
+        if (name === 'chargeAmount') {
+            const trimmed = value.trim();
+            if (trimmed === '') {
+                setFormData(prev => ({ ...prev, chargeAmount: undefined }));
+                return;
+            }
+            const parsed = Number(trimmed);
+            setFormData(prev => ({
+                ...prev,
+                chargeAmount: Number.isFinite(parsed) ? parsed : undefined,
+            }));
+            return;
+        }
         setFormData(prev => ({ ...prev, [name]: value }));
     };
 
@@ -89,7 +103,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                                 <option value="Medium">Medium</option>
                                 <option value="High">High</option>
                             </select>
-                            <input type="number" name="chargeAmount" value={formData.chargeAmount || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Charge Amount" />
+                            <input type="number" name="chargeAmount" min="0" value={formData.chargeAmount ?? ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Charge Amount" />
                             <div className="col-span-2 grid grid-cols-2 gap-4 border-t border-border-color pt-2 mt-2">
                                 <input type="text" name="loanerItemDetails" value={formData.loanerItemDetails || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Loaner Details" />
                                 <select name="loanerStatus" value={formData.loanerStatus || 'Given'} onChange={handleInputChange} className="form-input col-span-1">
@@ -174,7 +188,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                             {renderField("Assigned To", formData.assignedTo)}
                              {renderField("Est. Completion", formData.estimatedCompletionDate ? new Date(formData.estimatedCompletionDate).toLocaleDateString() : 'N/A')}
                             <div className="col-span-2">{renderField("Issue", formData.issueDescription)}</div>
-                            {formData.chargeAmount && renderField("Charge Amount", `${defaultFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount}`)}
+                            {hasChargeAmount(formData.chargeAmount) && renderField("Charge Amount", `${defaultFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount}`)}
                             {formData.loanerItemDetails && (
                                 <div className="col-span-2 p-2 bg-blue-50 dark:bg-blue-900/20 rounded border border-blue-100 dark:border-blue-800">
                                     <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 uppercase">Standby Battery</p>
