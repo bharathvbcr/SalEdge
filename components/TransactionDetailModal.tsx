@@ -6,6 +6,10 @@ import { useToast } from '../context/ToastContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import {
+    isBillOfSupply,
+    isEInvoiceEligible,
+} from '../utils/gstCompliance.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { InvoiceTemplateRenderer } from './InvoiceTemplateRenderer.tsx';
 import {
@@ -77,7 +81,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         try {
             await downloadInvoicePdf(invoiceDoc, firm, template, {
                 paperSize: selectedPaperSize,
-                filename: `invoice-${tx.invoiceNumber || tx.id}.pdf`,
+                filename: `${isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice'}-${tx.invoiceNumber || tx.id}.pdf`,
             });
         } catch (err) {
             console.error('PDF generation failed:', err);
@@ -88,7 +92,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     };
 
     const handleShareWhatsapp = () => {
-        const message = `Hello ${tx.customerName},\nHere is your invoice #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
+        const docLabel = isBillOfSupply(tx) ? 'Bill of Supply' : (isQuotation ? 'quotation' : 'invoice');
+        const message = `Hello ${tx.customerName},\nHere is your ${docLabel} #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
         const encodedMessage = encodeURIComponent(message);
         window.open(`https://wa.me/${tx.customerPhone ? '91' + tx.customerPhone : ''}?text=${encodedMessage}`, '_blank');
     };
@@ -115,6 +120,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     }, [autoPrint, selectedPaperSize]);
 
     const isQuotation = tx.status === 'Quotation';
+    const eInvoiceAllowed = isEInvoiceEligible(tx);
 
     const handleGenerateEInvoice = async () => {
         setIsGeneratingEInvoice(true);
@@ -225,23 +231,25 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 {!isQuotation && tx.type === 'Sale' && (
                     <div className="p-4 border border-dashed border-gray-300 rounded-lg bg-white text-gray-800 print-hidden">
                         <p className="font-bold text-xs uppercase text-gray-500 mb-2">GST Compliance</p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                            <div>
-                                <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
-                                <p className="text-gray-600">Status: <span className="font-bold">{tx.eInvoiceStatus || 'Not Generated'}</span></p>
-                                {tx.eInvoiceIrn && (
-                                    <p className="font-mono text-[10px] break-all mt-1">IRN: {tx.eInvoiceIrn}</p>
-                                )}
-                                {tx.eInvoiceAckNo && (
-                                    <p className="text-gray-500">Ack: {tx.eInvoiceAckNo} ({tx.eInvoiceAckDate ? new Date(tx.eInvoiceAckDate).toLocaleDateString() : ''})</p>
-                                )}
-                                {tx.eInvoiceStatus === 'MockGenerated' && (
-                                    <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
-                                )}
-                                {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !tx.eInvoiceIrn && (
-                                    <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
-                                )}
-                            </div>
+                        <div className={`grid grid-cols-1 ${eInvoiceAllowed ? 'md:grid-cols-2' : ''} gap-4 text-xs`}>
+                            {eInvoiceAllowed && (
+                                <div>
+                                    <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
+                                    <p className="text-gray-600">Status: <span className="font-bold">{tx.eInvoiceStatus || 'Not Generated'}</span></p>
+                                    {tx.eInvoiceIrn && (
+                                        <p className="font-mono text-[10px] break-all mt-1">IRN: {tx.eInvoiceIrn}</p>
+                                    )}
+                                    {tx.eInvoiceAckNo && (
+                                        <p className="text-gray-500">Ack: {tx.eInvoiceAckNo} ({tx.eInvoiceAckDate ? new Date(tx.eInvoiceAckDate).toLocaleDateString() : ''})</p>
+                                    )}
+                                    {tx.eInvoiceStatus === 'MockGenerated' && (
+                                        <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
+                                    )}
+                                    {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !tx.eInvoiceIrn && (
+                                        <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
+                                    )}
+                                </div>
+                            )}
                             <div>
                                 <p className="font-semibold text-gray-700">E-Way Bill</p>
                                 <p className="text-gray-600">Status: <span className="font-bold">{tx.eWayBillStatus || 'Not Generated'}</span></p>
@@ -270,14 +278,16 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                             </button>
                             {tx.type === 'Sale' && tx.status !== 'Quotation' && (
                                 <>
-                                    <button
-                                        type="button"
-                                        onClick={handleGenerateEInvoice}
-                                        disabled={isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
-                                        className="btn-sm btn-indigo disabled:opacity-50"
-                                    >
-                                        {isGeneratingEInvoice ? 'Generating IRN...' : tx.eInvoiceIrn ? 'IRN Generated' : 'Generate E-Invoice'}
-                                    </button>
+                                    {eInvoiceAllowed && (
+                                        <button
+                                            type="button"
+                                            onClick={handleGenerateEInvoice}
+                                            disabled={isGeneratingEInvoice || tx.eInvoiceStatus === 'Generated'}
+                                            className="btn-sm btn-indigo disabled:opacity-50"
+                                        >
+                                            {isGeneratingEInvoice ? 'Generating IRN...' : tx.eInvoiceIrn ? 'IRN Generated' : 'Generate E-Invoice'}
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={handleGenerateEWayBill}

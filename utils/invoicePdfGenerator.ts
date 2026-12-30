@@ -176,6 +176,17 @@ export function generateInvoicePdf(
 
         // Title & Meta
         addCenteredLines(doc.documentTitle.toUpperCase(), is58 ? 8 : 9, true);
+        if (doc.compositionDeclaration) {
+            pdf.setFont('helvetica', 'italic');
+            pdf.setFontSize(smallFont - 0.5);
+            pdf.setTextColor(75, 85, 99);
+            const declLines = pdf.splitTextToSize(txt(doc.compositionDeclaration), contentWidth);
+            for (const dl of declLines) {
+                ensureSpace(lineH);
+                pdf.text(dl, pageWidth / 2, y, { align: 'center' });
+                y += lineH - 0.4;
+            }
+        }
         drawDashedDivider();
         addKeyValueRow('No:', `#${doc.documentNumber}`, true);
         addKeyValueRow('Date:', formattedDate, false, smallFont);
@@ -240,7 +251,12 @@ export function generateInvoicePdf(
         drawDashedDivider();
 
         // Totals & GST Breakup
-        addKeyValueRow(doc.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Subtotal', cur(doc.netSubtotal), false, baseFont);
+        addKeyValueRow(
+            doc.priceIncludesTax ? (doc.taxRegime === 'Composition' ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Subtotal',
+            cur(doc.netSubtotal),
+            false,
+            baseFont
+        );
         if (doc.additionalCharges) {
             addKeyValueRow(doc.additionalCharges.description, `+${cur(doc.additionalCharges.amount)}`, false, smallFont);
         }
@@ -270,8 +286,6 @@ export function generateInvoicePdf(
                 addKeyValueRow(`CGST (${doc.gstRate / 2}%)`, cur(doc.cgst), false, smallFont);
                 addKeyValueRow(`SGST (${doc.gstRate / 2}%)`, cur(doc.sgst), false, smallFont);
             }
-        } else if (doc.taxRegime === 'Composition' && doc.taxAmount > 0) {
-            addKeyValueRow('Tax (Composition)', cur(doc.taxAmount), false, smallFont);
         }
 
         drawDashedDivider();
@@ -429,6 +443,18 @@ export function generateInvoicePdf(
         pdf.setTextColor(accentR, accentG, accentB);
         pdf.text(txt(doc.documentTitle.toUpperCase()), rightColX, rightY + 4, { align: 'right' });
         rightY += 8.5;
+    }
+
+    if (doc.compositionDeclaration) {
+        pdf.setFont('helvetica', 'italic');
+        pdf.setFontSize(smallFont - 0.8);
+        pdf.setTextColor(75, 85, 99);
+        const declLines = pdf.splitTextToSize(txt(doc.compositionDeclaration), contentWidth * 0.4);
+        for (const dl of declLines) {
+            pdf.text(dl, rightColX, rightY, { align: 'right' });
+            rightY += lineH - 0.8;
+        }
+        rightY += 0.5;
     }
 
     pdf.setFont('helvetica', 'bold');
@@ -684,11 +710,19 @@ export function generateInvoicePdf(
     };
 
     if (doc.kind !== 'service') {
-        addTotalRow(doc.priceIncludesTax ? 'Items Total (Incl. GST)' : 'Gross Subtotal', cur(doc.itemsTotal));
+        addTotalRow(
+            doc.priceIncludesTax ? (doc.taxRegime === 'Composition' ? 'Items Total' : 'Items Total (Incl. GST)') : 'Gross Subtotal',
+            cur(doc.itemsTotal)
+        );
         if (doc.totalItemDiscount > 0) {
             addTotalRow('Item Discounts', `- ${cur(doc.totalItemDiscount)}`, false, [200, 35, 35]);
         }
-        addTotalRow(doc.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Net Subtotal', cur(doc.netSubtotal), true, [17, 24, 39]);
+        addTotalRow(
+            doc.priceIncludesTax ? (doc.taxRegime === 'Composition' ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Net Subtotal',
+            cur(doc.netSubtotal),
+            true,
+            [17, 24, 39]
+        );
     }
     if (doc.additionalCharges) {
         addTotalRow(doc.additionalCharges.description, `+ ${cur(doc.additionalCharges.amount)}`);
@@ -724,9 +758,7 @@ export function generateInvoicePdf(
             addTotalRow(`CGST (${doc.gstRate / 2}%)`, `${prefix}${cur(doc.cgst)}`);
             addTotalRow(`SGST (${doc.gstRate / 2}%)`, `${prefix}${cur(doc.sgst)}`);
         }
-    } else if (doc.taxRegime === 'Composition' && doc.taxAmount > 0) {
-        addTotalRow('Tax (Composition)', `+ ${cur(doc.taxAmount)}`);
-    } else if (doc.kind !== 'service') {
+    } else if (doc.kind !== 'service' && doc.taxRegime !== 'Composition') {
         addTotalRow('Tax', cur(0));
     }
 

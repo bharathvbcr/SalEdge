@@ -119,8 +119,11 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                 </div>
 
                 {/* Document Title & Meta (Mandatory) */}
-                <div className="text-center font-bold uppercase tracking-wider border-b border-dashed border-gray-500 pb-1.5 mb-2">
-                    {doc.documentTitle}
+                <div className="text-center border-b border-dashed border-gray-500 pb-1.5 mb-2">
+                    <div className="font-bold uppercase tracking-wider">{doc.documentTitle}</div>
+                    {doc.compositionDeclaration && (
+                        <div className="text-[8px] italic text-gray-700 mt-0.5">{doc.compositionDeclaration}</div>
+                    )}
                 </div>
                 <div className="space-y-0.5 border-b border-dashed border-gray-400 pb-2 mb-2">
                     <div className="flex justify-between gap-2">
@@ -198,7 +201,7 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                 {/* Totals & Mandatory GST Breakup */}
                 <div className="space-y-0.5 border-b border-dashed border-gray-500 pb-2 mb-2">
                     <div className="flex justify-between">
-                        <span>{doc.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Subtotal'}</span>
+                        <span>{doc.priceIncludesTax ? (doc.taxRegime === 'Composition' ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Subtotal'}</span>
                         <span>{currency}{doc.netSubtotal.toFixed(2)}</span>
                     </div>
                     {doc.additionalCharges && (
@@ -269,12 +272,6 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                                     </div>
                                 </>
                             )}
-                        </div>
-                    )}
-                    {doc.taxRegime === 'Composition' && doc.taxAmount > 0 && (
-                        <div className="flex justify-between">
-                            <span>Tax (Composition)</span>
-                            <span>+{currency}{doc.taxAmount.toFixed(2)}</span>
                         </div>
                     )}
 
@@ -421,6 +418,9 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                             {doc.documentTitle}
                         </h4>
                     )}
+                    {doc.compositionDeclaration && (
+                        <p className="text-[11px] italic text-gray-600 mt-1">{doc.compositionDeclaration}</p>
+                    )}
                     <p className="font-mono font-bold text-black mt-1.5">#{doc.documentNumber}</p>
                     <p className="text-gray-600 text-xs mt-0.5">{formattedDate}</p>
                     {doc.kind === 'service' && (
@@ -546,7 +546,7 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                     {doc.kind !== 'service' && (
                         <>
                             <div className="flex justify-between text-gray-600">
-                                <span>{doc.priceIncludesTax ? 'Items Total (Incl. GST)' : 'Gross Subtotal'}</span>
+                                <span>{doc.priceIncludesTax ? (doc.taxRegime === 'Composition' ? 'Items Total' : 'Items Total (Incl. GST)') : 'Gross Subtotal'}</span>
                                 <span>{currency}{doc.itemsTotal.toFixed(2)}</span>
                             </div>
                             {doc.totalItemDiscount > 0 && (
@@ -556,7 +556,7 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                                 </div>
                             )}
                             <div className="flex justify-between text-black font-semibold border-t border-dashed border-gray-300 pt-1">
-                                <span>{doc.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Net Subtotal'}</span>
+                                <span>{doc.priceIncludesTax ? (doc.taxRegime === 'Composition' ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Net Subtotal'}</span>
                                 <span>{currency}{doc.netSubtotal.toFixed(2)}</span>
                             </div>
                         </>
@@ -635,13 +635,7 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                             )}
                         </>
                     )}
-                    {doc.taxRegime === 'Composition' && doc.taxAmount > 0 && (
-                        <div className="flex justify-between text-gray-600">
-                            <span>Tax (Composition)</span>
-                            <span>+ {currency}{doc.taxAmount.toFixed(2)}</span>
-                        </div>
-                    )}
-                    {doc.kind !== 'service' && doc.taxAmount === 0 && (
+                    {doc.kind !== 'service' && doc.taxRegime !== 'Composition' && doc.taxAmount === 0 && (
                         <div className="flex justify-between text-gray-600">
                             <span>Tax</span>
                             <span>{currency}0.00</span>

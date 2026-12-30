@@ -286,4 +286,35 @@ describe('Programmatic vector PDF generator', () => {
             assert.ok(fullText.includes('Rs. 250.00'), `Missing charge amount in ${paperSize}`);
         }
     });
+
+    it('renders Composition sales as Bill of Supply with Rule 49 declaration and no GST breakup', () => {
+        const firm = makeFirm({
+            financials: {
+                currencySymbol: '₹',
+                taxRegime: 'Composition',
+                gstRate: 0,
+                upiId: 'usha@upi',
+            },
+        });
+        const tx: Transaction = {
+            ...makeTransaction(1),
+            taxRegime: 'Composition',
+            taxAmount: 0,
+            total: 1000,
+            subtotal: 1000,
+        };
+        const doc = normalizeInvoiceDocumentFromTransaction(tx, firm);
+        assert.equal(doc.documentTitle, 'Bill of Supply');
+        assert.equal(doc.isBillOfSupply, true);
+        assert.ok(doc.compositionDeclaration?.includes('not eligible to collect tax'));
+
+        for (const paperSize of ['a4', 'thermal-80mm'] as InvoicePaperSize[]) {
+            const pdf = generateInvoicePdf(doc, firm, firm.invoiceTemplate, { paperSize });
+            const fullText = extractPdfPageText(pdf).join('\n');
+            assert.ok(fullText.includes('BILL OF SUPPLY'), `Missing Bill of Supply title in ${paperSize}`);
+            assert.ok(fullText.includes('not eligible to collect tax'), `Missing Rule 49 declaration in ${paperSize}`);
+            assert.equal(fullText.includes('CGST'), false, `CGST must not appear on Bill of Supply (${paperSize})`);
+            assert.equal(fullText.includes('Tax (Composition)'), false, `Composition tax must not appear (${paperSize})`);
+        }
+    });
 });

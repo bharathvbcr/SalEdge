@@ -12,6 +12,11 @@ import {
     Transaction,
 } from '../types.ts';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
+import {
+    COMPOSITION_RULE_49_DECLARATION,
+    getReceiptDocumentTitle,
+    isBillOfSupply,
+} from './gstCompliance.ts';
 
 export const DEFAULT_BANK_DETAILS: InvoiceBankDetails = {
     bankName: '',
@@ -255,6 +260,8 @@ export interface InvoiceDocumentData {
     notes?: string;
     estimatedProfit?: number;
     isMandatoryGstInvoice: boolean;
+    isBillOfSupply?: boolean;
+    compositionDeclaration?: string;
 }
 
 export function normalizeInvoiceDocumentFromTransaction(
@@ -365,13 +372,8 @@ export function normalizeInvoiceDocumentFromTransaction(
     const paidTotal = tx.payments.reduce((sum, p) => sum + p.amount, 0);
     const balanceDue = Math.max(0, tx.total - paidTotal);
 
-    const documentTitle = isQuotation
-        ? 'Quotation'
-        : isReturn
-            ? 'Credit Note'
-            : tx.taxRegime === 'Regular'
-                ? 'Tax Invoice'
-                : 'Bill of Supply';
+    const compositionBill = isBillOfSupply(tx);
+    const documentTitle = isReturn ? 'Credit Note' : getReceiptDocumentTitle(tx);
 
     return {
         kind: isQuotation ? 'quotation' : isReturn ? 'return' : 'sale',
@@ -416,6 +418,8 @@ export function normalizeInvoiceDocumentFromTransaction(
         notes: tx.notes,
         estimatedProfit,
         isMandatoryGstInvoice: !isQuotation && !isReturn && tx.taxRegime === 'Regular',
+        isBillOfSupply: compositionBill,
+        compositionDeclaration: compositionBill ? COMPOSITION_RULE_49_DECLARATION : undefined,
     };
 }
 
