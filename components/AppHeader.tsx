@@ -3,6 +3,7 @@ import { Page } from '../types.ts';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useWorkspace } from '../context/WorkspaceContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { NotificationCenter } from './NotificationCenter.tsx';
 import { AiChatPanel } from './AiChatPanel.tsx';
 import { IconMenu, IconSun, IconMoon, IconSparkles } from './icons.tsx';
@@ -33,6 +34,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ activePage, onMenuClick, o
     const { theme, setTheme } = useTheme();
     const { isDemoMode, isProvisioned, isSwitching, switchMode } = useWorkspace();
     const { addToast } = useToast();
+    const { mode, setMode } = useTerminology();
     const pageTitle = PAGE_TITLES[activePage] ?? activePage;
 
     const handleToggleWorkspace = async () => {
@@ -90,6 +92,37 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ activePage, onMenuClick, o
                         {isSwitching ? 'Switching…' : isDemoMode ? 'Exit Demo' : 'Demo Sandbox'}
                     </span>
                 </button>
+                <div
+                    role="group"
+                    aria-label="Terminology mode"
+                    className="inline-flex items-center p-0.5 rounded-lg bg-bg-primary border border-border-color text-xs"
+                    title="Switch between everyday shop labels (Simple) and standard GST/Tally labels (Accounting)"
+                >
+                    <button
+                        type="button"
+                        onClick={() => setMode('simple')}
+                        aria-pressed={mode === 'simple'}
+                        className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                            mode === 'simple'
+                                ? 'bg-bg-secondary text-text-primary shadow-sm'
+                                : 'text-text-muted hover:text-text-primary'
+                        }`}
+                    >
+                        Simple
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setMode('accounting')}
+                        aria-pressed={mode === 'accounting'}
+                        className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                            mode === 'accounting'
+                                ? 'bg-bg-secondary text-text-primary shadow-sm'
+                                : 'text-text-muted hover:text-text-primary'
+                        }`}
+                    >
+                        Accounting
+                    </button>
+                </div>
                 <AiChatPanel onNavigate={onNavigate} />
                 <button
                     onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
