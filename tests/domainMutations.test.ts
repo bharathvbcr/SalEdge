@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     applyAddPurchase,
     applyAddTransaction,
+    applyConvertQuotationToSale,
     applyDeletePurchase,
     applyDeleteTransaction,
     applyUpdatePurchase,
@@ -332,6 +333,28 @@ describe('domainMutations: purchases', () => {
         assert.throws(
             () => applyDeletePurchase(soldState, added.purchase.id),
             (err: unknown) => err instanceof DomainMutationError && err.status === 409 && err.code === 'STOCK_CONFLICT',
+        );
+    });
+
+    it('converts a quotation to a finalized sale atomically and rejects double conversion or out-of-stock conversion', () => {
+        const initial = makeState();
+        const quoted = applyAddTransaction(initial, makeSalePayload({ status: 'Quotation', validUntil: '2026-12-31' }));
+        const afterQuote: DomainCollectionsState = { ...initial, ...quoted.collections };
+        assert.equal(afterQuote.inventory.find(i => i.id === 'INV-1')?.stock, 1);
+
+        const converted = applyConvertQuotationToSale(afterQuote, quoted.transaction.id, makeSalePayload({ status: 'Paid' }));
+        assert.equal(converted.transaction.status, 'Paid');
+        assert.equal(converted.transaction.validUntil, undefined);
+        assert.equal(converted.quotation.status, 'Converted');
+        assert.equal(converted.quotation.convertedToTransactionId, converted.transaction.id);
+        assert.equal(converted.collections.inventory.find(i => i.id === 'INV-1')?.stock, 0);
+        assert.equal(converted.collections.inventoryLogs[0].reason, 'Sale from Quotation');
+        assert.equal(converted.collections.warrantyLogs.length, 1);
+
+        const afterConvert: DomainCollectionsState = { ...afterQuote, ...converted.collections };
+        assert.throws(
+            () => applyConvertQuotationToSale(afterConvert, quoted.transaction.id, makeSalePayload({ status: 'Paid' })),
+            (err: unknown) => err instanceof DomainMutationError && err.status === 409,
         );
     });
 });

@@ -28,6 +28,7 @@ import {
 import { dataEventsHandler, closeAllEventStreams } from './routes/events.js';
 import {
     createTransactionHandler,
+    convertQuotationHandler,
     updateTransactionHandler,
     deleteTransactionHandler,
 } from './routes/transactions.js';
@@ -174,6 +175,7 @@ app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler)
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
 
 app.post('/api/transactions', authMiddleware, createTransactionHandler);
+app.post('/api/transactions/:id/convert', authMiddleware, convertQuotationHandler);
 app.put('/api/transactions/:id', authMiddleware, updateTransactionHandler);
 app.delete('/api/transactions/:id', authMiddleware, adminMiddleware, deleteTransactionHandler);
 

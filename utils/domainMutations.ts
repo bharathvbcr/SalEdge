@@ -18,6 +18,7 @@ import {
     parseTransactionSerials,
 } from './serialNumbers.js';
 import { sharedInventoryFirmId } from './sharedInventory.js';
+import { isFinalizedSaleStatus, isNonSaleStatus } from './transactionStatus.js';
 import { computeWarrantyEnds } from './warrantyDates.js';
 
 export const MAX_INVENTORY_LOGS = 1000;
@@ -43,6 +44,7 @@ export interface DomainCollectionsState {
 export interface DomainMutationOptions {
     now?: Date;
     idPrefixSuffix?: () => string;
+    stockLogReason?: string;
 }
 
 export type DomainErrorCode = 'VALIDATION_ERROR' | 'NOT_FOUND' | 'STOCK_CONFLICT';
@@ -153,8 +155,12 @@ function validateTransactionPayload(tx: Omit<Transaction, 'id'>): void {
     if (tx.type !== 'Sale' && tx.type !== 'Return') {
         throw new DomainMutationError('Transaction type must be "Sale" or "Return".', 'VALIDATION_ERROR', 400);
     }
-    if (tx.status !== 'Paid' && tx.status !== 'Due' && tx.status !== 'Quotation') {
-        throw new DomainMutationError('Transaction status must be "Paid", "Due", or "Quotation".', 'VALIDATION_ERROR', 400);
+    if (!isFinalizedSaleStatus(tx.status) && !isNonSaleStatus(tx.status)) {
+        throw new DomainMutationError(
+            'Transaction status must be "Paid", "Due", "Quotation", "Converted", or "Expired".',
+            'VALIDATION_ERROR',
+            400,
+        );
     }
     for (const item of tx.items) {
         if (!item || typeof item.quantity !== 'number' || !Number.isFinite(item.quantity) || item.quantity <= 0) {
@@ -200,7 +206,7 @@ export function applyAddTransaction(
     let nextScrapInventory = state.scrapInventory;
     const changedKeys = new Set<DomainCollectionKey>(['transactions']);
 
-    if (newTransaction.status !== 'Quotation') {
+    if (!isNonSaleStatus(newTransaction.status)) {
         const stockItems = newTransaction.items.filter(i => !i.isCustom && !i.isBuyback);
 
         // Aggregate requested quantities per inventory item ID so duplicate lines cannot bypass stock checks.
@@ -276,7 +282,7 @@ export function applyAddTransaction(
                 productName: resolveProductName(state.productTypes, invItem.productTypeId),
                 change: newStock - invItem.stock,
                 newQuantity: newStock,
-                reason: isReturn ? 'Sales Return' : 'Sale',
+                reason: options.stockLogReason || (isReturn ? 'Sales Return' : 'Sale'),
                 referenceId: newTransaction.id,
             });
             return { ...invItem, stock: newStock };
@@ -353,18 +359,73 @@ export function applyAddTransaction(
     };
 }
 
+export interface ConvertQuotationResult extends AddTransactionResult {
+    quotation: Transaction;
+}
+
+export function applyConvertQuotationToSale(
+    state: DomainCollectionsState,
+    quotationId: string,
+    saleData: Omit<Transaction, 'id'>,
+    options: DomainMutationOptions = {},
+): ConvertQuotationResult {
+    const quotation = state.transactions.find(t => t.id === quotationId);
+    if (!quotation) {
+        throw new DomainMutationError('Quotation not found.', 'NOT_FOUND', 404);
+    }
+    if (quotation.status === 'Converted') {
+        throw new DomainMutationError(
+            `Quotation ${quotation.invoiceNumber || quotation.id} has already been converted.`,
+            'STOCK_CONFLICT',
+            409,
+        );
+    }
+
+    const invoicePayload: Omit<Transaction, 'id'> = {
+        ...saleData,
+        type: 'Sale',
+        status: isFinalizedSaleStatus(saleData.status) ? saleData.status : 'Paid',
+        validUntil: undefined,
+    };
+
+    const addResult = applyAddTransaction(state, invoicePayload, {
+        ...options,
+        stockLogReason: options.stockLogReason ?? 'Sale from Quotation',
+    });
+
+    const convertedQuotation: Transaction = {
+        ...quotation,
+        status: 'Converted',
+        convertedToTransactionId: addResult.transaction.id,
+    };
+
+    const nextTransactions = addResult.collections.transactions.map(t =>
+        t.id === quotation.id ? convertedQuotation : t,
+    );
+
+    return {
+        transaction: addResult.transaction,
+        quotation: convertedQuotation,
+        collections: {
+            ...addResult.collections,
+            transactions: nextTransactions,
+        },
+        changedKeys: addResult.changedKeys,
+    };
+}
+
 export interface UpdateTransactionResult {
     transaction: Transaction;
     collections: Pick<
         DomainCollectionsState,
-        'inventory' | 'inventoryLogs' | 'warrantyLogs' | 'transactions'
+        'inventory' | 'inventoryLogs' | 'warrantyLogs' | 'scrapInventory' | 'transactions'
     >;
     changedKeys: DomainCollectionKey[];
 }
 
 function stockEffectByItemId(tx: Pick<Transaction, 'status' | 'type' | 'items'>): Map<string, { effect: number; name: string }> {
     const map = new Map<string, { effect: number; name: string }>();
-    if (tx.status === 'Quotation') return map;
+    if (isNonSaleStatus(tx.status)) return map;
     const sign = tx.type === 'Return' ? 1 : -1;
     for (const item of tx.items) {
         if (item.isCustom || item.isBuyback) continue;
@@ -396,8 +457,8 @@ export function applyUpdateTransaction(
     const nowIso = now.toISOString();
     const suffixFn = options.idPrefixSuffix ?? defaultSuffix;
 
-    const wasQuotation = originalTransaction.status === 'Quotation';
-    const isNowSale = updatedTransactionData.status === 'Paid' || updatedTransactionData.status === 'Due';
+    const wasQuotation = isNonSaleStatus(originalTransaction.status);
+    const isNowSale = isFinalizedSaleStatus(updatedTransactionData.status);
 
     const originalEffects = stockEffectByItemId(originalTransaction);
     const updatedEffects = stockEffectByItemId(updatedTransactionData);
@@ -485,12 +546,37 @@ export function applyUpdateTransaction(
         changedKeys.add('warrantyLogs');
     }
 
+    let nextScrapInventory = state.scrapInventory;
+    if (wasQuotation && isNowSale) {
+        const newScrapItems: ScrapItem[] = [];
+        updatedTransaction.items.forEach((item, idx) => {
+            if (item.isBuyback) {
+                newScrapItems.push({
+                    id: makeId('SCRAP', nowMs, suffixFn, idx),
+                    date: updatedTransaction.date,
+                    sourceTransactionId: updatedTransaction.id,
+                    productName: `${item.buybackBrand || 'Unknown'} ${item.buybackCapacity || ''} ${item.buybackSerialNumber ? `(SN: ${item.buybackSerialNumber})` : ''}`.trim(),
+                    category: item.buybackCapacity?.includes('Ah') ? 'Battery' : 'Other',
+                    quantity: item.quantity,
+                    purchasePrice: Math.abs(item.price),
+                    status: 'In Stock',
+                    notes: `Buyback from ${updatedTransaction.customerName}`,
+                });
+            }
+        });
+        if (newScrapItems.length > 0) {
+            nextScrapInventory = [...state.scrapInventory, ...newScrapItems];
+            changedKeys.add('scrapInventory');
+        }
+    }
+
     return {
         transaction: updatedTransaction,
         collections: {
             inventory: nextInventory,
             inventoryLogs: nextInventoryLogs,
             warrantyLogs: nextWarrantyLogs,
+            scrapInventory: nextScrapInventory,
             transactions: nextTransactions,
         },
         changedKeys: [...changedKeys],
@@ -502,7 +588,7 @@ export function getTransactionDeleteWarnings(
     inventory: InventoryItem[],
 ): { ok: boolean; warnings: string[] } {
     const warnings: string[] = [];
-    if (transaction.status === 'Quotation') return { ok: true, warnings };
+    if (isNonSaleStatus(transaction.status)) return { ok: true, warnings };
 
     const isReturn = transaction.type === 'Return';
     const qtyByInventoryId = new Map<string, { quantity: number; name: string }>();
@@ -564,7 +650,7 @@ export function applyDeleteTransaction(
     let nextInventoryLogs = state.inventoryLogs;
     const changedKeys = new Set<DomainCollectionKey>(['transactions']);
 
-    if (transaction.status !== 'Quotation') {
+    if (!isNonSaleStatus(transaction.status)) {
         const isReturn = transaction.type === 'Return';
         const qtyByInventoryId = new Map<string, number>();
         for (const item of transaction.items) {

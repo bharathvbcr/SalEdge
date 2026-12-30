@@ -18,6 +18,7 @@
     "utils/gstCompliance.ts",
     "utils/serialNumbers.ts",
     "utils/sharedInventory.ts",
+    "utils/transactionStatus.ts",
     "utils/warrantyDates.ts"
   ]
 }

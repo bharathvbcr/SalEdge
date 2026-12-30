@@ -218,6 +218,13 @@ export const api = {
         });
     },
 
+    convertQuotationToSale(quotationId: string, payload: Omit<Transaction, 'id'>): Promise<TransactionMutationResponse> {
+        return request(`/api/transactions/${encodeURIComponent(quotationId)}/convert`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
     updateTransaction(id: string, payload: Omit<Transaction, 'id'>): Promise<TransactionMutationResponse> {
         return request(`/api/transactions/${encodeURIComponent(id)}`, {
             method: 'PUT',

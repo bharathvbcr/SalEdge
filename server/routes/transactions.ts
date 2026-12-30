@@ -12,6 +12,7 @@ import type {
 } from '../../types.js';
 import {
     applyAddTransaction,
+    applyConvertQuotationToSale,
     applyDeleteTransaction,
     applyUpdateTransaction,
     DomainCollectionKey,
@@ -19,6 +20,7 @@ import {
     DomainMutationError,
 } from '../../utils/domainMutations.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
+import { isFinalizedSaleStatus } from '../../utils/transactionStatus.js';
 import { appendAuditLog, getData, runImmediateTransaction, setData } from '../db.js';
 import { broadcastDataVersions } from './events.js';
 
@@ -117,6 +119,65 @@ export function createTransactionHandler(req: Request, res: Response): void {
             const persisted = persistChangedCollections(result.collections, result.changedKeys);
             return {
                 transaction: result.transaction,
+                collections: persisted.envelopes,
+                versions: persisted.versions,
+            };
+        });
+
+        broadcastDataVersions(committed.versions);
+        res.status(201).json(committed);
+    } catch (err) {
+        handleDomainError(res, err);
+    }
+}
+
+export function convertQuotationHandler(req: Request, res: Response): void {
+    try {
+        const { id } = req.params;
+        if (!id) {
+            res.status(400).json({ error: 'Quotation ID is required.' });
+            return;
+        }
+        const payload = req.body as Omit<Transaction, 'id'>;
+        if (
+            payload &&
+            typeof payload === 'object' &&
+            typeof payload.firmId === 'string' &&
+            (payload.taxRegime === 'Regular' || payload.taxRegime === 'Composition')
+        ) {
+            const configEnvelope = getData<Partial<AppConfig>>('config');
+            const firms = Array.isArray(configEnvelope?.value?.firms)
+                ? (configEnvelope.value.firms as Firm[])
+                : [];
+            const firm = firms.find(f => f.id === payload.firmId);
+            const validation = validateTransactionGstCompliance(
+                {
+                    firmId: payload.firmId,
+                    taxRegime: payload.taxRegime,
+                    customerGst: payload.customerGst,
+                    placeOfSupply: payload.placeOfSupply,
+                    isInterstate: payload.isInterstate,
+                    type: 'Sale',
+                    status: isFinalizedSaleStatus(payload.status) ? payload.status : 'Paid',
+                },
+                firm
+            );
+            if (!validation.valid) {
+                res.status(400).json({
+                    error: validation.error,
+                    code: validation.code,
+                });
+                return;
+            }
+        }
+
+        const committed = runImmediateTransaction(() => {
+            const state = loadDomainState();
+            const result = applyConvertQuotationToSale(state, id, payload);
+            const persisted = persistChangedCollections(result.collections, result.changedKeys);
+            return {
+                transaction: result.transaction,
+                quotation: result.quotation,
                 collections: persisted.envelopes,
                 versions: persisted.versions,
             };
