@@ -2,7 +2,9 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
 import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
-import type { AiProvider, ResolvedAiSettings } from './types.js';
+import type { AiProvider, AiRequestOptions, ResolvedAiSettings } from './types.js';
+
+const DEFAULT_GEMINI_TIMEOUT_MS = 120_000;
 
 export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
     const apiKey = settings.geminiApiKey;
@@ -13,7 +15,12 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
     const genAI = new GoogleGenerativeAI(apiKey);
     const modelName = settings.geminiModel;
 
-    async function generateText(prompt: string, image?: { data: string; mimeType: string }): Promise<string> {
+    async function generateText(
+        prompt: string,
+        image?: { data: string; mimeType: string },
+        timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS,
+    ): Promise<string> {
+        const effectiveTimeout = Math.max(1, timeoutMs);
         // Deterministic, bounded, JSON-typed output for what is a structured
         // extraction task (defaults are temperature 1 + prose-friendly).
         const model = genAI.getGenerativeModel(
@@ -25,7 +32,7 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
                     responseMimeType: 'application/json',
                 },
             },
-            { timeout: 120_000 }
+            { timeout: effectiveTimeout }
         );
         const parts: Array<string | { inlineData: { data: string; mimeType: string } }> = [prompt];
         if (image) {
@@ -48,25 +55,66 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
             }
         },
 
-        async extractPurchaseInvoice(imageBase64, mimeType, catalog) {
+        async extractPurchaseInvoice(
+            imageBase64,
+            mimeType,
+            catalog,
+            options?: AiRequestOptions,
+        ): Promise<PurchaseExtractionResult> {
             const prompt = buildInvoiceExtractionPrompt(catalog);
-            const text = await generateText(prompt, { data: imageBase64, mimeType });
-            return validatePurchaseExtraction(parseJsonFromText(text));
+            const text = await generateText(prompt, { data: imageBase64, mimeType }, options?.timeoutMs);
+            const validated = validatePurchaseExtraction(parseJsonFromText(text));
+            return {
+                ...validated,
+                meta: {
+                    provider: 'gemini',
+                    model: modelName,
+                    fallback: false,
+                    attemptedProviders: ['gemini'],
+                },
+            };
         },
 
-        async generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string): Promise<AiInsightsResult> {
+        async generateInsights(
+            snapshot: AiBusinessSnapshot,
+            periodLabel: string,
+            options?: AiRequestOptions,
+        ): Promise<AiInsightsResult> {
             const prompt = buildInsightsPrompt(snapshot, periodLabel);
-            const text = await generateText(prompt);
-            return validateInsights(parseJsonFromText(text));
+            const text = await generateText(prompt, undefined, options?.timeoutMs);
+            const validated = validateInsights(parseJsonFromText(text));
+            return {
+                ...validated,
+                meta: {
+                    provider: 'gemini',
+                    model: modelName,
+                    fallback: false,
+                    attemptedProviders: ['gemini'],
+                },
+            };
         },
 
-        async chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext): Promise<AiChatResult> {
+        async chat(
+            messages: AiChatMessage[],
+            snapshot: AiBusinessSnapshot,
+            actionContext: AiActionContext,
+            options?: AiRequestOptions,
+        ): Promise<AiChatResult> {
             if (messages.length === 0) {
                 throw new Error('At least one message is required.');
             }
             const prompt = buildChatPrompt(snapshot, actionContext, messages, { redactPii: true });
-            const text = await generateText(prompt);
-            return parseChatResponseText(text, actionContext);
+            const text = await generateText(prompt, undefined, options?.timeoutMs);
+            const parsed = parseChatResponseText(text, actionContext);
+            return {
+                ...parsed,
+                meta: {
+                    provider: 'gemini',
+                    model: modelName,
+                    fallback: false,
+                    attemptedProviders: ['gemini'],
+                },
+            };
         },
     };
 }

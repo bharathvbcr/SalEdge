@@ -90,7 +90,14 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         const key = cacheKey(image);
         const cached = getCachedExtraction(key);
         if (cached) {
-            res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
+            res.json({
+                ...cached,
+                warnings: [...cached.warnings, 'Served from extraction cache (identical image).'],
+                meta: {
+                    ...(cached.meta ?? { provider: resolved.provider, fallback: false }),
+                    cacheHit: true,
+                },
+            });
             return;
         }
 
@@ -251,8 +258,8 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
 
         const provider = createAiProvider(resolved);
         const rawResult = await provider.chat(messages, businessSnapshot, actionContext);
-        const result = validateChatResponse(rawResult, actionContext);
-        res.json(result);
+        const validated = validateChatResponse(rawResult, actionContext);
+        res.json(rawResult.meta ? { ...validated, meta: rawResult.meta } : validated);
     } catch (err) {
         console.error('AI chat error:', err);
         res.status(500).json({ error: 'Chat request failed. Check AI settings and connectivity.' });
