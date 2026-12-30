@@ -14,6 +14,7 @@ const ALLOWED_KEYS = new Set([
     'purchases',
     'purchaseInvoiceQueue',
     'paymentVouchers',
+    'heldBills',
     'productTypes',
     'suppliers',
     'customerProfiles',
