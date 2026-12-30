@@ -1,4 +1,5 @@
 import { CustomerProfile, Transaction } from '../types.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export interface CustomerRecord {
     name: string;
@@ -32,7 +33,7 @@ export function buildCustomerIndex(
     });
 
     transactions.forEach(t => {
-        if (t.customerName === 'Walk-in' || t.status === 'Quotation') return;
+        if (t.customerName === 'Walk-in' || isNonSaleTransaction(t)) return;
         const key = `${t.customerName.toLowerCase().trim()}|${(t.customerPhone || '').trim()}`;
         const dateMs = new Date(t.date).getTime();
         const existing = customerMap.get(key);

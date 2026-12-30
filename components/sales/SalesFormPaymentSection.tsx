@@ -44,6 +44,9 @@ interface SalesFormPaymentSectionProps {
     onEditDiscountManually: () => void;
     clubBuybackWithDiscount: boolean;
     setClubBuybackWithDiscount: (v: boolean) => void;
+    validUntil?: string;
+    setValidUntil?: (v: string) => void;
+    showValidUntil?: boolean;
 }
 
 export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = ({
@@ -55,6 +58,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     gstRate, pricingMode, finalPriceLocked, finalPriceOverride,
     onFinalPriceChange, onRoundFinal, onResetFinal, onEditDiscountManually,
     clubBuybackWithDiscount, setClubBuybackWithDiscount,
+    validUntil = '', setValidUntil, showValidUntil = false,
 }) => {
     const {
         itemsTotal, buybackTotal, totalItemDiscount, subtotal, overallDiscountAmount,
@@ -140,6 +144,19 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                         <span className="text-[11px] text-text-muted">Locked to firm</span>
                     </div>
                 </div>
+                {showValidUntil && setValidUntil && !isReturnMode && (
+                    <div className="grid grid-cols-3 gap-2 items-center">
+                        <label htmlFor="quotation-valid-until" className="font-medium text-text-secondary col-span-1">Quote Valid Until:</label>
+                        <input
+                            id="quotation-valid-until"
+                            type="date"
+                            value={validUntil}
+                            onChange={e => setValidUntil(e.target.value)}
+                            disabled={viewMode}
+                            className="form-input col-span-2"
+                        />
+                    </div>
+                )}
                 <div>
                     <label className="font-medium text-text-secondary mb-2 block">Invoice Notes</label>
                     <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2} className="form-input" placeholder="e.g., Delivery required by 5 PM." />
