@@ -1,11 +1,11 @@
 import zlib from 'zlib';
-import type { ProfitLossStatement, HsnSummaryRow } from '../../../utils/reports.ts';
-import type { Gstr3bSummary } from '../../../utils/gstReports.ts';
+import type { ProfitLossStatement, HsnSummaryRow } from '../../../utils/reports.js';
+import type { Gstr3bSummary } from '../../../utils/gstr3b.js';
 import type {
     Gstr1ExportRow,
     PartyAgingReport,
     StockValuationReport,
-} from '../../../utils/accountingExports.ts';
+} from '../../../utils/accountingExports.js';
 
 export type CellValue = string | number | boolean | null | undefined;
 

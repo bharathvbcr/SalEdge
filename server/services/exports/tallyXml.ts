@@ -1,6 +1,6 @@
-import type { Expense, PaymentVoucher, Purchase, Supplier, Transaction } from '../../../types.ts';
-import { roundPaise, splitTaxAmount } from '../../../indianGST.ts';
-import { parseDateValue } from '../../../utils/partyLedger.ts';
+import type { Expense, PaymentVoucher, Purchase, Supplier, Transaction } from '../../../types.js';
+import { roundPaise, splitTaxAmount } from '../../../indianGST.js';
+import { parseDateValue } from '../../../utils/partyLedger.js';
 
 export interface TallyLedgerEntry {
     ledgerName: string;

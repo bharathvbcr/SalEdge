@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
-import type { Firm } from '../../../types.ts';
-import type { PartyStatementResult } from '../../../utils/partyLedger.ts';
-import { parseDateValue } from '../../../utils/partyLedger.ts';
+import type { Firm } from '../../../types.js';
+import type { PartyStatementResult } from '../../../utils/partyLedger.js';
+import { parseDateValue } from '../../../utils/partyLedger.js';
 
 function sanitizePdfText(input: string): string {
     // Built-in jsPDF Helvetica uses WinAnsi encoding and cannot render ₹ (U+20B9).

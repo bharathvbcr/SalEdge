@@ -10,13 +10,13 @@ import type {
     Purchase,
     Supplier,
     Transaction,
-} from '../../types.ts';
+} from '../../types.js';
 import {
     computeCustomerStatement,
     computeSupplierStatement,
     formatStatementCsv,
     parseDateValue,
-} from '../../utils/partyLedger.ts';
+} from '../../utils/partyLedger.js';
 import {
     computeGstr1Rows,
     computePartyPayablesAging,
@@ -24,9 +24,9 @@ import {
     computeStockValuation,
     formatPartyAgingCsv,
     formatStockValuationCsv,
-} from '../../utils/accountingExports.ts';
-import { computeHsnSummary, computeProfitLoss } from '../../utils/reports.ts';
-import { computeGstr3b } from '../../utils/gstReports.ts';
+} from '../../utils/accountingExports.js';
+import { computeHsnSummary, computeProfitLoss } from '../../utils/reports.js';
+import { computeGstr3b } from '../../utils/gstr3b.js';
 import {
     endOfDay,
     filterByDateRange,
@@ -34,7 +34,7 @@ import {
     startOfDay,
     type DateRange,
     type ReportPeriod,
-} from '../../utils/reportPeriods.ts';
+} from '../../utils/reportPeriods.js';
 import { generatePartyStatementPdf } from '../services/exports/pdfStatement.js';
 import { buildCaWorkbookXlsx } from '../services/exports/xlsxWriter.js';
 import { buildTallyPrimeXml } from '../services/exports/tallyXml.js';

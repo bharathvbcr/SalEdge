@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": true,
+    "emitDeclarationOnly": true,
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "rootDir": ".",
+    "outDir": "./.tsbuild/shared",
+    "tsBuildInfoFile": "./.tsbuild/shared.tsbuildinfo"
+  },
+  "files": [
+    "types.ts",
+    "indianGST.ts",
+    "utils/gstCompliance.ts",
+    "utils/gstr3b.ts",
+    "utils/reports.ts",
+    "utils/reportPeriods.ts",
+    "utils/partyLedger.ts",
+    "utils/accountingExports.ts"
+  ]
+}

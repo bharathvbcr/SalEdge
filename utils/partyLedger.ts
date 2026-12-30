@@ -1,5 +1,5 @@
-import type { PaymentVoucher, Purchase, Supplier, Transaction } from '../types.ts';
-import { roundPaise } from '../indianGST.ts';
+import type { PaymentVoucher, Purchase, Supplier, Transaction } from '../types.js';
+import { roundPaise } from '../indianGST.js';
 
 export type PartyType = 'Customer' | 'Supplier';
 

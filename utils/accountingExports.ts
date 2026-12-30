@@ -1,6 +1,6 @@
-import type { Firm, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.ts';
-import { DEFAULT_BATTERY_HSN, roundPaise } from '../indianGST.ts';
-import { AgingSummary, getAgingBucket } from './reports.ts';
+import type { Firm, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
+import { DEFAULT_BATTERY_HSN, roundPaise } from '../indianGST.js';
+import { AgingSummary, getAgingBucket } from './reports.js';
 
 // ---------------------------------------------------------------------------
 // Item-wise Stock Valuation (shared between ReportsPage & /api/exports/stock-valuation)
