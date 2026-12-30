@@ -219,12 +219,16 @@ export const api = {
         return request(`/api/audit?limit=${limit}`);
     },
 
-    postAuditLog(entry: Omit<AuditLogEntry, 'id' | 'date' | 'userRole' | 'username'> & { userRole: string }): void {
-        // Fire-and-forget mirror; failures are non-blocking by design.
-        void request('/api/audit', {
+    getAuditLogSnapshot(id: string): Promise<AuditLogEntry & { snapshot: string | null }> {
+        return request(`/api/audit/${encodeURIComponent(id)}`);
+    },
+
+    postAuditLog(entry: Omit<AuditLogEntry, 'id' | 'date' | 'userRole' | 'username' | 'hasSnapshot'> & { userRole: string }): Promise<{ ok: boolean; id: number } | null> {
+        // Non-blocking mirror; returns server ID when available so the UI can fetch snapshots lazily.
+        return request<{ ok: boolean; id: number }>('/api/audit', {
             method: 'POST',
             body: JSON.stringify(entry),
-        }).catch(() => { /* server trail is authoritative */ });
+        }).catch(() => null);
     },
 
     listSecrets() {
@@ -273,7 +277,8 @@ export interface AuditLogEntry {
     userRole: string;
     username?: string;
     details?: string;
-    snapshot?: string;
+    snapshot?: string | null;
+    hasSnapshot?: boolean;
 }
 
 // ---------------------------------------------------------------------------

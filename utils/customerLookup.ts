@@ -15,7 +15,7 @@ export function buildCustomerIndex(transactions: Transaction[]): CustomerRecord[
     const customerMap = new Map<string, CustomerRecord & { lastSeenDate: number }>();
 
     transactions.forEach(t => {
-        if (t.customerName === 'Walk-in' || t.status === 'Quotation') return;
+        if (t.customerName === 'Walk-in' || t.status === 'Quotation' || t.status === 'Cancelled') return;
         const key = `${t.customerName.toLowerCase()}|${t.customerPhone || ''}`;
         const dateMs = new Date(t.date).getTime();
         const existing = customerMap.get(key);

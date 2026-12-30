@@ -69,6 +69,7 @@ export const ReportsPage: React.FC = () => {
     const { filteredTransactions, filteredExpenses, periodDays } = useMemo(() => {
         const range = getReportDateRange(filter);
         const firmFiltered = transactions.filter(t => {
+            if (t.status === 'Cancelled') return false;
             const inPeriod = filterByDateRange([t], range).length > 0;
             const inFirm = firmFilter === 'all' || t.firmId === firmFilter;
             return inPeriod && inFirm;
@@ -182,8 +183,9 @@ export const ReportsPage: React.FC = () => {
     }, [purchases, firmFilter]);
 
     const allFirmTransactions = useMemo(() => {
-        if (firmFilter === 'all') return transactions;
-        return transactions.filter(t => t.firmId === firmFilter);
+        const active = transactions.filter(t => t.status !== 'Cancelled');
+        if (firmFilter === 'all') return active;
+        return active.filter(t => t.firmId === firmFilter);
     }, [transactions, firmFilter]);
 
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';

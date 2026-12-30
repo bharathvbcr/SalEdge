@@ -303,7 +303,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 relevantVouchers,
                 loyaltySettings
             );
-            const customerTransactions = transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone && t.status !== 'Quotation');
+            const customerTransactions = transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone && t.status !== 'Quotation' && t.status !== 'Cancelled');
             if (customerTransactions.length > 0) {
                 const lastSeen = [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date;
                 let usedPoints = 0;

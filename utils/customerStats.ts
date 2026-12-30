@@ -38,7 +38,7 @@ export function computeCustomerFinancials(
     let loyaltyPoints = 0;
 
     transactions.forEach(t => {
-        if (t.status === 'Quotation') return;
+        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
 
         const paidOnInvoice = (t.payments ?? []).reduce((sum, p) => sum + p.amount, 0);
         const isReturn = t.type === 'Return';

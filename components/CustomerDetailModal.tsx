@@ -58,6 +58,7 @@ export const CustomerDetailModal: React.FC<{
 
         // 1. Transactions (Sales Debits and Return Credits)
         transactions.forEach(t => {
+            if (t.status === 'Quotation' || t.status === 'Cancelled') return;
             if (t.type === 'Sale') {
                 entries.push({
                     date: t.date,

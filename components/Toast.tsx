@@ -5,9 +5,10 @@ import { IconX } from './icons.tsx';
 
 const Toast: React.FC<{ toast: ToastMessage; onRemove: (id: number) => void }> = ({ toast, onRemove }) => {
     useEffect(() => {
+        const duration = toast.durationMs ?? 5000;
         const timer = setTimeout(() => {
             onRemove(toast.id);
-        }, 5000); // Auto-dismiss after 5 seconds
+        }, duration);
         return () => clearTimeout(timer);
     }, [toast, onRemove]);
 
@@ -18,16 +19,33 @@ const Toast: React.FC<{ toast: ToastMessage; onRemove: (id: number) => void }> =
         warning: 'bg-status-yellow-bg border-status-yellow-text text-status-yellow-text',
     };
 
+    const handleActionClick = () => {
+        toast.action?.onClick();
+        onRemove(toast.id);
+    };
+
     return (
-        <div className={`flex items-center justify-between w-full max-w-sm p-4 mb-3 rounded-xl shadow-lg border-l-4 animate-slide-in ${typeClasses[toast.type]} backdrop-blur-sm`}>
-            <div className="text-sm font-medium pr-2">{toast.message}</div>
-            <button
-                onClick={() => onRemove(toast.id)}
-                className="flex-shrink-0 btn-icon"
-                aria-label="Dismiss"
-            >
-                <IconX className="h-4 w-4" />
-            </button>
+        <div className={`flex items-center justify-between gap-2 w-full max-w-sm p-4 mb-3 rounded-xl shadow-lg border-l-4 animate-slide-in ${typeClasses[toast.type]} backdrop-blur-sm`}>
+            <div className="text-sm font-medium pr-1">{toast.message}</div>
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+                {toast.action && (
+                    <button
+                        type="button"
+                        onClick={handleActionClick}
+                        className="px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wide bg-black/20 hover:bg-black/35 border border-current transition-colors"
+                    >
+                        {toast.action.label}
+                    </button>
+                )}
+                <button
+                    type="button"
+                    onClick={() => onRemove(toast.id)}
+                    className="flex-shrink-0 btn-icon"
+                    aria-label="Dismiss"
+                >
+                    <IconX className="h-4 w-4" />
+                </button>
+            </div>
         </div>
     );
 };

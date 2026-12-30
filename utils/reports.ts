@@ -180,6 +180,7 @@ export function computeProfitLoss(
     let cogs = 0;
 
     transactions.forEach(t => {
+        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
         if (t.type === 'Return') {
             // Track returns on the SAME ex-tax basis as revenue so
             // netRevenue reconciles; COGS reversal nets the original sale.
@@ -191,7 +192,6 @@ export function computeProfitLoss(
             });
             return;
         }
-        if (t.status === 'Quotation') return;
 
         revenue += t.total - t.taxAmount;
         t.items.forEach(item => {
@@ -241,7 +241,7 @@ export function computeInventoryTurnover(
     const stockByProduct: Record<string, number> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation')
+        .filter(t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled')
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -286,7 +286,7 @@ export function computeSlowMovingStock(
     const lastSaleByProduct: Record<string, string> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation')
+        .filter(t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled')
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -360,7 +360,7 @@ export function computeSalesByCategory(transactions: Transaction[]): SalesCatego
     const map: Record<string, { count: number; revenue: number }> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation')
+        .filter(t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled')
         .forEach(t => {
             const cat = t.saleCategory || 'Uncategorized';
             if (!map[cat]) map[cat] = { count: 0, revenue: 0 };

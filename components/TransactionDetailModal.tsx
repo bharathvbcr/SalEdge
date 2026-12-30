@@ -16,11 +16,12 @@ interface TransactionDetailModalProps {
     transaction: Transaction;
     onClose: () => void;
     onEdit: (transaction: Transaction) => void;
+    onCancel?: (transaction: Transaction) => void;
     onDelete?: (transaction: Transaction) => void;
     autoPrint?: boolean;
 }
 
-export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ transaction, onEdit, onClose, onDelete, autoPrint = false }) => {
+export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ transaction, onEdit, onClose, onCancel, onDelete, autoPrint = false }) => {
     const { config } = useConfig();
     const { userRole } = useAuth();
     const { productTypes } = useMasterData();
@@ -163,6 +164,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     }, [autoPrint]);
 
     const isQuotation = tx.status === 'Quotation';
+    const isCancelled = tx.status === 'Cancelled';
 
     // Helper to find HSN from product type
     const getHsn = (itemName: string) => {
@@ -220,7 +222,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     };
 
     const upiQrCodeUrl = useMemo(() => {
-        if (!firm.financials.upiId || isQuotation || tx.type === 'Return') return null;
+        if (!firm.financials.upiId || isQuotation || isCancelled || tx.type === 'Return') return null;
 
         const upiId = firm.financials.upiId;
         const name = encodeURIComponent(firm.shopDetails.name);
@@ -231,7 +233,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
 
         // Using a reliable public QR code API
         return `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(upiString)}`;
-    }, [firm, transaction, isQuotation]);
+    }, [firm, tx, isQuotation, isCancelled]);
 
 
     return (
@@ -243,9 +245,33 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
             className="print-visible-modal print:shadow-none print:max-h-none print:max-w-none print:w-full print:rounded-none"
             closeOnBackdrop={false}
         >
-                <ModalHeader title={isQuotation ? 'Quotation Details' : 'Transaction Details'} onClose={onClose} className="print-hidden" />
+                <ModalHeader title={isQuotation ? 'Quotation Details' : isCancelled ? 'Cancelled Invoice' : 'Transaction Details'} onClose={onClose} className="print-hidden" />
                 <div className="flex-1 overflow-y-auto p-6 space-y-6 print:p-0 print:overflow-visible max-h-[70vh]">
-                    <div id="receipt-content" className="p-6 bg-white text-gray-800 text-sm print:p-8">
+                    <div id="receipt-content" className="relative overflow-hidden p-6 bg-white text-gray-800 text-sm print:p-8">
+                        {isCancelled && (
+                            <>
+                                <div
+                                    aria-hidden="true"
+                                    className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10"
+                                >
+                                    <span className="text-6xl md:text-7xl font-black uppercase tracking-[0.25em] text-red-600/20 border-8 border-red-600/25 px-8 py-3 rounded-xl -rotate-24">
+                                        CANCELLED
+                                    </span>
+                                </div>
+                                <div className="relative z-20 mb-4 p-3 rounded-lg bg-red-50 border border-red-300 text-red-800 text-xs">
+                                    <div className="font-bold uppercase tracking-wide text-red-700">
+                                        Cancelled Invoice — Zero Tax / Revenue Impact
+                                    </div>
+                                    {tx.cancelReason && (
+                                        <p className="mt-1"><span className="font-semibold">Reason:</span> {tx.cancelReason}</p>
+                                    )}
+                                    <p className="mt-0.5 text-red-700/80">
+                                        {tx.cancelledAt ? `Cancelled on ${new Date(tx.cancelledAt).toLocaleString('en-IN')}` : 'Cancelled'}
+                                        {tx.cancelledBy ? ` by ${tx.cancelledBy}` : ''}
+                                    </p>
+                                </div>
+                            </>
+                        )}
                         <div className="flex justify-between items-start pb-6 border-b border-gray-200">
                             <div className="flex flex-col items-start w-1/2">
                                 <img 
@@ -521,15 +547,22 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
 
                             <div className="text-right">
                                 {!isQuotation && (
-                                    <>
-                                        <p className="font-bold text-xs uppercase text-gray-400 mb-1">Balance Due</p>
-                                        <p className={`text-lg font-bold ${tx.status === 'Paid' ? 'text-green-600' : 'text-red-600'}`}>
-                                            {firm.financials.currencySymbol}{(tx.total - tx.payments.reduce((s, p) => s + p.amount, 0)).toFixed(2)}
-                                        </p>
-                                        {tx.status === 'Due' && tx.paymentDueDate && (
-                                            <p className="text-xs text-red-500 mt-1 font-medium">Due Date: {new Date(tx.paymentDueDate).toLocaleDateString()}</p>
-                                        )}
-                                    </>
+                                    isCancelled ? (
+                                        <>
+                                            <p className="font-bold text-xs uppercase text-gray-400 mb-1">Status</p>
+                                            <p className="text-lg font-bold text-red-600 uppercase">Cancelled</p>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="font-bold text-xs uppercase text-gray-400 mb-1">Balance Due</p>
+                                            <p className={`text-lg font-bold ${tx.status === 'Paid' ? 'text-green-600' : 'text-red-600'}`}>
+                                                {firm.financials.currencySymbol}{(tx.total - tx.payments.reduce((s, p) => s + p.amount, 0)).toFixed(2)}
+                                            </p>
+                                            {tx.status === 'Due' && tx.paymentDueDate && (
+                                                <p className="text-xs text-red-500 mt-1 font-medium">Due Date: {new Date(tx.paymentDueDate).toLocaleDateString()}</p>
+                                            )}
+                                        </>
+                                    )
                                 )}
                             </div>
                         </div>
@@ -591,15 +624,26 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 <ModalFooter className="print-hidden flex-wrap">
                     <div className="flex gap-2 flex-wrap">
                     {isQuotation ? (
-                        <button type="button" onClick={() => onEdit(tx)} className="btn-success">
-                            Convert to Sale
-                        </button>
+                        <>
+                            <button type="button" onClick={() => onEdit(tx)} className="btn-success">
+                                Convert to Sale
+                            </button>
+                            {onDelete && (
+                                <button type="button" onClick={() => onDelete(tx)} className="btn-sm btn-danger">
+                                    Delete Quotation
+                                </button>
+                            )}
+                        </>
+                    ) : isCancelled ? (
+                        <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-red-100 text-red-700 text-xs font-bold uppercase tracking-wide">
+                            Cancelled Invoice (Read-Only)
+                        </span>
                     ) : (
                         <>
                             <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
                                 Edit Sale
                             </button>
-                            {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
+                            {tx.type === 'Sale' && (
                                 <>
                                     <button
                                         type="button"
@@ -619,8 +663,13 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                     </button>
                                 </>
                             )}
-                            {onDelete && (
-                                <button type="button" onClick={() => onDelete?.(tx)} className="btn-sm btn-danger">
+                            {onCancel && (
+                                <button type="button" onClick={() => onCancel(tx)} className="btn-sm btn-danger">
+                                    Cancel Invoice
+                                </button>
+                            )}
+                            {!onCancel && userRole === 'admin' && onDelete && (
+                                <button type="button" onClick={() => onDelete(tx)} className="btn-sm btn-danger">
                                     Delete
                                 </button>
                             )}

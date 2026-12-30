@@ -180,7 +180,10 @@ export interface Transaction {
         method: 'Cash' | 'Card' | 'UPI';
         amount: number;
     }[];
-    status: 'Paid' | 'Due' | 'Quotation';
+    status: 'Paid' | 'Due' | 'Quotation' | 'Cancelled';
+    cancelledAt?: string;
+    cancelReason?: string;
+    cancelledBy?: string;
     paymentDueDate?: string; // New: Track when udhaar is promised
     notes?: string;
 }
@@ -618,12 +621,14 @@ export interface InventoryLog {
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'CANCEL' | 'RESTORE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
+    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'PaymentVoucher' | 'ServiceJob' | 'AppData' | 'Database';
     entityId: string;
     userRole: UserRole;
+    username?: string;
     details: string;
     snapshot?: string; // JSON snapshot of deleted entity
+    hasSnapshot?: boolean;
 }
 
 export interface AppNotification {

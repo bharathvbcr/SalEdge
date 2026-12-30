@@ -53,6 +53,7 @@ export function computeDayBook(
     let bankIn = 0;
 
     dayTxns.forEach(t => {
+        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
         // Return payments are refund payouts — they must reduce the day's
         // collections, mirroring computePeriodSummary. Otherwise every
         // collection day after a refund looks like a cash shortage.
@@ -134,7 +135,7 @@ export function computePeriodSummary(
     let cardIn = 0;
 
     transactions.forEach(t => {
-        if (t.status === 'Quotation') return;
+        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
 
         if (t.type === 'Return') {
             // Credit notes reduce the period's revenue/profit instead of

@@ -13,11 +13,19 @@ import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import {
+    parseAuditSnapshot,
+    validateExpenseRestore,
+    validatePaymentVoucherRestore,
+    validatePurchaseRestore,
+    validateTransactionRestore,
+} from '../utils/auditRestore.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
 const MAX_INVENTORY_LOGS = 1000;
 const MAX_AUDIT_LOGS_DISPLAYED = 200;
+const UNDO_TOAST_DURATION_MS = 10_000;
 
 interface AppDataContextType {
     isLoading: boolean;
@@ -39,6 +47,7 @@ interface AppDataContextType {
     transactions: Transaction[];
     addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
     updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => void;
+    cancelTransaction: (transactionId: string, reason: string, userRole: UserRole, username?: string) => boolean;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
@@ -60,6 +69,7 @@ interface AppDataContextType {
     addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => void;
     deletePaymentVoucher: (id: string) => void;
     auditLogs: AuditLog[];
+    restoreFromAuditSnapshot: (entry: AuditLog, snapshotJson: string) => { ok: boolean; error?: string };
     dailyCloses: DailyClose[];
     saveDailyClose: (close: Omit<DailyClose, 'id' | 'closedAt'>) => DailyClose;
     reopenDailyClose: (date: string, firmId?: string) => void;
@@ -77,7 +87,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const { addToast } = useToast();
     const { productTypes } = useMasterData();
     const { config } = useConfig();
-    const { userRole } = useAuth();
+    const { user, userRole } = useAuth();
 
     const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
     const [scrapInventory, setScrapInventory, scrapLoading] = useApiStorage<ScrapItem[]>('scrapInventory', []);
@@ -109,7 +119,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                     entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
                     entityId: e.entityId || '',
                     userRole: (e.userRole || 'staff') as AuditLog['userRole'],
+                    username: e.username,
                     details: e.details || '',
+                    hasSnapshot: Boolean(e.hasSnapshot),
                 })));
             })
             .catch(() => { /* viewer falls back to "no entries" */ });
@@ -135,21 +147,31 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [txLoading, setTransactions]);
 
     const addAuditLog = useCallback((log: Omit<AuditLog, 'id' | 'date'>) => {
+        const tempId = `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const entry: AuditLog = {
-            id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            id: tempId,
             date: new Date().toISOString(),
             ...log,
+            username: log.username ?? user?.username,
+            hasSnapshot: Boolean(log.snapshot),
         };
         setAuditLogs(prev => [entry, ...prev].slice(0, MAX_AUDIT_LOGS_DISPLAYED));
-        api.postAuditLog({
+        void api.postAuditLog({
             action: entry.action,
             entityType: entry.entityType,
             entityId: entry.entityId,
             userRole: entry.userRole,
             details: entry.details,
             snapshot: entry.snapshot,
+        }).then(res => {
+            if (res && typeof res.id === 'number') {
+                const serverId = `SRV-${res.id}`;
+                setAuditLogs(prev => prev.map(item =>
+                    item.id === tempId ? { ...item, id: serverId } : item
+                ));
+            }
         });
-    }, []);
+    }, [user?.username]);
 
     useEffect(() => {
         const needsSharedFirm = inventory.some(item => item.firmId !== SHARED_INVENTORY_FIRM_ID);
@@ -545,7 +567,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
-        if (transaction.status === 'Quotation') return { ok: true, warnings };
+        if (transaction.status === 'Quotation' || transaction.status === 'Cancelled') return { ok: true, warnings };
 
         const isReturn = transaction.type === 'Return';
         for (const item of transaction.items) {
@@ -560,8 +582,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return { ok: warnings.length === 0, warnings };
     }, [inventory]);
 
-    const reverseTransactionStock = useCallback((transaction: Transaction) => {
-        if (transaction.status === 'Quotation') return;
+    const reverseTransactionStock = useCallback((transaction: Transaction, reasonPrefix = 'Delete reversal') => {
+        if (transaction.status === 'Quotation' || transaction.status === 'Cancelled') return;
         const isReturn = transaction.type === 'Return';
 
         const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
@@ -577,7 +599,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 productName: getProductName(invItem.productTypeId),
                 change: newStock - invItem.stock,
                 newQuantity: newStock,
-                reason: `Delete reversal: ${transaction.id}`,
+                reason: `${reasonPrefix}: ${transaction.invoiceNumber || transaction.id}`,
                 referenceId: transaction.id,
             });
             return { ...invItem, stock: newStock };
@@ -587,7 +609,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             setInventory(updatedInventory);
             pendingLogs.forEach(addInventoryLog);
         }
-    }, [inventory, setInventory, addInventoryLog, getProductName]);
+    }, [inventory, setInventory, addInventoryLog, getProductName, normalizeInventoryRecords]);
 
     const getTransactionDeleteWarnings = useCallback((transactionId: string): { ok: boolean; warnings: string[] } | null => {
         const transaction = transactions.find(t => t.id === transactionId);
@@ -595,7 +617,60 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return checkStockReversalForDelete(transaction);
     }, [transactions, checkStockReversalForDelete]);
 
-    const deleteTransaction = useCallback((transactionId: string, userRole: UserRole, skipConfirm = false): boolean => {
+    const cancelTransaction = useCallback((
+        transactionId: string,
+        reason: string,
+        role: UserRole,
+        username?: string
+    ): boolean => {
+        const transaction = transactions.find(t => t.id === transactionId);
+        if (!transaction) {
+            addToast('Transaction not found.', 'error');
+            return false;
+        }
+        if (transaction.status === 'Cancelled') {
+            addToast('Transaction is already cancelled.', 'info');
+            return false;
+        }
+        if (transaction.status === 'Quotation') {
+            addToast('Quotations can be deleted directly rather than cancelled.', 'warning');
+            return false;
+        }
+        const trimmedReason = reason.trim();
+        if (!trimmedReason) {
+            addToast('Please provide a cancellation reason.', 'error');
+            return false;
+        }
+
+        reverseTransactionStock(transaction, 'Cancel reversal');
+        setWarrantyLogs(prev => prev.filter(log => log.transactionId !== transactionId));
+
+        const cancelledAt = new Date().toISOString();
+        const cancelledBy = username || user?.username || role;
+        const cancelledTx: Transaction = {
+            ...transaction,
+            status: 'Cancelled',
+            cancelledAt,
+            cancelReason: trimmedReason,
+            cancelledBy,
+        };
+
+        setTransactions(prev => prev.map(t => t.id === transactionId ? cancelledTx : t));
+
+        addAuditLog({
+            action: 'CANCEL',
+            entityType: 'Transaction',
+            entityId: transactionId,
+            userRole: role,
+            details: `Cancelled ${transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}. Reason: ${trimmedReason}`,
+            snapshot: JSON.stringify(transaction),
+        });
+
+        addToast(`Invoice ${transaction.invoiceNumber || transactionId} cancelled. Stock reversed and GST number preserved.`, 'warning');
+        return true;
+    }, [transactions, user?.username, reverseTransactionStock, setWarrantyLogs, setTransactions, addAuditLog, addToast]);
+
+    const deleteTransaction = useCallback((transactionId: string, role: UserRole, skipConfirm = false): boolean => {
         const transaction = transactions.find(t => t.id === transactionId);
         if (!transaction) {
             addToast('Transaction not found.', 'error');
@@ -612,12 +687,35 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             action: 'DELETE',
             entityType: 'Transaction',
             entityId: transactionId,
-            userRole,
-            details: `Deleted ${transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}`,
+            userRole: role,
+            details: `Deleted ${transaction.status === 'Quotation' ? 'Quotation' : transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}`,
             snapshot: JSON.stringify(transaction),
         });
 
-        addToast('Transaction deleted.', 'warning');
+        if (transaction.status === 'Quotation') {
+            addToast(`Quotation ${transaction.invoiceNumber || transaction.id} deleted.`, 'warning', {
+                durationMs: UNDO_TOAST_DURATION_MS,
+                action: {
+                    label: 'Undo',
+                    onClick: () => {
+                        setTransactions(prev => {
+                            if (prev.some(t => t.id === transaction.id)) return prev;
+                            return [transaction, ...prev];
+                        });
+                        addAuditLog({
+                            action: 'RESTORE',
+                            entityType: 'Transaction',
+                            entityId: transaction.id,
+                            userRole: role,
+                            details: `Undid deletion of Quotation ${transaction.invoiceNumber || transaction.id} for ${transaction.customerName}`,
+                        });
+                        addToast(`Quotation ${transaction.invoiceNumber || transaction.id} restored.`, 'success');
+                    },
+                },
+            });
+        } else {
+            addToast('Transaction deleted.', 'warning');
+        }
         return true;
     }, [transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
 
@@ -639,9 +737,42 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [setExpenses, addToast]);
 
     const deleteExpense = useCallback((expenseId: string) => {
+        const expense = expenses.find(exp => exp.id === expenseId);
+        if (!expense) {
+            addToast('Expense not found.', 'error');
+            return;
+        }
+        const role: UserRole = userRole || 'staff';
         setExpenses(prev => prev.filter(exp => exp.id !== expenseId));
-        addToast('Expense deleted!', 'warning');
-    }, [setExpenses, addToast]);
+        addAuditLog({
+            action: 'DELETE',
+            entityType: 'Expense',
+            entityId: expense.id,
+            userRole: role,
+            details: `Deleted expense "${expense.description}" (${expense.category}) of ₹${expense.amount.toFixed(2)}`,
+            snapshot: JSON.stringify(expense),
+        });
+        addToast(`Expense "${expense.description}" deleted.`, 'warning', {
+            durationMs: UNDO_TOAST_DURATION_MS,
+            action: {
+                label: 'Undo',
+                onClick: () => {
+                    setExpenses(prev => {
+                        if (prev.some(e => e.id === expense.id)) return prev;
+                        return [expense, ...prev].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+                    });
+                    addAuditLog({
+                        action: 'RESTORE',
+                        entityType: 'Expense',
+                        entityId: expense.id,
+                        userRole: role,
+                        details: `Undid deletion of expense "${expense.description}" of ₹${expense.amount.toFixed(2)}`,
+                    });
+                    addToast(`Expense "${expense.description}" restored.`, 'success');
+                },
+            },
+        });
+    }, [expenses, userRole, setExpenses, addAuditLog, addToast]);
 
     const findBatchesForPurchaseItem = (purchase: Purchase, item: PurchaseItem, currentInventory: InventoryItem[]): InventoryItem[] => {
         if (item.serialNumbers && item.serialNumbers.length > 0) {
@@ -871,9 +1002,175 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [setPaymentVouchers, addToast]);
 
     const deletePaymentVoucher = useCallback((id: string) => {
+        const voucher = paymentVouchers.find(v => v.id === id);
+        if (!voucher) {
+            addToast('Voucher not found.', 'error');
+            return;
+        }
+        const role: UserRole = userRole || 'staff';
         setPaymentVouchers(prev => prev.filter(v => v.id !== id));
-        addToast('Voucher deleted', 'warning');
-    }, [setPaymentVouchers, addToast]);
+        addAuditLog({
+            action: 'DELETE',
+            entityType: 'PaymentVoucher',
+            entityId: voucher.id,
+            userRole: role,
+            details: `Deleted ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
+            snapshot: JSON.stringify(voucher),
+        });
+        addToast(`${voucher.type} voucher for ${voucher.partyName} deleted.`, 'warning', {
+            durationMs: UNDO_TOAST_DURATION_MS,
+            action: {
+                label: 'Undo',
+                onClick: () => {
+                    setPaymentVouchers(prev => {
+                        if (prev.some(v => v.id === voucher.id)) return prev;
+                        return [voucher, ...prev];
+                    });
+                    addAuditLog({
+                        action: 'RESTORE',
+                        entityType: 'PaymentVoucher',
+                        entityId: voucher.id,
+                        userRole: role,
+                        details: `Undid deletion of ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
+                    });
+                    addToast(`${voucher.type} voucher restored.`, 'success');
+                },
+            },
+        });
+    }, [paymentVouchers, userRole, setPaymentVouchers, addAuditLog, addToast]);
+
+    const restoreFromAuditSnapshot = useCallback((entry: AuditLog, snapshotJson: string): { ok: boolean; error?: string } => {
+        if (userRole !== 'admin') {
+            const error = 'Only administrators can restore records from audit snapshots.';
+            addToast(error, 'error');
+            return { ok: false, error };
+        }
+
+        const parsed = parseAuditSnapshot(snapshotJson);
+        if (!parsed.ok) {
+            const parseError = (parsed as { ok: false; error: string }).error;
+            addToast(parseError, 'error');
+            return { ok: false, error: parseError };
+        }
+
+        if (entry.entityType === 'Transaction') {
+            const tx = parsed.data as unknown as Transaction;
+            const check = validateTransactionRestore(tx, transactions, inventory);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore transaction.', 'error');
+                return check;
+            }
+
+            if (tx.status !== 'Quotation' && tx.status !== 'Cancelled') {
+                const isReturn = tx.type === 'Return';
+                const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
+                const updatedInventory = normalizeInventoryRecords(inventory.map(invItem => {
+                    const itemInTx = tx.items.find(i => i.id === invItem.id && !i.isCustom && !i.isBuyback);
+                    if (!itemInTx) return invItem;
+                    const quantityChange = isReturn ? itemInTx.quantity : -itemInTx.quantity;
+                    const newStock = isSerialTrackedItem(invItem)
+                        ? clampSerialStock(invItem.stock + quantityChange)
+                        : invItem.stock + quantityChange;
+                    pendingLogs.push({
+                        inventoryItemId: invItem.id,
+                        productName: getProductName(invItem.productTypeId),
+                        change: newStock - invItem.stock,
+                        newQuantity: newStock,
+                        reason: `Restored from audit: ${tx.invoiceNumber || tx.id}`,
+                        referenceId: tx.id,
+                    });
+                    return { ...invItem, stock: newStock };
+                }));
+                if (pendingLogs.length > 0) {
+                    setInventory(updatedInventory);
+                    pendingLogs.forEach(addInventoryLog);
+                }
+                if (!isReturn) {
+                    manageWarrantyLogs(tx);
+                }
+            }
+
+            setTransactions(prev => [tx, ...prev]);
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'Transaction',
+                entityId: tx.id,
+                userRole: 'admin',
+                details: `Restored ${tx.status === 'Quotation' ? 'Quotation' : tx.type} ${tx.invoiceNumber || tx.id} for ${tx.customerName} from audit log ${entry.id}`,
+            });
+            addToast(`Transaction ${tx.invoiceNumber || tx.id} restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        if (entry.entityType === 'Purchase') {
+            const purchase = parsed.data as unknown as Purchase;
+            const check = validatePurchaseRestore(purchase, purchases, inventory);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore purchase.', 'error');
+                return check;
+            }
+            setPurchases(prev => [purchase, ...prev]);
+            if (purchase.status === 'Received') {
+                applyPurchaseStock(purchase);
+            }
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'Purchase',
+                entityId: purchase.id,
+                userRole: 'admin',
+                details: `Restored purchase ${purchase.supplierInvoiceNumber || purchase.id} from audit log ${entry.id}`,
+            });
+            addToast(`Purchase ${purchase.supplierInvoiceNumber || purchase.id} restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        if (entry.entityType === 'Expense') {
+            const expense = parsed.data as unknown as Expense;
+            const check = validateExpenseRestore(expense, expenses);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore expense.', 'error');
+                return check;
+            }
+            setExpenses(prev => [expense, ...prev].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'Expense',
+                entityId: expense.id,
+                userRole: 'admin',
+                details: `Restored expense "${expense.description}" of ₹${expense.amount.toFixed(2)} from audit log ${entry.id}`,
+            });
+            addToast(`Expense "${expense.description}" restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        if (entry.entityType === 'PaymentVoucher') {
+            const voucher = parsed.data as unknown as PaymentVoucher;
+            const check = validatePaymentVoucherRestore(voucher, paymentVouchers);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore payment voucher.', 'error');
+                return check;
+            }
+            setPaymentVouchers(prev => [voucher, ...prev]);
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'PaymentVoucher',
+                entityId: voucher.id,
+                userRole: 'admin',
+                details: `Restored ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)} from audit log ${entry.id}`,
+            });
+            addToast(`${voucher.type} voucher restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        const error = `Restoring entity type "${entry.entityType}" is not supported.`;
+        addToast(error, 'error');
+        return { ok: false, error };
+    }, [
+        userRole, transactions, purchases, expenses, paymentVouchers, inventory,
+        setTransactions, setPurchases, setExpenses, setPaymentVouchers, setInventory,
+        addInventoryLog, manageWarrantyLogs, applyPurchaseStock, addAuditLog, addToast,
+        getProductName, normalizeInventoryRecords,
+    ]);
 
     const saveDailyClose = useCallback((close: Omit<DailyClose, 'id' | 'closedAt'>): DailyClose => {
         const entry: DailyClose = {
@@ -939,14 +1236,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         serviceJobs, addServiceJob, updateServiceJob,
-        transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        transactions, addTransaction, updateTransaction, cancelTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         warrantyLogs,
         expenses, addExpense, updateExpense, deleteExpense,
         inventoryLogs,
         purchases, addPurchase, importPurchases, updatePurchase, deletePurchase,
         purchaseInvoiceQueue, addPurchaseInvoiceUpload, removePurchaseInvoiceUpload,
         paymentVouchers, addPaymentVoucher, deletePaymentVoucher,
-        auditLogs,
+        auditLogs, restoreFromAuditSnapshot,
         dailyCloses, saveDailyClose, reopenDailyClose,
         monthlyCloses, saveMonthlyClose, reopenMonthlyClose,
         yearlyCloses, saveYearlyClose, reopenYearlyClose,
@@ -955,14 +1252,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         serviceJobs, addServiceJob, updateServiceJob,
-        transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        transactions, addTransaction, updateTransaction, cancelTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         warrantyLogs,
         expenses, addExpense, updateExpense, deleteExpense,
         inventoryLogs,
         purchases, addPurchase, importPurchases, updatePurchase, deletePurchase,
         purchaseInvoiceQueue, addPurchaseInvoiceUpload, removePurchaseInvoiceUpload,
         paymentVouchers, addPaymentVoucher, deletePaymentVoucher,
-        auditLogs,
+        auditLogs, restoreFromAuditSnapshot,
         dailyCloses, saveDailyClose, reopenDailyClose,
         monthlyCloses, saveMonthlyClose, reopenMonthlyClose,
         yearlyCloses, saveYearlyClose, reopenYearlyClose,

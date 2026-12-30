@@ -45,7 +45,7 @@ export function buildAiBusinessSnapshot(
     const pl = computeProfitLoss(periodTransactions, periodExpenses);
 
     const completedSales = periodTransactions.filter(
-        t => t.type !== 'Return' && t.status !== 'Quotation',
+        t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled',
     );
 
     // Product ranking is line-grain and excludes tax/discounts/buyback/custom.

@@ -6,7 +6,7 @@ import { Transaction } from '../types.ts';
 import { EmptyState } from './EmptyState.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { SearchInput } from './SearchInput.tsx';
-import { IconBox, IconChevronUp, IconChevronDown, IconPrint, IconTrash } from './icons.tsx';
+import { IconBox, IconChevronUp, IconChevronDown, IconPrint, IconTrash, IconX } from './icons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 
@@ -16,6 +16,7 @@ interface TransactionsLogProps {
     transactions: Transaction[];
     onViewDetails: (transaction: Transaction) => void;
     onViewReceipt: (transaction: Transaction) => void;
+    onCancel?: (transaction: Transaction) => void;
     onDelete?: (transaction: Transaction) => void;
     onAddTransaction: () => void;
     searchQuery: string;
@@ -41,6 +42,7 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
     transactions,
     onViewDetails,
     onViewReceipt,
+    onCancel,
     onDelete,
     onAddTransaction,
     searchQuery,
@@ -133,9 +135,13 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                     <tbody>
                         {transactions.length > 0 ? transactions.map(t => {
                             const firm = config.firms.find(f => f.id === t.firmId);
+                            const isCancelled = t.status === 'Cancelled';
+                            const isQuotation = t.status === 'Quotation';
                             return (
-                                <tr key={t.id}>
-                                    <td className="font-mono font-medium text-text-primary text-xs">{t.invoiceNumber || t.id}</td>
+                                <tr key={t.id} className={isCancelled ? 'opacity-65 bg-bg-tertiary/40' : undefined}>
+                                    <td className={`font-mono font-medium text-text-primary text-xs ${isCancelled ? 'line-through' : ''}`}>
+                                        {t.invoiceNumber || t.id}
+                                    </td>
                                     <td className="whitespace-nowrap">{new Date(t.date).toLocaleDateString()}</td>
                                     <td className="font-medium text-text-primary">{t.customerName}</td>
                                     <td>
@@ -145,9 +151,19 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                             <span className="text-text-muted text-xs">—</span>
                                         )}
                                     </td>
-                                    <td className="text-right font-semibold text-text-primary whitespace-nowrap">{firm?.financials.currencySymbol || '₹'}{t.total.toFixed(2)}</td>
+                                    <td className={`text-right font-semibold text-text-primary whitespace-nowrap ${isCancelled ? 'line-through text-text-muted' : ''}`}>
+                                        {firm?.financials.currencySymbol || '₹'}{t.total.toFixed(2)}
+                                    </td>
                                     <td className="text-center">
-                                        <span className={`badge ${t.status === 'Paid' ? 'badge-green' : t.status === 'Due' ? 'badge-red' : 'badge-yellow'}`}>
+                                        <span
+                                            className={`badge ${
+                                                t.status === 'Paid' ? 'badge-green' :
+                                                t.status === 'Due' ? 'badge-red' :
+                                                t.status === 'Cancelled' ? 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300' :
+                                                'badge-yellow'
+                                            }`}
+                                            title={isCancelled && t.cancelReason ? `Reason: ${t.cancelReason}` : undefined}
+                                        >
                                             {t.status}
                                         </span>
                                     </td>
@@ -176,7 +192,29 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                                     Convert
                                                 </button>
                                             )}
-                                            {userRole === 'admin' && onDelete && (
+                                            {!isQuotation && !isCancelled && onCancel && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onCancel(t)}
+                                                    title="Cancel Invoice"
+                                                    className="btn-icon text-amber-600 hover:text-amber-700"
+                                                    aria-label="Cancel invoice"
+                                                >
+                                                    <IconX className="w-5 h-5" />
+                                                </button>
+                                            )}
+                                            {isQuotation && onDelete && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onDelete(t)}
+                                                    title="Delete Quotation"
+                                                    className="btn-icon text-red-500 hover:text-red-700"
+                                                    aria-label="Delete quotation"
+                                                >
+                                                    <IconTrash className="w-5 h-5" />
+                                                </button>
+                                            )}
+                                            {!isQuotation && !isCancelled && !onCancel && userRole === 'admin' && onDelete && (
                                                 <button onClick={() => onDelete(t)} title="Delete" className="btn-icon text-red-500 hover:text-red-700" aria-label="Delete transaction">
                                                     <IconTrash className="w-5 h-5" />
                                                 </button>

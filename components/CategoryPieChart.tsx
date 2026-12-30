@@ -32,6 +32,7 @@ export const CategoryPieChart: React.FC<CategoryPieChartProps> = ({ transactions
         };
 
         transactions.forEach(t => {
+            if (t.status === 'Quotation' || t.status === 'Cancelled') return;
             t.items.forEach(item => {
                 const saleValue = Math.abs(item.price * item.quantity);
                 if (item.isBuyback) {

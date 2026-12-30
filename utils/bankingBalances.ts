@@ -10,6 +10,7 @@ export function computeBalances(
     let bankBalance = 0;
 
     transactions.forEach(t => {
+        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
         // Return (credit note) payments are refunds: money leaves the drawer /
         // bank. Payment amounts are stored positive for returns, so flip the
         // direction instead of adding the payout as income.
