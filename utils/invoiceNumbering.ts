@@ -5,7 +5,7 @@ import type {
     InvoiceSeparator,
     InvoiceSeriesRule,
     Transaction,
-} from '../types.ts';
+} from '../types.js';
 
 /**
  * GST Rule 46(b) limits invoice numbers to 16 characters containing only

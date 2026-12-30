@@ -14,21 +14,21 @@ import type {
     ScrapItem,
     Transaction,
     WarrantyLog,
-} from '../../types.ts';
+} from '../../types.js';
 import {
     formatInvoiceNumber,
     getIndianFinancialYear,
     mergeInvoiceNumbering,
     resolveDocumentType,
     validateInvoiceNumber,
-} from '../../utils/invoiceNumbering.ts';
+} from '../../utils/invoiceNumbering.js';
 import {
     clampSerialStock,
     isSerialTrackedItem,
     parseTransactionSerials,
     validateUniqueCartSerials,
-} from '../../utils/serialNumbers.ts';
-import { computeWarrantyEnds } from '../../utils/warrantyDates.ts';
+} from '../../utils/serialNumbers.js';
+import { computeWarrantyEnds } from '../../utils/warrantyDates.js';
 
 const MAX_INVENTORY_LOGS = 1000;
 

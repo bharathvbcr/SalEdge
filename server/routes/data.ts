@@ -11,8 +11,9 @@ import {
     backupDatabase,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
-import type { AppConfig, Firm } from '../../types.ts';
-import { mergeInvoiceNumbering, validateInvoiceNumberingSettings } from '../../utils/invoiceNumbering.ts';
+import type { AppConfig, Firm, Transaction } from '../../types.js';
+import { mergeInvoiceNumbering, validateInvoiceNumberingSettings } from '../../utils/invoiceNumbering.js';
+import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -95,6 +96,58 @@ export function putDataHandler(req: Request, res: Response): void {
                     firmName: firm.shopDetails?.name || firm.id,
                     summary: `FY=${nextMerged.fyFormat}, sep="${nextMerged.separator}", TI=${validation.previews.taxInvoice}, BOS=${validation.previews.billOfSupply}, CN=${validation.previews.creditNote}, QTN=${validation.previews.quotation}`,
                 });
+            }
+        }
+    }
+
+    if (key === 'transactions' && Array.isArray(value)) {
+        const existingEnvelope = getData('transactions');
+        const existingTransactions = Array.isArray(existingEnvelope?.value)
+            ? (existingEnvelope.value as Array<Partial<Transaction>>)
+            : [];
+        const existingIds = new Set<string>(
+            existingTransactions
+                .map(t => (t && typeof t === 'object' && typeof t.id === 'string' ? t.id : ''))
+                .filter(Boolean)
+        );
+
+        const configEnvelope = getData('config');
+        const storedConfig = configEnvelope?.value as Partial<AppConfig> | undefined;
+        const firms = Array.isArray(storedConfig?.firms) ? (storedConfig.firms as Firm[]) : [];
+        const firmsById = new Map<string, Firm>(firms.map(f => [f.id, f]));
+
+        for (const rawTx of value) {
+            if (!rawTx || typeof rawTx !== 'object') continue;
+            const tx = rawTx as Partial<Transaction>;
+            // Grandfather existing historical transaction IDs so legacy databases
+            // and edits to unrelated fields never break.
+            if (typeof tx.id === 'string' && existingIds.has(tx.id)) continue;
+
+            if (typeof tx.firmId !== 'string' || (tx.taxRegime !== 'Regular' && tx.taxRegime !== 'Composition')) {
+                continue;
+            }
+
+            const firm = firmsById.get(tx.firmId);
+            const validation = validateTransactionGstCompliance(
+                {
+                    firmId: tx.firmId,
+                    taxRegime: tx.taxRegime,
+                    customerGst: tx.customerGst,
+                    placeOfSupply: tx.placeOfSupply,
+                    isInterstate: tx.isInterstate,
+                    type: tx.type ?? 'Sale',
+                    status: tx.status ?? 'Paid',
+                },
+                firm
+            );
+
+            if (!validation.valid) {
+                res.status(400).json({
+                    error: validation.error,
+                    code: validation.code,
+                    transactionId: tx.id,
+                });
+                return;
             }
         }
     }
