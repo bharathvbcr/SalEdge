@@ -134,11 +134,13 @@ try {
         assert.ok(html.toLowerCase().includes('<!doctype html'), 'Root route should return HTML');
     }
 
-    // Exercise bcryptjs + jsonwebtoken + SQLite user table
+    // Exercise bcryptjs + jsonwebtoken + SQLite user table using the local sandbox's seeded account
+    const seededUser = process.env.SALEDGE_VERIFY_USER ?? 'admin';
+    const seededPass = process.env.SALEDGE_VERIFY_PASS ?? `${seededUser}123`;
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'admin123' }),
+        body: JSON.stringify({ username: seededUser, password: seededPass }),
     });
     assert.equal(loginRes.status, 200, 'Seeded admin login must succeed');
     const { token } = await loginRes.json();
