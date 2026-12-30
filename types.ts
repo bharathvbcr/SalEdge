@@ -637,6 +637,6 @@ export interface AppNotification {
     referenceId?: string;
 }
 
-export type Page = 'Dashboard' | 'Sales' | 'Purchases' | 'Banking' | 'Customers' | 'Products' | 'Expenses' | 'Charging Services' | 'Warranty' | 'Reports' | 'Settings' | 'Mobile';
+export type Page = 'Dashboard' | 'Sales' | 'Purchases' | 'Banking' | 'Customers' | 'Products' | 'Expenses' | 'Charging Services' | 'Warranty' | 'Reports' | 'Settings' | 'Mobile' | 'Support';
 
 export type UserRole = 'admin' | 'staff';

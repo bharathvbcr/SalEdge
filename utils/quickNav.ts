@@ -61,6 +61,7 @@ export const QUICK_NAV_PAGES: { page: Page; label: string; keywords: string[] }[
     { page: 'Banking', label: 'Banking', keywords: ['bank', 'cash'] },
     { page: 'Reports', label: 'Reports', keywords: ['analytics'] },
     { page: 'Settings', label: 'Settings', keywords: ['config', 'preferences'] },
+    { page: 'Support', label: 'Support & Diagnostics', keywords: ['help', 'diagnostics', 'outbox', 'sync', 'shortcuts', 'health', 'lan'] },
 ];
 
 export function filterQuickNavItems(items: QuickNavAction[], query: string): QuickNavAction[] {

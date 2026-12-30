@@ -15,12 +15,16 @@ import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { NotificationProvider } from './context/NotificationContext.tsx';
 import { LockScreen } from './components/LockScreen.tsx';
 import { ForcePasswordChange } from './components/ForcePasswordChange.tsx';
-import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ErrorBoundary, RECOVER_DASHBOARD_EVENT, RECOVER_DASHBOARD_FLAG } from './components/ErrorBoundary.tsx';
 import { setStorageConflictHandler, setStorageSaveHandlers, setStorageHydrationHandler } from './hooks/useApiStorage.tsx';
 import { HydrationWarningBanner } from './components/HydrationWarningBanner.tsx';
+import { OfflineOutboxProvider } from './context/OfflineOutboxContext.tsx';
+import { OfflineOutboxBanner } from './components/OfflineOutboxBanner.tsx';
+import { OutboxConflictModal } from './components/OutboxConflictModal.tsx';
 import { AppHeader } from './components/AppHeader.tsx';
 import { LoadingScreen, PageLoadingFallback } from './components/LoadingSpinner.tsx';
 import { getDefaultPage, isPageAllowed } from './utils/roleAccess.ts';
+import { isTypingTarget } from './utils/shortcuts.ts';
 import { clearMobilePageQuery, isMobileViewport, resolveInitialMobilePage, stashMobileRedirect, getRequestedPage } from './utils/mobileConnect.ts';
 import { SessionTimeoutWarning } from './components/SessionTimeoutWarning.tsx';
 import { QuickNavPalette } from './components/QuickNavPalette.tsx';
@@ -36,6 +40,7 @@ const ChargingServicePage = React.lazy(() => import('./components/ChargingServic
 const WarrantyPage = React.lazy(() => import('./components/WarrantyPage.tsx').then(module => ({ default: module.WarrantyPage })));
 const ReportsPage = React.lazy(() => import('./components/ReportsPage.tsx').then(module => ({ default: module.ReportsPage })));
 const SettingsPage = React.lazy(() => import('./components/SettingsPage.tsx').then(module => ({ default: module.SettingsPage })));
+const SupportDiagnosticsPage = React.lazy(() => import('./components/SupportDiagnosticsPage.tsx').then(module => ({ default: module.SupportDiagnosticsPage })));
 const MobileCompanionPage = React.lazy(() => import('./components/MobileCompanionPage.tsx').then(module => ({ default: module.MobileCompanionPage })));
 const MobileCompanionDesktopHint = React.lazy(() => import('./components/MobileCompanionPage.tsx').then(module => ({ default: module.MobileCompanionDesktopHint })));
 
@@ -64,11 +69,10 @@ const MainLayout: React.FC = () => {
                 e.preventDefault();
                 setQuickNavOpen(true);
             } else if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                const target = e.target as HTMLElement | null;
-                const isTyping = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-                if (!isTyping) {
+                if (!isTypingTarget(e.target)) {
                     e.preventDefault();
-                    setQuickNavOpen(prev => !prev);
+                    setQuickNavOpen(false);
+                    setActivePageState('Support');
                 }
             }
         };
@@ -76,10 +80,32 @@ const MainLayout: React.FC = () => {
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, []);
 
+    useEffect(() => {
+        const onRecoverDashboard = () => {
+            setActivePageState(isPageAllowed(userRole, 'Dashboard') ? 'Dashboard' : getDefaultPage(userRole));
+        };
+        window.addEventListener(RECOVER_DASHBOARD_EVENT, onRecoverDashboard);
+        return () => window.removeEventListener(RECOVER_DASHBOARD_EVENT, onRecoverDashboard);
+    }, [userRole]);
+
     const closeQuickNav = useCallback(() => setQuickNavOpen(false), []);
 
     useEffect(() => {
         if (userRole && !pageInitialized) {
+            let recoverDashboard = false;
+            try {
+                if (sessionStorage.getItem(RECOVER_DASHBOARD_FLAG) === '1') {
+                    sessionStorage.removeItem(RECOVER_DASHBOARD_FLAG);
+                    recoverDashboard = true;
+                }
+            } catch {
+                // Ignore storage errors
+            }
+            if (recoverDashboard) {
+                setActivePageState(isPageAllowed(userRole, 'Dashboard') ? 'Dashboard' : getDefaultPage(userRole));
+                setPageInitialized(true);
+                return;
+            }
             const requestedPage = resolveInitialMobilePage();
             const defaultPage = getDefaultPage(userRole, {
                 requestedPage,
@@ -115,6 +141,7 @@ const MainLayout: React.FC = () => {
             case 'Warranty': return <WarrantyPage />;
             case 'Reports': return <ReportsPage />;
             case 'Settings': return <SettingsPage />;
+            case 'Support': return <SupportDiagnosticsPage onNavigate={setActivePage} />;
             case 'Mobile': return (
                 <>
                     <MobileCompanionPage onNavigate={setActivePage} />
@@ -141,6 +168,7 @@ const MainLayout: React.FC = () => {
                     onMenuClick={() => setSidebarOpen(true)}
                     onNavigate={setActivePage}
                 />
+                <OfflineOutboxBanner onNavigate={setActivePage} />
                 <div className="flex-1 overflow-y-auto pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
                     <Suspense fallback={<LoadingFallback />}>
                         {renderPage()}
@@ -148,6 +176,7 @@ const MainLayout: React.FC = () => {
                 </div>
                 <BottomNav activePage={activePage} setActivePage={setActivePage} />
             </main>
+            <OutboxConflictModal />
             <ToastContainer />
             {quickNavOpen && userRole && (
                 <QuickNavPalette
@@ -197,10 +226,12 @@ const AuthenticatedApp: React.FC = () => {
                             <AppDataProvider>
                                 <DataLoadingGate>
                                     {hydrationFailed && <HydrationWarningBanner />}
-                                    <NotificationProvider>
-                                        <SessionTimeoutWarning />
-                                        <MainLayout />
-                                    </NotificationProvider>
+                                    <OfflineOutboxProvider>
+                                        <NotificationProvider>
+                                            <SessionTimeoutWarning />
+                                            <MainLayout />
+                                        </NotificationProvider>
+                                    </OfflineOutboxProvider>
                                 </DataLoadingGate>
                             </AppDataProvider>
                         </MasterDataProvider>

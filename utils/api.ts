@@ -122,7 +122,29 @@ function isUploadPath(path: string): boolean {
     return path.startsWith('/api/ai/') || path.startsWith('/api/einvoice/');
 }
 
+export interface HealthInfo {
+    status: string;
+    storage: string;
+    port: number;
+}
+
+export interface NetworkInfo {
+    lanHosts: string[];
+    apiPort: number;
+    frontendPort: number;
+    protocol: 'http' | 'https';
+    httpsAvailable: boolean;
+}
+
 export const api = {
+    getHealth() {
+        return request<HealthInfo>('/api/health', { timeoutMs: 5_000 });
+    },
+
+    getNetworkInfo() {
+        return request<NetworkInfo>('/api/network-info', { timeoutMs: 5_000 });
+    },
+
     login(username: string, password: string) {
         return request<{ token: string; mustChangePassword?: boolean; user: ApiUser }>('/api/auth/login', {
             method: 'POST',

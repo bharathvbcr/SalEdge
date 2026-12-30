@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
 import { api, ApiError } from '../utils/api.ts';
+import {
+    enqueueOutboxWrite,
+    getOutboxActiveUser,
+    OUTBOX_RECONCILED_EVENT,
+    OutboxReconciledDetail,
+    removeOutboxEntry,
+} from '../utils/offlineOutbox.ts';
 
 type ConflictHandler = (message: string) => void;
 type SaveErrorHandler = (message: string, key: string) => void;
@@ -125,6 +132,11 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                 versionRef.current = result.version;
                 markHydrationRecovered(key);
 
+                const activeUser = getOutboxActiveUser();
+                if (activeUser !== null) {
+                    void removeOutboxEntry(activeUser, key).catch(() => { /* ignore */ });
+                }
+
                 const channel = getSyncChannel();
                 channel?.postMessage({ key, version: result.version, tabId } satisfies SyncMessage);
 
@@ -144,14 +156,34 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             });
     }, [key, handleConflict]);
 
-    const scheduleRetry = useCallback((value: T) => {
+    const scheduleRetry = useCallback((value: T, lastErr?: unknown) => {
         const attempt = attemptRef.current;
         if (attempt >= RETRY_DELAYS_MS.length) {
             hasFailedSaveRef.current = true;
-            globalSaveErrorHandler?.(
-                'Could not save changes after several attempts. Your latest edits may be lost — check your connection.',
+            const errorMessage = lastErr instanceof Error ? lastErr.message : 'Unable to reach server';
+            void enqueueOutboxWrite({
                 key,
-            );
+                value,
+                baseVersion: versionRef.current,
+                lastError: errorMessage,
+            }).then(result => {
+                if (result.ok) {
+                    globalSaveErrorHandler?.(
+                        'Server unreachable — edits saved to your local offline outbox for recovery.',
+                        key,
+                    );
+                } else {
+                    globalSaveErrorHandler?.(
+                        result.quotaError || 'Could not save changes after several attempts. Check your connection.',
+                        key,
+                    );
+                }
+            }).catch(() => {
+                globalSaveErrorHandler?.(
+                    'Could not save changes after several attempts. Your latest edits may be lost — check your connection.',
+                    key,
+                );
+            });
             return;
         }
 
@@ -164,9 +196,9 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             retryTimerRef.current = null;
             attemptSave(value)
                 .then(() => { attemptRef.current = 0; })
-                .catch(() => {
+                .catch(err => {
                     attemptRef.current += 1;
-                    scheduleRetry(value);
+                    scheduleRetry(value, err);
                 });
         }, RETRY_DELAYS_MS[attempt]);
     }, [attemptSave, key]);
@@ -177,7 +209,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
         saveTimerRef.current = setTimeout(() => {
             saveTimerRef.current = null;
-            attemptSave(value).catch(() => scheduleRetry(value));
+            attemptSave(value).catch(err => scheduleRetry(value, err));
         }, 400);
     }, [attemptSave, scheduleRetry, clearTimers]);
 
@@ -250,7 +282,14 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
     useEffect(() => {
         const onFocus = () => void refreshIfStale();
+        const onOutboxReconciled = (event: Event) => {
+            const detail = (event as CustomEvent<OutboxReconciledDetail>).detail;
+            if (!detail || detail.key !== key) return;
+            adoptServerValue(detail.data as T, detail.version);
+            markHydrationRecovered(key);
+        };
         window.addEventListener('focus', onFocus);
+        window.addEventListener(OUTBOX_RECONCILED_EVENT, onOutboxReconciled);
         document.addEventListener('visibilitychange', onFocus);
 
         const channel = getSyncChannel();
@@ -269,10 +308,11 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
         return () => {
             window.removeEventListener('focus', onFocus);
+            window.removeEventListener(OUTBOX_RECONCILED_EVENT, onOutboxReconciled);
             document.removeEventListener('visibilitychange', onFocus);
             unsubscribe?.();
         };
-    }, [refreshIfStale, key]);
+    }, [refreshIfStale, key, adoptServerValue]);
 
     // Invalidate the boot cache so post-login reloads see fresh data.
     useEffect(() => {
