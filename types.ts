@@ -186,9 +186,40 @@ export interface Transaction {
         method: 'Cash' | 'Card' | 'UPI';
         amount: number;
     }[];
-    status: 'Paid' | 'Due' | 'Quotation';
+    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired';
+    validUntil?: string; // Quotation validity date (YYYY-MM-DD or ISO)
+    convertedToTransactionId?: string; // Invoice ID created when a quotation is converted
+    revisedFromTransactionId?: string; // Original quotation ID when a quote is revised
     paymentDueDate?: string; // New: Track when udhaar is promised
     notes?: string;
+}
+
+export interface HeldBill {
+    id: string;
+    label?: string;
+    savedAt: string;
+    expiresAt: string;
+    heldBy?: string;
+    selectedFirmId: string;
+    saleDate: string;
+    validUntil?: string;
+    customerName: string;
+    customerPhone: string;
+    customerGst: string;
+    billingAddress: string;
+    vehicleNumber: string;
+    vehicleModel: string;
+    saleCategory: string;
+    placeOfSupply: string;
+    cart: unknown[];
+    payments: unknown[];
+    notes: string;
+    wizardStep: number;
+    overallDiscount?: { type: 'percentage' | 'fixed'; value: number };
+    finalPriceOverride?: number | null;
+    finalPriceLocked?: boolean;
+    pricingMode?: 'final-drives' | 'discount-drives';
+    clubBuybackWithDiscount?: boolean;
 }
 
 export interface PurchaseItem {
