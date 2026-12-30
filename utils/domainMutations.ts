@@ -7,7 +7,7 @@ import {
     ScrapItem,
     Transaction,
     WarrantyLog,
-} from '../types.ts';
+} from '../types.js';
 import {
     clampSerialStock,
     findDuplicateSerials,
@@ -16,9 +16,9 @@ import {
     isSerialTrackedItem,
     normalizeSerial,
     parseTransactionSerials,
-} from './serialNumbers.ts';
-import { sharedInventoryFirmId } from './sharedInventory.ts';
-import { computeWarrantyEnds } from './warrantyDates.ts';
+} from './serialNumbers.js';
+import { sharedInventoryFirmId } from './sharedInventory.js';
+import { computeWarrantyEnds } from './warrantyDates.js';
 
 export const MAX_INVENTORY_LOGS = 1000;
 

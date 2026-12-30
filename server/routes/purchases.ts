@@ -7,7 +7,7 @@ import type {
     ScrapItem,
     Transaction,
     WarrantyLog,
-} from '../../types.ts';
+} from '../../types.js';
 import {
     applyAddPurchase,
     applyDeletePurchase,
@@ -15,7 +15,7 @@ import {
     DomainCollectionKey,
     DomainCollectionsState,
     DomainMutationError,
-} from '../../utils/domainMutations.ts';
+} from '../../utils/domainMutations.js';
 import { appendAuditLog, getData, runImmediateTransaction, setData } from '../db.js';
 import { broadcastDataVersions } from './events.js';
 

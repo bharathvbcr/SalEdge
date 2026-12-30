@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import type {
+    AppConfig,
+    Firm,
     InventoryItem,
     InventoryLog,
     ProductType,
@@ -7,7 +9,7 @@ import type {
     ScrapItem,
     Transaction,
     WarrantyLog,
-} from '../../types.ts';
+} from '../../types.js';
 import {
     applyAddTransaction,
     applyDeleteTransaction,
@@ -15,7 +17,8 @@ import {
     DomainCollectionKey,
     DomainCollectionsState,
     DomainMutationError,
-} from '../../utils/domainMutations.ts';
+} from '../../utils/domainMutations.js';
+import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import { appendAuditLog, getData, runImmediateTransaction, setData } from '../db.js';
 import { broadcastDataVersions } from './events.js';
 
@@ -76,6 +79,38 @@ function handleDomainError(res: Response, err: unknown): void {
 export function createTransactionHandler(req: Request, res: Response): void {
     try {
         const payload = req.body as Omit<Transaction, 'id'>;
+        if (
+            payload &&
+            typeof payload === 'object' &&
+            typeof payload.firmId === 'string' &&
+            (payload.taxRegime === 'Regular' || payload.taxRegime === 'Composition')
+        ) {
+            const configEnvelope = getData<Partial<AppConfig>>('config');
+            const firms = Array.isArray(configEnvelope?.value?.firms)
+                ? (configEnvelope.value.firms as Firm[])
+                : [];
+            const firm = firms.find(f => f.id === payload.firmId);
+            const validation = validateTransactionGstCompliance(
+                {
+                    firmId: payload.firmId,
+                    taxRegime: payload.taxRegime,
+                    customerGst: payload.customerGst,
+                    placeOfSupply: payload.placeOfSupply,
+                    isInterstate: payload.isInterstate,
+                    type: payload.type ?? 'Sale',
+                    status: payload.status ?? 'Paid',
+                },
+                firm
+            );
+            if (!validation.valid) {
+                res.status(400).json({
+                    error: validation.error,
+                    code: validation.code,
+                });
+                return;
+            }
+        }
+
         const committed = runImmediateTransaction(() => {
             const state = loadDomainState();
             const result = applyAddTransaction(state, payload);
