@@ -1,4 +1,5 @@
 import { CustomerMaster, Transaction } from '../types.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export interface CustomerRecord {
     id?: string;
@@ -18,7 +19,7 @@ export function buildCustomerIndex(transactions: Transaction[], masterCustomers:
     // Track last seen date per customerId from non-quotation transactions
     const lastSeenById = new Map<string, { date: string; ms: number }>();
     transactions.forEach(t => {
-        if (t.status === 'Quotation' || !t.customerId) return;
+        if (isNonSaleTransaction(t) || !t.customerId) return;
         const ms = new Date(t.date).getTime();
         const prev = lastSeenById.get(t.customerId);
         if (!prev || ms > prev.ms) {
@@ -46,7 +47,7 @@ export function buildCustomerIndex(transactions: Transaction[], masterCustomers:
 
     // 2. Fallback for any unmigrated transactions without a matching master customer
     transactions.forEach(t => {
-        if (t.customerName === 'Walk-in' || t.status === 'Quotation') return;
+        if (t.customerName === 'Walk-in' || isNonSaleTransaction(t)) return;
         if (t.customerId && customerMap.has(t.customerId)) return;
         const key = t.customerId || `${t.customerName.toLowerCase()}|${t.customerPhone || ''}`;
         const dateMs = new Date(t.date).getTime();
