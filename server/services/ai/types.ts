@@ -1,4 +1,4 @@
-import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.ts';
+import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
 import type { InvoiceVerificationContext } from './prompts.js';
 
 export interface ResolvedAiSettings {

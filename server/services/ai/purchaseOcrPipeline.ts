@@ -1,12 +1,12 @@
 import crypto from 'crypto';
-import type { ProductType, PurchaseExtractionResult, Supplier } from '../../../types.ts';
-import { getGstRateForHsn, roundPaise } from '../../../indianGST.ts';
+import type { ProductType, PurchaseExtractionResult, Supplier } from '../../../types.js';
+import { getGstRateForHsn, roundPaise } from '../../../indianGST.js';
 import {
     normalizeGstin,
     rankProductCandidates,
     rankSupplierCandidates,
     type ScoredCandidate,
-} from '../../../utils/purchaseMatching.ts';
+} from '../../../utils/purchaseMatching.js';
 import type { InvoiceVerificationContext } from './prompts.js';
 import type { AiProvider } from './types.js';
 

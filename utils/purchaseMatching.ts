@@ -1,4 +1,4 @@
-import { ProductType, Supplier } from '../types.ts';
+import { ProductType, Supplier } from '../types.js';
 
 /**
  * Scored fuzzy matching for OCR/CSV-sourced supplier and product names.
