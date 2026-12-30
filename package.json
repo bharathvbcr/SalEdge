@@ -19,7 +19,7 @@
     "build:server": "esbuild server/index.ts --bundle --platform=node --packages=external --format=esm --outfile=dist-server/index.mjs",
     "test": "node --import tsx --test tests/*.test.ts",
     "build:desktop": "bun run build && bun run build:server",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b",
     "audit": "bun audit",
     "ci:local": "bun run typecheck && bun run build && bun run build:server && bun run test && cargo check --manifest-path src-tauri/Cargo.toml",
     "start": "tsx server/index.ts",
