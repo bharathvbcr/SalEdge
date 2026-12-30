@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import { getSecret } from './secrets.js';
 import { appendAuditLog } from './audit.js';
+import { isEInvoiceEligible } from '../../utils/gstCompliance.js';
+import type { Transaction } from '../../types.js';
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
@@ -71,6 +73,21 @@ async function proxyGsp(req: Request, res: Response, path: string, validate: (pa
 }
 
 export function generateEInvoiceHandler(req: Request, res: Response): void {
+    const transaction = req.body?.transaction as Partial<Transaction> | undefined;
+    if (transaction && typeof transaction === 'object') {
+        const checkTx = {
+            taxRegime: transaction.taxRegime ?? 'Regular',
+            type: transaction.type ?? 'Sale',
+            status: transaction.status ?? 'Paid',
+        };
+        if (!isEInvoiceEligible(checkTx)) {
+            res.status(400).json({
+                error: 'E-Invoice (IRN) is not applicable for Composition scheme supplies or non-sale documents.',
+            });
+            return;
+        }
+    }
+
     void proxyGsp(req, res, '/einvoice/generate', payload => {
         if (!IRN_REGEX.test(String(payload.irn ?? ''))) return 'invalid IRN format';
         if (!ACK_NO_REGEX.test(String(payload.ackNo ?? ''))) return 'invalid Ack No format';

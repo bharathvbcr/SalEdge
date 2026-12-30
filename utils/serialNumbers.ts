@@ -1,4 +1,4 @@
-import { InventoryItem } from '../types.ts';
+import { InventoryItem } from '../types.js';
 
 export function normalizeSerial(serial: string): string {
     return serial.trim();
