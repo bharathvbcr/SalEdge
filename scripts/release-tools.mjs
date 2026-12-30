@@ -146,9 +146,12 @@ export function parseArtifactPathsInput(raw) {
     .filter(Boolean);
 }
 
+/**
+ * @param {{ target?: string, outDir?: string, rootDir?: string, artifactPathsRaw?: string }} [options]
+ */
 export function stageArtifacts({
-  target,
-  outDir,
+  target = '',
+  outDir = '',
   rootDir = process.cwd(),
   artifactPathsRaw = process.env.ARTIFACT_PATHS ?? '',
 } = {}) {
