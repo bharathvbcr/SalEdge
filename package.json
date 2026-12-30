@@ -29,6 +29,7 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
     "@google/generative-ai": "^0.24.1",
     "@types/jsbarcode": "^3.11.4",
     "bcryptjs": "^3.0.2",

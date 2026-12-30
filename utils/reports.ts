@@ -1,4 +1,4 @@
-import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
+import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType, CustomerProfile } from '../types.ts';
 import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.ts';
 
 export type AgingBucket = {
@@ -21,7 +21,10 @@ export function getAgingBucket(daysPast: number): keyof Omit<AgingSummary, 'tota
     return 'over90';
 }
 
-export function computeReceivablesAging(transactions: Transaction[]): {
+export function computeReceivablesAging(
+    transactions: Transaction[],
+    customerProfiles: CustomerProfile[] = []
+): {
     aging: AgingSummary;
     topDebtors: { name: string; phone: string; amount: number; oldestDays: number }[];
 } {
@@ -50,7 +53,7 @@ export function computeReceivablesAging(transactions: Transaction[]): {
             aging.total.count++;
             aging.total.amount += dueAmount;
 
-            const key = `${t.customerName}|${t.customerPhone}`;
+            const key = `${t.customerName.toLowerCase().trim()}|${(t.customerPhone || '').trim()}`;
             if (!customerDue[key]) {
                 customerDue[key] = { name: t.customerName, phone: t.customerPhone || '', amount: 0, oldestDays: 0 };
             }
@@ -58,11 +61,33 @@ export function computeReceivablesAging(transactions: Transaction[]): {
             customerDue[key].oldestDays = Math.max(customerDue[key].oldestDays, daysPast);
         });
 
+    customerProfiles.forEach(profile => {
+        const opening = profile.openingBalance ?? 0;
+        if (opening <= 0) return;
+        const asOfDate = profile.openingBalanceDate ? new Date(profile.openingBalanceDate) : now;
+        const daysPast = Math.max(0, Math.floor((now.getTime() - asOfDate.getTime()) / (1000 * 60 * 60 * 24)));
+        const bucket = getAgingBucket(daysPast);
+        aging[bucket].count++;
+        aging[bucket].amount += opening;
+        aging.total.count++;
+        aging.total.amount += opening;
+
+        const key = `${profile.name.toLowerCase().trim()}|${(profile.phone || '').trim()}`;
+        if (!customerDue[key]) {
+            customerDue[key] = { name: profile.name, phone: profile.phone || '', amount: 0, oldestDays: 0 };
+        }
+        customerDue[key].amount += opening;
+        customerDue[key].oldestDays = Math.max(customerDue[key].oldestDays, daysPast);
+    });
+
     const topDebtors = Object.values(customerDue).sort((a, b) => b.amount - a.amount).slice(0, 5);
     return { aging, topDebtors };
 }
 
-export function computePayablesAging(purchases: Purchase[], suppliers: { id: string; name: string }[]): {
+export function computePayablesAging(
+    purchases: Purchase[],
+    suppliers: { id: string; name: string; openingBalance?: number; openingBalanceDate?: string }[]
+): {
     aging: AgingSummary;
     topCreditors: { name: string; amount: number; oldestDays: number }[];
 } {
@@ -98,6 +123,24 @@ export function computePayablesAging(purchases: Purchase[], suppliers: { id: str
             supplierDue[p.supplierId].amount += dueAmount;
             supplierDue[p.supplierId].oldestDays = Math.max(supplierDue[p.supplierId].oldestDays, daysPast);
         });
+
+    suppliers.forEach(supplier => {
+        const opening = supplier.openingBalance ?? 0;
+        if (opening <= 0) return;
+        const asOfDate = supplier.openingBalanceDate ? new Date(supplier.openingBalanceDate) : now;
+        const daysPast = Math.max(0, Math.floor((now.getTime() - asOfDate.getTime()) / (1000 * 60 * 60 * 24)));
+        const bucket = getAgingBucket(daysPast);
+        aging[bucket].count++;
+        aging[bucket].amount += opening;
+        aging.total.count++;
+        aging.total.amount += opening;
+
+        if (!supplierDue[supplier.id]) {
+            supplierDue[supplier.id] = { name: supplier.name, amount: 0, oldestDays: 0 };
+        }
+        supplierDue[supplier.id].amount += opening;
+        supplierDue[supplier.id].oldestDays = Math.max(supplierDue[supplier.id].oldestDays, daysPast);
+    });
 
     const topCreditors = Object.values(supplierDue).sort((a, b) => b.amount - a.amount).slice(0, 5);
     return { aging, topCreditors };

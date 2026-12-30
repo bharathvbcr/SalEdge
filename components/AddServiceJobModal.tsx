@@ -9,6 +9,7 @@ import { ServiceJob } from '../types.ts';
 import { IconShieldCheck } from './icons.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
+import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts';
 
@@ -19,6 +20,7 @@ interface AddServiceJobModalProps {
 
 export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose, onAdd }) => {
     const { transactions, warrantyLogs } = useAppData();
+    const { customerProfiles } = useMasterData();
     const { addToast } = useToast();
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -39,7 +41,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         warrantyCompany: '',
     });
 
-    const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
+    const customerIndex = useMemo(() => buildCustomerIndex(transactions, customerProfiles), [transactions, customerProfiles]);
 
     // Auto-search effect
     useEffect(() => {

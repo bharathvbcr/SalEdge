@@ -1,4 +1,4 @@
-import { Transaction } from '../types.ts';
+import { CustomerProfile, Transaction } from '../types.ts';
 
 export interface CustomerRecord {
     name: string;
@@ -11,23 +11,40 @@ export interface CustomerRecord {
     lastSeen?: string;
 }
 
-export function buildCustomerIndex(transactions: Transaction[]): CustomerRecord[] {
+export function buildCustomerIndex(
+    transactions: Transaction[],
+    customerProfiles: CustomerProfile[] = []
+): CustomerRecord[] {
     const customerMap = new Map<string, CustomerRecord & { lastSeenDate: number }>();
+
+    customerProfiles.forEach(p => {
+        if (!p.name || p.name === 'Walk-in') return;
+        const key = `${p.name.toLowerCase().trim()}|${(p.phone || '').trim()}`;
+        const dateMs = p.openingBalanceDate ? new Date(p.openingBalanceDate).getTime() : 0;
+        customerMap.set(key, {
+            name: p.name,
+            phone: p.phone || '',
+            gst: p.gstin,
+            address: p.address,
+            lastSeen: p.openingBalanceDate,
+            lastSeenDate: Number.isFinite(dateMs) ? dateMs : 0,
+        });
+    });
 
     transactions.forEach(t => {
         if (t.customerName === 'Walk-in' || t.status === 'Quotation') return;
-        const key = `${t.customerName.toLowerCase()}|${t.customerPhone || ''}`;
+        const key = `${t.customerName.toLowerCase().trim()}|${(t.customerPhone || '').trim()}`;
         const dateMs = new Date(t.date).getTime();
         const existing = customerMap.get(key);
-        if (!existing || dateMs > existing.lastSeenDate) {
+        if (!existing || dateMs >= existing.lastSeenDate) {
             customerMap.set(key, {
                 name: t.customerName,
-                phone: t.customerPhone || '',
-                gst: t.customerGst,
-                address: t.billingAddress,
-                vehicleNo: t.vehicleNumber,
-                vehicleModel: t.vehicleModel,
-                saleCategory: t.saleCategory,
+                phone: t.customerPhone || existing?.phone || '',
+                gst: t.customerGst || existing?.gst,
+                address: t.billingAddress || existing?.address,
+                vehicleNo: t.vehicleNumber || existing?.vehicleNo,
+                vehicleModel: t.vehicleModel || existing?.vehicleModel,
+                saleCategory: t.saleCategory || existing?.saleCategory,
                 lastSeen: t.date,
                 lastSeenDate: dateMs,
             });

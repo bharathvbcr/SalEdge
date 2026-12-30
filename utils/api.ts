@@ -201,7 +201,7 @@ export const api = {
         });
     },
 
-    importData(data: Record<string, unknown>): Promise<void> {
+    importData(data: Record<string, unknown>): Promise<{ ok?: boolean; imported?: string[]; snapshotKey?: string }> {
         return request('/api/data/import', {
             method: 'POST',
             body: JSON.stringify(data),

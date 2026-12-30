@@ -4,11 +4,14 @@
 
 import React, { useState } from 'react';
 import { useMasterData } from '../context/MasterDataContext.tsx';
-import { Supplier } from '../types.ts';
+import { useConfig } from '../context/ConfigContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
+import { Page, Supplier } from '../types.ts';
 import { IconPlus, IconTrash, IconTruck } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { FormField } from './FormField.tsx';
+import { requestOpenMigrationWizard } from '../utils/pageActions.ts';
 
 const SupplierForm: React.FC<{
     supplier?: Supplier | null;
@@ -22,11 +25,24 @@ const SupplierForm: React.FC<{
         email: supplier?.email || '',
         gstin: supplier?.gstin || '',
         address: supplier?.address || '',
+        openingBalance: supplier?.openingBalance !== undefined ? String(supplier.openingBalance) : '',
+        openingBalanceDate: supplier?.openingBalanceDate || new Date().toISOString().split('T')[0],
     });
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        onSave(supplier ? { ...formData, id: supplier.id } : formData);
+        const parsedOpening = formData.openingBalance ? Number(formData.openingBalance) : 0;
+        const payload: Omit<Supplier, 'id'> = {
+            name: formData.name,
+            contactPerson: formData.contactPerson,
+            phone: formData.phone,
+            email: formData.email || undefined,
+            gstin: formData.gstin || undefined,
+            address: formData.address || undefined,
+            openingBalance: Number.isFinite(parsedOpening) && parsedOpening !== 0 ? parsedOpening : undefined,
+            openingBalanceDate: Number.isFinite(parsedOpening) && parsedOpening !== 0 ? formData.openingBalanceDate : undefined,
+        };
+        onSave(supplier ? { ...payload, id: supplier.id } : payload);
     };
 
     return (
@@ -50,6 +66,14 @@ const SupplierForm: React.FC<{
                     <FormField label="GSTIN">
                         <input type="text" placeholder="GSTIN (Optional)" value={formData.gstin} onChange={e => setFormData({...formData, gstin: e.target.value})} className="form-input" />
                     </FormField>
+                    <div className="grid grid-cols-2 gap-4">
+                        <FormField label="Opening Payable (₹)">
+                            <input type="number" step="0.01" placeholder="0 (positive = payable)" value={formData.openingBalance} onChange={e => setFormData({...formData, openingBalance: e.target.value})} className="form-input" />
+                        </FormField>
+                        <FormField label="Opening Balance Date">
+                            <input type="date" value={formData.openingBalanceDate} onChange={e => setFormData({...formData, openingBalanceDate: e.target.value})} className="form-input" />
+                        </FormField>
+                    </div>
                     <FormField label="Address">
                         <textarea placeholder="Address" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className="form-input" rows={3} />
                     </FormField>
@@ -65,8 +89,11 @@ const SupplierForm: React.FC<{
     );
 };
 
-export const SuppliersView: React.FC = () => {
+export const SuppliersView: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
     const { suppliers, addSupplier, updateSupplier, deleteSupplier } = useMasterData();
+    const { defaultFirm } = useConfig();
+    const { userRole } = useAuth();
+    const currency = defaultFirm?.financials.currencySymbol || '₹';
     const [isFormOpen, setFormOpen] = useState(false);
     const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
 
@@ -106,15 +133,38 @@ export const SuppliersView: React.FC = () => {
                         </div>
                         <p className="text-sm text-text-secondary mb-4">{supplier.contactPerson}</p>
                         <div className="space-y-1 text-sm text-text-muted">
-                            <p className="flex items-center gap-2">📞 {supplier.phone}</p>
+                            <p className="flex items-center gap-2">📞 {supplier.phone || '—'}</p>
                             {supplier.email && <p className="flex items-center gap-2">✉️ {supplier.email}</p>}
                             {supplier.gstin && <p className="flex items-center gap-2">🏢 {supplier.gstin}</p>}
                             {supplier.address && <p className="flex items-center gap-2">📍 {supplier.address}</p>}
                         </div>
+                        {supplier.openingBalance !== undefined && supplier.openingBalance !== 0 && (
+                            <div className="mt-4 pt-3 border-t border-border-color/60 flex justify-between items-center text-xs">
+                                <span className="text-text-muted">
+                                    Opening {supplier.openingBalance > 0 ? 'Payable' : 'Advance'}
+                                    {supplier.openingBalanceDate ? ` (${new Date(supplier.openingBalanceDate).toLocaleDateString()})` : ''}
+                                </span>
+                                <span className={`font-bold font-mono ${supplier.openingBalance > 0 ? 'text-negative' : 'text-positive'}`}>
+                                    {currency}{Math.abs(supplier.openingBalance).toLocaleString('en-IN')}
+                                </span>
+                            </div>
+                        )}
                     </div>
                 )) : (
                     <div className="col-span-full">
-                        <EmptyState icon={<IconTruck />} title="No Suppliers Found" message="Manage your distributors and vendors here." action={{ label: "Add Supplier", onClick: () => setFormOpen(true) }} />
+                        <EmptyState
+                            icon={<IconTruck />}
+                            title="No Suppliers Found"
+                            message="Manage your distributors and vendors here, or import them from Excel, CSV, or Tally XML."
+                            action={{ label: "Add Supplier", onClick: () => setFormOpen(true) }}
+                            secondaryAction={userRole === 'admin' && onNavigate ? {
+                                label: 'Import via Migration Wizard',
+                                onClick: () => {
+                                    requestOpenMigrationWizard();
+                                    onNavigate('Settings');
+                                }
+                            } : undefined}
+                        />
                     </div>
                 )}
             </div>

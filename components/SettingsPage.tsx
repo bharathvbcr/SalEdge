@@ -12,6 +12,8 @@ import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
+import { MigrationWizardModal } from './MigrationWizardModal.tsx';
+import { consumeOpenMigrationWizardRequest, subscribePageIntents } from '../utils/pageActions.ts';
 
 const SettingsSection: React.FC<{ title: string; description: string; children: React.ReactNode }> = ({ title, description, children }) => (
     <div className="card-section-padded">
@@ -45,6 +47,7 @@ export const SettingsPage: React.FC = () => {
     const [newSaleCategory, setNewSaleCategory] = useState('');
     const [isResetModalOpen, setResetModalOpen] = useState(false);
     const [showImportConfirm, setShowImportConfirm] = useState(false);
+    const [isMigrationWizardOpen, setMigrationWizardOpen] = useState(false);
     const [aiTesting, setAiTesting] = useState(false);
 
     // E-invoice GSP credentials are held server-side; the browser only ever
@@ -105,6 +108,16 @@ export const SettingsPage: React.FC = () => {
 
     useEffect(() => {
         setLegacyKeys(detectLegacyLocalStorage());
+    }, []);
+
+    useEffect(() => {
+        const checkIntent = () => {
+            if (consumeOpenMigrationWizardRequest()) {
+                setMigrationWizardOpen(true);
+            }
+        };
+        checkIntent();
+        return subscribePageIntents(checkIntent);
     }, []);
 
     const handleFirmDataChange = (field: 'shopDetails' | 'financials', key: string, value: any) => {
@@ -827,6 +840,23 @@ export const SettingsPage: React.FC = () => {
                                  <button onClick={() => importFileRef.current?.click()} className="btn-secondary w-full">Import from Backup</button>
                             </div>
                         </div>
+                        {isAdmin && (
+                            <div className="p-4 bg-bg-tertiary/70 border border-border-color rounded-lg mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                    <h4 className="font-bold text-text-primary text-sm">Migration Wizard (Excel, CSV &amp; Tally XML)</h4>
+                                    <p className="text-xs text-text-muted mt-0.5">
+                                        Import products, opening stock, customers, suppliers, and opening balances from Vyapar, myBillBook, or TallyPrime.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setMigrationWizardOpen(true)}
+                                    className="btn-primary btn-sm flex-shrink-0"
+                                >
+                                    Launch Migration Wizard
+                                </button>
+                            </div>
+                        )}
                          <div className="p-4 bg-red-800/20 border border-red-500/30 rounded-lg mt-4">
                              <h4 className="font-bold text-red-400">Danger Zone</h4>
                              <p className="text-sm text-red-400/80 mt-1 mb-3">Resetting the application will permanently delete all sales, inventory, and settings. This cannot be undone.</p>
@@ -867,6 +897,9 @@ export const SettingsPage: React.FC = () => {
                     onConfirm={confirmImportLegacy}
                     onCancel={() => setShowImportConfirm(false)}
                 />
+            )}
+            {isMigrationWizardOpen && (
+                <MigrationWizardModal onClose={() => setMigrationWizardOpen(false)} />
             )}
         </div>
     );

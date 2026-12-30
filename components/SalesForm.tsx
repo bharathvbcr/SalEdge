@@ -56,7 +56,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 }) => {
     const { config, defaultFirm } = useConfig();
     const { paymentVouchers } = useAppData();
-    const { getCustomerProfile } = useMasterData();
+    const { getCustomerProfile, customerProfiles } = useMasterData();
     const searchInputRef = useRef<HTMLInputElement>(null);
     const [selectedFirmId, setSelectedFirmId] = useState(config.preferences.defaultFirmId);
     const [viewMode, setViewMode] = useState(initialViewMode);
@@ -123,7 +123,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     // payment amount, so total changes stop snapping it back to full.
     const paymentTouchedRef = useRef(false);
 
-    const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
+    const customerIndex = useMemo(() => buildCustomerIndex(transactions, customerProfiles), [transactions, customerProfiles]);
     const customerSuggestions = useMemo(
         () => searchCustomers(customerIndex, customerSearchQuery),
         [customerIndex, customerSearchQuery]
@@ -296,16 +296,20 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     useEffect(() => {
         if (customerName && customerPhone) {
-            const idKey = `${customerName.toLowerCase().trim()}|${customerPhone.trim()}`;
+            const idKey = makeCustomerId(customerName, customerPhone);
+            const profile = getCustomerProfile(idKey);
             const relevantVouchers = paymentVouchers.filter(v => v.partyType === 'Customer' && v.partyId === idKey);
             const financials = computeCustomerFinancials(
                 transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone),
                 relevantVouchers,
-                loyaltySettings
+                loyaltySettings,
+                profile?.openingBalance ?? 0
             );
             const customerTransactions = transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone && t.status !== 'Quotation');
-            if (customerTransactions.length > 0) {
-                const lastSeen = [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date;
+            if (customerTransactions.length > 0 || profile) {
+                const lastSeen = customerTransactions.length > 0
+                    ? [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date
+                    : (profile?.openingBalanceDate || new Date().toISOString());
                 let usedPoints = 0;
                 customerTransactions.forEach(t => {
                     usedPoints += (t.redeemedPoints || 0);
@@ -316,7 +320,6 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 const loyaltyPoints = Math.max(0, financials.loyaltyPoints + (transactionToEdit?.redeemedPoints ?? 0));
                 const tier = getCustomerTier(financials.totalSpent, loyaltySettings.tiers);
                 const tierDiscountPercent = getTierDiscountPercent(tier, loyaltySettings);
-                const profile = getCustomerProfile(makeCustomerId(customerName, customerPhone));
                 setSelectedCustomerData({ totalSpent: financials.totalSpent, totalDue: financials.totalDue, lastSeen, loyaltyPoints, tier, creditLimit: profile?.creditLimit, tierDiscountPercent });
                 if (tierDiscountPercent > 0 && !transactionToEdit && overallDiscount.value === 0 && !finalPriceLocked) {
                     setOverallDiscount({ type: 'percentage', value: tierDiscountPercent });

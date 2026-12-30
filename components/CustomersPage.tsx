@@ -1,13 +1,151 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { Customer } from '../types.ts';
+import { useMasterData } from '../context/MasterDataContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
+import { Customer, CustomerProfile, Page } from '../types.ts';
 import { CustomerDetailModal } from './CustomerDetailModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { EmptyState } from './EmptyState.tsx';
+import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { FormField } from './FormField.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { IconCustomers } from './icons.tsx';
+import { IconCustomers, IconPlus } from './icons.tsx';
+import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
+import { requestSaleCustomerPrefill, requestOpenMigrationWizard } from '../utils/pageActions.ts';
+import { computeCustomerFinancials } from '../utils/customerStats.ts';
+import { makeCustomerId } from '../utils/customerPricing.ts';
+
+const AddCustomerModal: React.FC<{
+    onSave: (profile: CustomerProfile) => void;
+    onClose: () => void;
+}> = ({ onSave, onClose }) => {
+    const [name, setName] = useState('');
+    const [phone, setPhone] = useState('');
+    const [gstin, setGstin] = useState('');
+    const [address, setAddress] = useState('');
+    const [creditLimit, setCreditLimit] = useState('');
+    const [openingBalance, setOpeningBalance] = useState('');
+    const [openingBalanceDate, setOpeningBalanceDate] = useState(() => new Date().toISOString().split('T')[0]);
+    const [notes, setNotes] = useState('');
+
+    const handleSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmedName = name.trim();
+        const trimmedPhone = phone.trim();
+        if (!trimmedName) return;
+        const parsedOpening = openingBalance ? Number(openingBalance) : 0;
+        const parsedCredit = creditLimit ? Number(creditLimit) : undefined;
+        onSave({
+            id: makeCustomerId(trimmedName, trimmedPhone),
+            name: trimmedName,
+            phone: trimmedPhone,
+            gstin: gstin.trim().toUpperCase() || undefined,
+            address: address.trim() || undefined,
+            creditLimit: parsedCredit && parsedCredit > 0 ? parsedCredit : undefined,
+            openingBalance: Number.isFinite(parsedOpening) && parsedOpening !== 0 ? parsedOpening : undefined,
+            openingBalanceDate: Number.isFinite(parsedOpening) && parsedOpening !== 0 ? openingBalanceDate : undefined,
+            notes: notes.trim() || undefined,
+        });
+        onClose();
+    };
+
+    return (
+        <Modal onClose={onClose} size="md" ariaLabel="Add Customer">
+            <ModalHeader title="Add Customer" subtitle="Create a customer profile with optional opening receivable balance" onClose={onClose} />
+            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+                <FormField label="Customer Name">
+                    <input
+                        type="text"
+                        value={name}
+                        onChange={e => setName(e.target.value)}
+                        placeholder="e.g. Sharma Motors"
+                        className="form-input"
+                        required
+                    />
+                </FormField>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormField label="Phone Number">
+                        <input
+                            type="tel"
+                            value={phone}
+                            onChange={e => setPhone(e.target.value)}
+                            placeholder="10-digit mobile"
+                            className="form-input"
+                            required
+                        />
+                    </FormField>
+                    <FormField label="GSTIN (Optional)">
+                        <input
+                            type="text"
+                            value={gstin}
+                            onChange={e => setGstin(e.target.value)}
+                            placeholder="27ABCDE1234F1Z5"
+                            className="form-input uppercase"
+                        />
+                    </FormField>
+                </div>
+                <FormField label="Address (Optional)">
+                    <textarea
+                        value={address}
+                        onChange={e => setAddress(e.target.value)}
+                        placeholder="Billing address"
+                        className="form-input"
+                        rows={2}
+                    />
+                </FormField>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormField label="Opening Balance (₹)">
+                        <input
+                            type="number"
+                            step="0.01"
+                            value={openingBalance}
+                            onChange={e => setOpeningBalance(e.target.value)}
+                            placeholder="0 (positive = due)"
+                            className="form-input"
+                        />
+                    </FormField>
+                    <FormField label="Opening Balance Date">
+                        <input
+                            type="date"
+                            value={openingBalanceDate}
+                            onChange={e => setOpeningBalanceDate(e.target.value)}
+                            className="form-input"
+                        />
+                    </FormField>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormField label="Credit Limit (₹, Optional)">
+                        <input
+                            type="number"
+                            min="0"
+                            value={creditLimit}
+                            onChange={e => setCreditLimit(e.target.value)}
+                            placeholder="No limit"
+                            className="form-input"
+                        />
+                    </FormField>
+                    <FormField label="Notes (Optional)">
+                        <input
+                            type="text"
+                            value={notes}
+                            onChange={e => setNotes(e.target.value)}
+                            placeholder="Remarks"
+                            className="form-input"
+                        />
+                    </FormField>
+                </div>
+                <ModalFooter>
+                    <div className="flex gap-3 ml-auto">
+                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <button type="submit" className="btn-primary">Save Customer</button>
+                    </div>
+                </ModalFooter>
+            </form>
+        </Modal>
+    );
+};
 
 // A simple card for displaying customer info
 const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ customer, onClick }) => {
@@ -63,22 +201,41 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
     );
 };
 
-import { Page } from '../types.ts';
-import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
-import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
-import { computeCustomerFinancials } from '../utils/customerStats.ts';
-
 export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
     const { transactions, serviceJobs, warrantyLogs, paymentVouchers } = useAppData();
+    const { customerProfiles, upsertCustomerProfile } = useMasterData();
+    const { userRole } = useAuth();
     const { config } = useConfig();
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+    const [isAddModalOpen, setAddModalOpen] = useState(false);
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(25);
 
     const customers = useMemo<Customer[]>(() => {
         const customerMap = new Map<string, Customer>();
         const loyaltySettings = config.preferences.loyaltyProgram;
+
+        // 0. Seed from saved CustomerProfiles (manually added or migrated customers)
+        customerProfiles.forEach(profile => {
+            if (!profile.name || profile.name === 'Walk-in') return;
+            const id = profile.id || makeCustomerId(profile.name, profile.phone || '');
+            const seenDate = profile.openingBalanceDate || new Date().toISOString();
+            customerMap.set(id, {
+                id,
+                name: profile.name,
+                phone: profile.phone || '',
+                totalSpent: 0,
+                totalDue: profile.openingBalance ?? 0,
+                loyaltyPoints: 0,
+                creditLimit: profile.creditLimit,
+                customPrices: profile.customPrices,
+                firstSeen: seenDate,
+                lastSeen: seenDate,
+                transactionIds: [],
+                serviceJobIds: [],
+            });
+        });
 
         // Group transactions per customer, then derive ALL financials through
         // the shared helper so this page and the sales form can never
@@ -89,14 +246,15 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
             const name = t.customerName;
             const phone = t.customerPhone;
             if (!name || name === 'Walk-in' || !phone) return;
-            const id = `${name.toLowerCase().trim()}|${phone.trim()}`;
+            const id = makeCustomerId(name, phone);
             const entry = txnsByCustomer.get(id) || { name, phone: phone.trim(), txns: [] };
             entry.txns.push(t);
             txnsByCustomer.set(id, entry);
         });
 
         txnsByCustomer.forEach((entry, id) => {
-            const financials = computeCustomerFinancials(entry.txns, [], loyaltySettings);
+            const profile = customerProfiles.find(p => p.id === id);
+            const financials = computeCustomerFinancials(entry.txns, [], loyaltySettings, profile?.openingBalance ?? 0);
 
             const existing = customerMap.get(id) || {
                 id, name: entry.name, phone: entry.phone,
@@ -106,7 +264,8 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
             };
 
             existing.totalSpent += financials.totalSpent;
-            existing.totalDue += financials.totalDue;
+            // Financials already includes profile.openingBalance; replace seeded totalDue to avoid double-counting.
+            existing.totalDue = financials.totalDue;
             existing.loyaltyPoints += financials.loyaltyPoints;
 
             entry.txns.forEach(t => {
@@ -122,7 +281,7 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
              const name = j.customerName;
              const phone = j.customerPhone;
              if (!name || !phone) return;
-             const id = `${name.toLowerCase().trim()}|${phone.trim()}`;
+             const id = makeCustomerId(name, phone);
              
              const existing = customerMap.get(id) || {
                  id, name, phone, 
@@ -172,7 +331,7 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
 
         return Array.from(customerMap.values()).sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
 
-    }, [transactions, serviceJobs, config.preferences.loyaltyProgram, paymentVouchers]);
+    }, [transactions, serviceJobs, customerProfiles, config.preferences.loyaltyProgram, paymentVouchers]);
     
     const filteredCustomers = useMemo(() => {
         if (!searchQuery) return customers;
@@ -215,6 +374,13 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     onChange={setSearchQuery}
                     placeholder="Search by name or phone..."
                 />
+                <button
+                    type="button"
+                    onClick={() => setAddModalOpen(true)}
+                    className="btn-primary flex-shrink-0"
+                >
+                    <IconPlus className="h-4 w-4" /> Add Customer
+                </button>
             </PageHeader>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -226,7 +392,15 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                         <EmptyState
                             icon={<IconCustomers />}
                             title={searchQuery ? 'No Customers Found' : 'No Customers Yet'}
-                            message={searchQuery ? 'Try a different name or phone number.' : 'Customers appear here after their first sale or service job.'}
+                            message={searchQuery ? 'Try a different name or phone number.' : 'Add your first customer directly or import parties with opening balances from Excel, CSV, or Tally XML.'}
+                            action={!searchQuery ? { label: 'Add Customer', onClick: () => setAddModalOpen(true) } : undefined}
+                            secondaryAction={!searchQuery && userRole === 'admin' && onNavigate ? {
+                                label: 'Import via Migration Wizard',
+                                onClick: () => {
+                                    requestOpenMigrationWizard();
+                                    onNavigate('Settings');
+                                }
+                            } : undefined}
                         />
                     </div>
                 )}
@@ -239,6 +413,13 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                 itemsPerPage={itemsPerPage}
                 onItemsPerPageChange={setItemsPerPage}
             />
+
+            {isAddModalOpen && (
+                <AddCustomerModal
+                    onSave={upsertCustomerProfile}
+                    onClose={() => setAddModalOpen(false)}
+                />
+            )}
 
             {selectedCustomer && (
                 <CustomerDetailModal 

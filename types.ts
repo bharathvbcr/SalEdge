@@ -27,6 +27,8 @@ export interface Supplier {
     email?: string;
     gstin?: string;
     address?: string;
+    openingBalance?: number;
+    openingBalanceDate?: string;
 }
 
 export interface ScrapItem {
@@ -279,6 +281,10 @@ export interface CustomerProfile {
     id: string; // name|phone key
     name: string;
     phone: string;
+    gstin?: string;
+    address?: string;
+    openingBalance?: number;
+    openingBalanceDate?: string;
     creditLimit?: number;
     customPrices?: CustomerCustomPrice[];
     notes?: string;

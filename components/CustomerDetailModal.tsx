@@ -35,6 +35,12 @@ export const CustomerDetailModal: React.FC<{
     const [activeTab, setActiveTab] = useState<'transactions' | 'services' | 'warranty' | 'statement' | 'pricing'>('transactions');
     const existingProfile = getCustomerProfile(customer.id);
     const [creditLimit, setCreditLimit] = useState(existingProfile?.creditLimit?.toString() || '');
+    const [openingBalance, setOpeningBalance] = useState(existingProfile?.openingBalance?.toString() || '');
+    const [openingBalanceDate, setOpeningBalanceDate] = useState(
+        existingProfile?.openingBalanceDate || new Date().toISOString().split('T')[0]
+    );
+    const [gstin, setGstin] = useState(existingProfile?.gstin || '');
+    const [address, setAddress] = useState(existingProfile?.address || '');
     const [customPrices, setCustomPrices] = useState<Record<string, string>>(() => {
         const map: Record<string, string> = {};
         existingProfile?.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
@@ -54,7 +60,20 @@ export const CustomerDetailModal: React.FC<{
     };
 
     const statementData = useMemo(() => {
-        let entries: Array<{ date: string, description: string, debit: number, credit: number, ref?: string }> = [];
+        let entries: Array<{ date: string, description: string, debit: number, credit: number, ref?: string, isOpening?: boolean }> = [];
+
+        // 0. Opening Balance (if any)
+        const openingBal = existingProfile?.openingBalance ?? 0;
+        if (openingBal !== 0) {
+            entries.push({
+                date: existingProfile?.openingBalanceDate || customer.firstSeen,
+                description: 'Opening Balance',
+                debit: openingBal > 0 ? openingBal : 0,
+                credit: openingBal < 0 ? Math.abs(openingBal) : 0,
+                ref: 'OPENING',
+                isOpening: true,
+            });
+        }
 
         // 1. Transactions (Sales Debits and Return Credits)
         transactions.forEach(t => {
@@ -111,8 +130,12 @@ export const CustomerDetailModal: React.FC<{
             }
         });
 
-        // Sort by date
-        entries.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        // Sort by date (always keep Opening Balance first)
+        entries.sort((a, b) => {
+            if (a.isOpening && !b.isOpening) return -1;
+            if (!a.isOpening && b.isOpening) return 1;
+            return new Date(a.date).getTime() - new Date(b.date).getTime();
+        });
 
         // Calculate Running Balance
         let balance = 0;
@@ -122,7 +145,7 @@ export const CustomerDetailModal: React.FC<{
         });
 
         return processedEntries;
-    }, [transactions, paymentVouchers]);
+    }, [transactions, paymentVouchers, existingProfile?.openingBalance, existingProfile?.openingBalanceDate, customer.firstSeen]);
 
     const handlePrintStatement = () => {
         const printWindow = window.open('', '_blank');
@@ -326,16 +349,59 @@ export const CustomerDetailModal: React.FC<{
 
                     {activeTab === 'pricing' && (
                         <div className="space-y-4 max-w-lg">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="text-sm font-semibold text-text-primary">GSTIN</label>
+                                    <input
+                                        type="text"
+                                        value={gstin}
+                                        onChange={e => setGstin(e.target.value)}
+                                        className="form-input mt-1 uppercase"
+                                        placeholder="Optional GSTIN"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="text-sm font-semibold text-text-primary">Credit Limit (₹)</label>
+                                    <input
+                                        type="number"
+                                        value={creditLimit}
+                                        onChange={e => setCreditLimit(e.target.value)}
+                                        className="form-input mt-1"
+                                        placeholder="Leave empty for no limit"
+                                    />
+                                </div>
+                            </div>
                             <div>
-                                <label className="text-sm font-semibold text-text-primary">Credit Limit (₹)</label>
+                                <label className="text-sm font-semibold text-text-primary">Billing Address</label>
                                 <input
-                                    type="number"
-                                    value={creditLimit}
-                                    onChange={e => setCreditLimit(e.target.value)}
+                                    type="text"
+                                    value={address}
+                                    onChange={e => setAddress(e.target.value)}
                                     className="form-input mt-1"
-                                    placeholder="Leave empty for no limit"
+                                    placeholder="Optional address"
                                 />
-                                <p className="text-xs text-text-muted mt-1">Sales on credit will warn when this limit is exceeded.</p>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="text-sm font-semibold text-text-primary">Opening Balance (₹)</label>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        value={openingBalance}
+                                        onChange={e => setOpeningBalance(e.target.value)}
+                                        className="form-input mt-1"
+                                        placeholder="0 (positive = receivable)"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="text-sm font-semibold text-text-primary">Opening Balance Date</label>
+                                    <input
+                                        type="date"
+                                        value={openingBalanceDate}
+                                        onChange={e => setOpeningBalanceDate(e.target.value)}
+                                        className="form-input mt-1"
+                                    />
+                                </div>
                             </div>
                             <div>
                                 <h4 className="text-sm font-bold text-text-primary mb-2">Custom Product Prices</h4>
@@ -357,10 +423,16 @@ export const CustomerDetailModal: React.FC<{
                             <button
                                 type="button"
                                 onClick={() => {
+                                    const parsedOpening = openingBalance ? Number(openingBalance) : 0;
                                     const profile: CustomerProfile = {
+                                        ...existingProfile,
                                         id: customer.id,
                                         name: customer.name,
                                         phone: customer.phone,
+                                        gstin: gstin.trim().toUpperCase() || undefined,
+                                        address: address.trim() || undefined,
+                                        openingBalance: Number.isFinite(parsedOpening) && parsedOpening !== 0 ? parsedOpening : undefined,
+                                        openingBalanceDate: Number.isFinite(parsedOpening) && parsedOpening !== 0 ? openingBalanceDate : undefined,
                                         creditLimit: creditLimit ? Number(creditLimit) : undefined,
                                         customPrices: Object.entries(customPrices)
                                             .filter(([, v]) => v && Number(v) > 0)
@@ -370,7 +442,7 @@ export const CustomerDetailModal: React.FC<{
                                 }}
                                 className="btn-primary text-sm"
                             >
-                                Save Pricing Profile
+                                Save Customer Profile
                             </button>
                         </div>
                     )}
