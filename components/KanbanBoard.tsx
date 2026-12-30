@@ -16,12 +16,13 @@ const KanbanColumn: React.FC<{
     title: string;
     status: ServiceJobStatus;
     jobs: ServiceJob[];
+    onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
     onPrintReceipt: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
     onDrop: (e: React.DragEvent, status: ServiceJobStatus) => void;
-}> = ({ title, status, jobs, onSetCharge, onDeliver, onPrintReceipt, onViewDetails, onDrop }) => {
+}> = ({ title, status, jobs, onStatusChange, onSetCharge, onDeliver, onPrintReceipt, onViewDetails, onDrop }) => {
     const [isDragOver, setIsDragOver] = useState(false);
 
     const handleDragOver = (e: React.DragEvent) => {
@@ -53,6 +54,7 @@ const KanbanColumn: React.FC<{
                     <ServiceCard 
                         key={job.id} 
                         job={job} 
+                        onStatusChange={onStatusChange}
                         onSetCharge={onSetCharge}
                         onDeliver={onDeliver}
                         onPrintReceipt={onPrintReceipt}
@@ -92,6 +94,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, onStatusChange, 
                     title={col.title}
                     status={col.status}
                     jobs={jobs.filter(j => j.status === col.status)}
+                    onStatusChange={onStatusChange}
                     onSetCharge={onSetCharge}
                     onDeliver={onDeliver}
                     onPrintReceipt={onPrintReceipt}
