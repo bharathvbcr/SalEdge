@@ -6,6 +6,7 @@ import { useConfig } from '../context/ConfigContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 import { setChargeSchema, SetChargeFormValues } from '../utils/formSchemas.ts';
+import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
 interface SetChargeModalProps {
     job: ServiceJob;
@@ -15,7 +16,6 @@ interface SetChargeModalProps {
 
 export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, onUpdate }) => {
     const { defaultFirm } = useConfig();
-
     const {
         register,
         handleSubmit,
@@ -30,9 +30,11 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
     });
 
     const onValid = (values: SetChargeFormValues) => {
+        const parsedCharge = Number(values.chargeAmount);
+        if (!hasChargeAmount(parsedCharge)) return;
         onUpdate({
             ...job,
-            chargeAmount: Number(values.chargeAmount),
+            chargeAmount: parsedCharge,
             notes: values.notes,
         });
         onClose();

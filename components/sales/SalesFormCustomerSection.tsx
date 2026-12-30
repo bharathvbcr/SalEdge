@@ -64,7 +64,7 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     const customerGstRef = useRef<HTMLInputElement>(null);
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
-        (c) => { onSelectCustomer(c); resetHighlight(); }
+        (c) => { if (c) { onSelectCustomer(c); resetHighlight(); } }
     );
 
     useEffect(() => {

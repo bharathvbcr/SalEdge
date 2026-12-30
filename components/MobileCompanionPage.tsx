@@ -611,7 +611,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             const inv = inventory.find(i => i.id === q.inventoryItemId);
             if (inv && inv.stock > 0) subtotal += inv.mrp;
         }
-        const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
+        const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
         const total = subtotal;
         // Per-item HSN rates so mixed-brand carts are taxed correctly.
@@ -671,7 +671,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
 
         const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-        const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
+        const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
         const total = subtotal;
         // Per-item HSN rates + reconciled component split (matches desktop POS).
