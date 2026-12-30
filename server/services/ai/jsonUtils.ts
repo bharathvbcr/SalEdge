@@ -7,7 +7,7 @@ import type {
     PaymentMethod,
     PurchaseExtractionResult,
     ReportPeriodPreference,
-} from '../../../types.ts';
+} from '../../../types.js';
 
 const VALID_PAGES: Page[] = [
     'Dashboard', 'Sales', 'Purchases', 'Banking', 'Customers', 'Products',
