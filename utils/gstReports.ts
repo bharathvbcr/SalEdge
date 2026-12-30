@@ -2,6 +2,7 @@ import { Firm, ProductType, Transaction, Purchase } from '../types.ts';
 import { getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.ts';
 import { resolveTransactionTaxLines } from './gstBackfill.ts';
 import { computeHsnSummary, HsnSummaryRow } from './reports.ts';
+import { isFinalizedSaleTransaction } from './transactionStatus.ts';
 
 export type Gstr3bSummary = {
     outwardTaxable: number;
@@ -25,7 +26,7 @@ export function computeGstr3b(
     // Quotations never become supplies; Returns (credit notes) NET against
     // outward taxable supplies instead of being dropped entirely — dropping
     // them overstates the filed liability by the credit-note amount.
-    const billable = transactions.filter(t => t.status === 'Paid' || t.status === 'Due');
+    const billable = transactions.filter(t => isFinalizedSaleTransaction(t));
 
     let outwardTaxable = 0;
     let outwardTax = 0;

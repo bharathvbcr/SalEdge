@@ -48,8 +48,9 @@
     ".tsbuild",
     "server",
     "tests",
+    "src-tauri/**/target/**",
     "utils/gstCompliance.ts",
-    "src-tauri/**/target/**"
+    "utils/transactionStatus.ts"
   ],
   "references": [
     { "path": "./tsconfig.shared.json" }
