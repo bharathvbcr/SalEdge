@@ -1,6 +1,7 @@
 import { Transaction, Expense, PaymentVoucher } from '../types.ts';
 import { PeriodSummarySnapshot, MonthlyBreakdownRow } from '../types.ts';
 import { roundPaise } from '../indianGST.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export type DayBookTotals = {
     cashIn: number;
@@ -39,7 +40,7 @@ export function computeDayBook(
         return inDay(date) && (!firmId || firmId === 'all' || ownerFirmId === firmId);
     };
 
-    const dayTxns = transactions.filter(t => inDayInFirm(t.date, t.firmId));
+    const dayTxns = transactions.filter(t => !isNonSaleTransaction(t) && t.status !== 'Cancelled' && inDayInFirm(t.date, t.firmId));
     const dayExps = expenses.filter(e => inDay(e.date));
     // Contra entries move money between the drawer and the bank, so they are
     // shop-wide rather than per-firm.
@@ -53,7 +54,7 @@ export function computeDayBook(
     let bankIn = 0;
 
     dayTxns.forEach(t => {
-        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
+        if (isNonSaleTransaction(t) || t.status === 'Cancelled') return;
         // Return payments are refund payouts — they must reduce the day's
         // collections, mirroring computePeriodSummary. Otherwise every
         // collection day after a refund looks like a cash shortage.
@@ -135,7 +136,7 @@ export function computePeriodSummary(
     let cardIn = 0;
 
     transactions.forEach(t => {
-        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
+        if (isNonSaleTransaction(t) || t.status === 'Cancelled') return;
 
         if (t.type === 'Return') {
             // Credit notes reduce the period's revenue/profit instead of

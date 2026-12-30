@@ -1,5 +1,6 @@
 import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
 import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.ts';
+import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.ts';
 
 export type AgingBucket = {
     count: number;
@@ -122,7 +123,7 @@ export function computeHsnSummary(
     const hsnMap: Record<string, HsnSummaryRow> = {};
 
     transactions
-        .filter(t => (t.status === 'Paid' || t.status === 'Due') && t.type !== 'Return')
+        .filter(t => isFinalizedSaleTransaction(t) && t.type !== 'Return')
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback) return;
@@ -180,7 +181,7 @@ export function computeProfitLoss(
     let cogs = 0;
 
     transactions.forEach(t => {
-        if (t.status === 'Quotation' || t.status === 'Cancelled') return;
+        if (isNonSaleTransaction(t) || t.status === 'Cancelled') return;
         if (t.type === 'Return') {
             // Track returns on the SAME ex-tax basis as revenue so
             // netRevenue reconciles; COGS reversal nets the original sale.
@@ -241,7 +242,7 @@ export function computeInventoryTurnover(
     const stockByProduct: Record<string, number> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled')
+        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t) && t.status !== 'Cancelled')
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -286,7 +287,7 @@ export function computeSlowMovingStock(
     const lastSaleByProduct: Record<string, string> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled')
+        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t) && t.status !== 'Cancelled')
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -360,7 +361,7 @@ export function computeSalesByCategory(transactions: Transaction[]): SalesCatego
     const map: Record<string, { count: number; revenue: number }> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation' && t.status !== 'Cancelled')
+        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t) && t.status !== 'Cancelled')
         .forEach(t => {
             const cat = t.saleCategory || 'Uncategorized';
             if (!map[cat]) map[cat] = { count: 0, revenue: 0 };

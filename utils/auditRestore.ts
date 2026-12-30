@@ -1,5 +1,6 @@
 import type { AuditLog, Expense, InventoryItem, PaymentVoucher, Purchase, Transaction } from '../types.ts';
 import { findSerialInventoryRecord, isSerialInInventory, isSerialTrackedItem, normalizeSerial, parseTransactionSerials } from './serialNumbers.ts';
+import { isNonSaleStatus } from './transactionStatus.ts';
 
 export type RestorableEntityType = 'Transaction' | 'Purchase' | 'Expense' | 'PaymentVoucher';
 
@@ -61,7 +62,7 @@ export function validateTransactionRestore(
     }
 
     // Quotations and Cancelled transactions do not modify live stock.
-    if (tx.status === 'Quotation' || tx.status === 'Cancelled') {
+    if (isNonSaleStatus(tx.status) || tx.status === 'Cancelled') {
         return { ok: true };
     }
 
