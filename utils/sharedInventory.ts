@@ -1,4 +1,4 @@
-import { InventoryItem } from '../types.ts';
+import { InventoryItem } from '../types.js';
 
 /** Inventory is one physical pool; billing firm is tracked on purchases and sales only. */
 export const SHARED_INVENTORY_FIRM_ID = 'SHARED';

@@ -362,6 +362,18 @@ export const api = {
             });
         },
 
+        convertQuotation(payload: {
+            quotationId: string;
+            sale: Omit<Transaction, 'id'>;
+            id?: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { transaction: Transaction }> {
+            return request('/api/commands/transactions/convert-quotation', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
         updateTransaction(payload: {
             originalTransactionId: string;
             updatedTransaction: Omit<Transaction, 'id'>;

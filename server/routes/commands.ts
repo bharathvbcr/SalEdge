@@ -10,13 +10,14 @@ import type {
     StockTakeAdjustment,
     Transaction,
     WarrantyLog,
-} from '../../types.ts';
+} from '../../types.js';
 import {
     DomainValidationError,
     applyAddPurchase,
     applyAddStock,
     applyAddTransaction,
     applyAdjustStock,
+    applyConvertQuotationToSale,
     applyDeletePurchase,
     applyDeleteTransaction,
     applyImportPurchases,
@@ -27,7 +28,7 @@ import {
     checkTransactionDeleteReversal,
     computeDueRemindersSync,
     validatePurchaseRevert,
-} from '../../utils/domainCommands.ts';
+} from '../../utils/domainCommands.js';
 
 type ClientVersions = Record<string, number | undefined>;
 
@@ -343,17 +344,54 @@ export function addTransactionCommandHandler(req: Request, res: Response): void 
     });
 }
 
-export function updateTransactionCommandHandler(req: Request, res: Response): void {
+export function convertQuotationCommandHandler(req: Request, res: Response): void {
     const body = req.body as {
-        originalTransactionId?: string;
-        updatedTransaction?: Omit<Transaction, 'id'>;
+        quotationId?: string;
+        sale?: Omit<Transaction, 'id'>;
+        id?: string;
     };
-    const affected = ['transactions', 'inventory', 'inventoryLogs', 'warrantyLogs'];
+    const affected = ['transactions', 'inventory', 'inventoryLogs', 'warrantyLogs', 'scrapInventory'];
     const fallbacks = {
         transactions: [],
         inventory: [],
         inventoryLogs: [],
         warrantyLogs: [],
+        scrapInventory: [],
+    };
+
+    executeTransactionalCommand(req, res, affected, fallbacks, () => {
+        const inventory = readCollection<InventoryItem[]>('inventory', []).value;
+        const inventoryLogs = readCollection<InventoryLog[]>('inventoryLogs', []).value;
+        const transactions = readCollection<Transaction[]>('transactions', []).value;
+        const warrantyLogs = readCollection<WarrantyLog[]>('warrantyLogs', []).value;
+        const scrapInventory = readCollection<ScrapItem[]>('scrapInventory', []).value;
+        const productTypes = readCollection<ProductType[]>('productTypes', []).value;
+
+        const result = applyConvertQuotationToSale(
+            { inventory, inventoryLogs, transactions, warrantyLogs, scrapInventory, productTypes },
+            body.quotationId ?? '',
+            body.sale!,
+            body.id,
+        );
+        return {
+            mutated: result.mutated,
+            extra: { transaction: result.transaction },
+        };
+    });
+}
+
+export function updateTransactionCommandHandler(req: Request, res: Response): void {
+    const body = req.body as {
+        originalTransactionId?: string;
+        updatedTransaction?: Omit<Transaction, 'id'>;
+    };
+    const affected = ['transactions', 'inventory', 'inventoryLogs', 'warrantyLogs', 'scrapInventory'];
+    const fallbacks = {
+        transactions: [],
+        inventory: [],
+        inventoryLogs: [],
+        warrantyLogs: [],
+        scrapInventory: [],
     };
 
     executeTransactionalCommand(req, res, affected, fallbacks, () => {

@@ -31,6 +31,7 @@ import {
     adjustStockCommandHandler,
     performStockTakeCommandHandler,
     addTransactionCommandHandler,
+    convertQuotationCommandHandler,
     updateTransactionCommandHandler,
     deleteTransactionCommandHandler,
     addPurchaseCommandHandler,
@@ -181,6 +182,7 @@ app.post('/api/commands/stock/update-quantity', authMiddleware, updateStockQuant
 app.post('/api/commands/stock/adjust', authMiddleware, adjustStockCommandHandler);
 app.post('/api/commands/stock/stock-take', authMiddleware, performStockTakeCommandHandler);
 app.post('/api/commands/transactions/add', authMiddleware, addTransactionCommandHandler);
+app.post('/api/commands/transactions/convert-quotation', authMiddleware, convertQuotationCommandHandler);
 app.post('/api/commands/transactions/update', authMiddleware, updateTransactionCommandHandler);
 app.post('/api/commands/transactions/delete', authMiddleware, deleteTransactionCommandHandler);
 app.post('/api/commands/purchases/add', authMiddleware, addPurchaseCommandHandler);

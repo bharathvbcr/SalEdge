@@ -9,7 +9,7 @@ import {
     StockTakeAdjustment,
     Transaction,
     WarrantyLog,
-} from '../types.ts';
+} from '../types.js';
 import {
     clampSerialStock,
     findDuplicateSerials,
@@ -19,10 +19,10 @@ import {
     normalizeSerial,
     parseTransactionSerials,
     validateUniqueCartSerials,
-} from './serialNumbers.ts';
-import { sharedInventoryFirmId } from './sharedInventory.ts';
-import { computeWarrantyEnds } from './warrantyDates.ts';
-import { getUpcomingDues } from './reports.ts';
+} from './serialNumbers.js';
+import { sharedInventoryFirmId } from './sharedInventory.js';
+import { computeWarrantyEnds } from './warrantyDates.js';
+import { isFinalizedSaleStatus, isNonSaleStatus } from './transactionStatus.js';
 
 export const MAX_INVENTORY_LOGS = 1000;
 export const MAX_NOTIFICATIONS = 50;
@@ -359,6 +359,7 @@ export function applyAddTransaction(
     newTransactionData: Omit<Transaction, 'id'>,
     id?: string,
     nowIso = new Date().toISOString(),
+    reasonOverride?: string,
 ): {
     transaction: Transaction;
     mutated: {
@@ -387,7 +388,7 @@ export function applyAddTransaction(
         transactions: [newTransaction, ...state.transactions],
     };
 
-    if (newTransaction.status !== 'Quotation') {
+    if (!isNonSaleStatus(newTransaction.status)) {
         // Validate unique serials across non-buyback items
         const cartSerials = newTransaction.items
             .filter(i => !i.isBuyback)
@@ -438,7 +439,7 @@ export function applyAddTransaction(
                     productName: getProductName(state.productTypes, invItem.productTypeId),
                     change: newStock - invItem.stock,
                     newQuantity: newStock,
-                    reason: isReturn ? 'Sales Return' : 'Sale',
+                    reason: reasonOverride || (isReturn ? 'Sales Return' : 'Sale'),
                     referenceId: newTransaction.id,
                 });
                 return { ...invItem, stock: newStock };
@@ -494,6 +495,50 @@ export function applyAddTransaction(
     return { transaction: newTransaction, mutated };
 }
 
+export function applyConvertQuotationToSale(
+    state: TransactionState,
+    quotationId: string,
+    saleData: Omit<Transaction, 'id'>,
+    id?: string,
+    nowIso = new Date().toISOString(),
+): {
+    transaction: Transaction;
+    mutated: {
+        transactions: Transaction[];
+        inventory?: InventoryItem[];
+        inventoryLogs?: InventoryLog[];
+        warrantyLogs?: WarrantyLog[];
+        scrapInventory?: ScrapItem[];
+    };
+} {
+    const quotation = state.transactions.find(t => t.id === quotationId);
+    if (!quotation) {
+        throw new DomainValidationError('Quotation not found.');
+    }
+    if (!saleData || typeof saleData !== 'object' || !Array.isArray(saleData.items)) {
+        throw new DomainValidationError('Invalid sale payload.');
+    }
+
+    const normalizedSale: Omit<Transaction, 'id'> = {
+        ...saleData,
+        type: 'Sale',
+        status: isFinalizedSaleStatus(saleData.status) ? saleData.status : 'Paid',
+        validUntil: undefined,
+    };
+
+    const result = applyAddTransaction(state, normalizedSale, id, nowIso, 'Sale from Quotation');
+    result.mutated.transactions = [
+        result.transaction,
+        ...state.transactions.map(t =>
+            t.id === quotation.id
+                ? { ...t, status: 'Converted' as const, convertedToTransactionId: result.transaction.id }
+                : t,
+        ),
+    ];
+
+    return result;
+}
+
 export function applyUpdateTransaction(
     state: TransactionState,
     originalTransactionId: string,
@@ -506,6 +551,7 @@ export function applyUpdateTransaction(
         inventory?: InventoryItem[];
         inventoryLogs?: InventoryLog[];
         warrantyLogs?: WarrantyLog[];
+        scrapInventory?: ScrapItem[];
     };
 } {
     const originalTransaction = state.transactions.find(t => t.id === originalTransactionId);
@@ -516,8 +562,8 @@ export function applyUpdateTransaction(
         throw new DomainValidationError('Invalid transaction payload.');
     }
 
-    const wasQuotation = originalTransaction.status === 'Quotation';
-    const isNowSale = updatedTransactionData.status === 'Paid' || updatedTransactionData.status === 'Due';
+    const wasQuotation = isNonSaleStatus(originalTransaction.status);
+    const isNowSale = isFinalizedSaleStatus(updatedTransactionData.status);
     const wasReturn = originalTransaction.type === 'Return';
     const isNowReturn = updatedTransactionData.type === 'Return';
 
@@ -574,6 +620,7 @@ export function applyUpdateTransaction(
         inventory?: InventoryItem[];
         inventoryLogs?: InventoryLog[];
         warrantyLogs?: WarrantyLog[];
+        scrapInventory?: ScrapItem[];
     } = {
         transactions: state.transactions.map(t => (t.id === originalTransaction.id ? updatedTransaction : t)),
     };
@@ -604,6 +651,28 @@ export function applyUpdateTransaction(
         }
     }
 
+    if (wasQuotation && isNowSale) {
+        const newScrapItems: ScrapItem[] = [];
+        for (const item of updatedTransaction.items) {
+            if (item.isBuyback) {
+                newScrapItems.push({
+                    id: `SCRAP${uniqueSuffix()}`,
+                    date: updatedTransaction.date,
+                    sourceTransactionId: updatedTransaction.id,
+                    productName: `${item.buybackBrand || 'Unknown'} ${item.buybackCapacity || ''} ${item.buybackSerialNumber ? `(SN: ${item.buybackSerialNumber})` : ''}`.trim(),
+                    category: item.buybackCapacity?.includes('Ah') ? 'Battery' : 'Other',
+                    quantity: item.quantity,
+                    purchasePrice: Math.abs(item.price),
+                    status: 'In Stock',
+                    notes: `Buyback from ${updatedTransaction.customerName}`,
+                });
+            }
+        }
+        if (newScrapItems.length > 0) {
+            mutated.scrapInventory = [...state.scrapInventory, ...newScrapItems];
+        }
+    }
+
     const filteredWarranty = state.warrantyLogs.filter(log => log.transactionId !== originalTransaction.id);
     const addedWarranty = isNowSale && updatedTransaction.type !== 'Return'
         ? buildWarrantyLogsForTransaction(updatedTransaction)
@@ -621,7 +690,7 @@ export function checkTransactionDeleteReversal(
     inventory: InventoryItem[],
 ): { ok: boolean; warnings: string[] } {
     const warnings: string[] = [];
-    if (transaction.status === 'Quotation') return { ok: true, warnings };
+    if (isNonSaleStatus(transaction.status)) return { ok: true, warnings };
 
     const isReturn = transaction.type === 'Return';
     const qtyByItemId = new Map<string, { quantity: number; name: string }>();
@@ -678,7 +747,7 @@ export function applyDeleteTransaction(
         transactions: state.transactions.filter(t => t.id !== transactionId),
     };
 
-    if (transaction.status !== 'Quotation') {
+    if (!isNonSaleStatus(transaction.status)) {
         const isReturn = transaction.type === 'Return';
         const qtyByItemId = new Map<string, number>();
         for (const item of transaction.items) {
@@ -1192,6 +1261,29 @@ export interface ReminderSyncState {
     notificationSyncKey: string;
 }
 
+function getUpcomingDuesLocal<T extends { paymentDueDate?: string; date: string }>(
+    items: T[],
+    getDueAmount: (item: T) => number,
+    now: Date,
+    withinDays = 7,
+): (T & { dueAmount: number; daysUntilDue: number })[] {
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+
+    return items
+        .map(item => {
+            const dueAmount = getDueAmount(item);
+            if (dueAmount <= 0) return null;
+            const dueDate = new Date(item.paymentDueDate || item.date);
+            dueDate.setHours(0, 0, 0, 0);
+            const daysUntilDue = Math.floor((dueDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+            if (daysUntilDue < 0 || daysUntilDue > withinDays) return null;
+            return { ...item, dueAmount, daysUntilDue };
+        })
+        .filter((x): x is T & { dueAmount: number; daysUntilDue: number } => x !== null)
+        .sort((a, b) => a.daysUntilDue - b.daysUntilDue);
+}
+
 export function computeReminderSyncKey(
     transactions: Transaction[],
     purchases: Purchase[],
@@ -1202,13 +1294,15 @@ export function computeReminderSyncKey(
     upcomingPayables: (Purchase & { dueAmount: number; daysUntilDue: number })[];
     overdueReceivables: Transaction[];
 } {
-    const upcomingReceivables = getUpcomingDues<Transaction>(
+    const upcomingReceivables = getUpcomingDuesLocal<Transaction>(
         transactions.filter(t => t.status === 'Due'),
         t => t.total - t.payments.reduce((s, p) => s + p.amount, 0),
+        now,
     );
-    const upcomingPayables = getUpcomingDues<Purchase>(
+    const upcomingPayables = getUpcomingDuesLocal<Purchase>(
         purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
         p => p.totalAmount - p.paidAmount,
+        now,
     );
     const overdueReceivables = transactions.filter(t => {
         if (t.status !== 'Due') return false;
