@@ -22,19 +22,19 @@ const stores = new Map<string, RateLimitStore>();
 const cleanupTimers = new Map<string, NodeJS.Timeout>();
 
 function getStore(windowMs: number): RateLimitStore {
-    let store = stores.get(String(windowMs));
-    if (!store) {
-        store = {};
-        stores.set(String(windowMs), store);
-        const timer = setInterval(() => {
-            const now = Date.now();
-            for (const key of Object.keys(store)) {
-                if (store[key].resetAt <= now) delete store[key];
-            }
-        }, Math.min(windowMs, 60_000));
-        timer.unref();
-        cleanupTimers.set(String(windowMs), timer);
-    }
+    const existing = stores.get(String(windowMs));
+    if (existing) return existing;
+
+    const store: RateLimitStore = {};
+    stores.set(String(windowMs), store);
+    const timer = setInterval(() => {
+        const now = Date.now();
+        for (const key of Object.keys(store)) {
+            if (store[key].resetAt <= now) delete store[key];
+        }
+    }, Math.min(windowMs, 60_000));
+    timer.unref();
+    cleanupTimers.set(String(windowMs), timer);
     return store;
 }
 

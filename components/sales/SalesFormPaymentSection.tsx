@@ -16,7 +16,6 @@ interface SalesFormPaymentSectionProps {
     selectedCustomerData: CustomerData | null;
     loyaltySettings: LoyaltySettings;
     taxRegime: 'Regular' | 'Composition';
-    setTaxRegime: (v: 'Regular' | 'Composition') => void;
     notes: string;
     setNotes: (v: string) => void;
     payments: Payment[];
@@ -50,7 +49,7 @@ interface SalesFormPaymentSectionProps {
 
 export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = ({
     overallDiscount, setOverallDiscount, pointsToRedeem, setPointsToRedeem,
-    selectedCustomerData, loyaltySettings, taxRegime, setTaxRegime, notes, setNotes,
+    selectedCustomerData, loyaltySettings, taxRegime, notes, setNotes,
     payments, onAddPayment, onRemovePayment, onUpdatePayment, onSetFullPayment,
     paymentDueDate, setPaymentDueDate, amountDue, totalPaid, totals, additionalCharges,
     setAdditionalCharges, currencySymbol, viewMode, isReturnMode, paymentDueDateError,
@@ -136,10 +135,12 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
 
                 <div className="grid grid-cols-3 gap-2 items-center">
                     <label className="font-medium text-text-secondary col-span-1">Tax Regime:</label>
-                    <select value={taxRegime} onChange={e => setTaxRegime(e.target.value as 'Regular' | 'Composition')} className="form-input col-span-2" disabled={isReturnMode}>
-                        <option value="Regular">Regular GST</option>
-                        <option value="Composition">Composition</option>
-                    </select>
+                    <div className="col-span-2 flex items-center justify-between px-3 py-2 rounded-lg bg-bg-tertiary border border-border-color text-sm">
+                        <span className="font-semibold text-text-primary">
+                            {taxRegime === 'Composition' ? 'Composition (Bill of Supply)' : 'Regular GST'}
+                        </span>
+                        <span className="text-[11px] text-text-muted">Locked to firm</span>
+                    </div>
                 </div>
                 <div>
                     <label className="font-medium text-text-secondary mb-2 block">Invoice Notes</label>
@@ -200,7 +201,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                 </label>
 
                 <div className="flex justify-between items-center">
-                    <span className="text-text-muted">Items Total (Incl. GST):</span>
+                    <span className="text-text-muted">{taxRegime === 'Composition' ? 'Items Total:' : 'Items Total (Incl. GST):'}</span>
                     <span className={isReturnMode ? 'text-negative' : ''}>{currencySymbol}{regularItemsTotal.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -253,7 +254,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
 
                 <div className="pt-2 border-t border-border-color">
                     <div className="flex justify-between items-center font-bold">
-                        <span className="text-text-primary">Final Price (Incl. GST):</span>
+                        <span className="text-text-primary">{taxRegime === 'Composition' ? 'Final Price:' : 'Final Price (Incl. GST):'}</span>
                         <div className="flex items-center gap-2">
                             <span className="text-xs text-text-muted">{currencySymbol}</span>
                             <input
@@ -281,38 +282,40 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                     )}
                 </div>
 
-                <div className="pt-2 mt-2 border-t border-dashed border-border-color space-y-1">
-                    <p className="text-[10px] uppercase tracking-wide text-text-muted text-right mb-1">Tax breakup (from Final Price)</p>
-                    <div className="flex justify-between items-center text-sm">
-                        <span className="text-text-muted">Taxable Value:</span>
-                        <span>{currencySymbol}{taxableAmount.toFixed(2)}</span>
-                    </div>
-                    {taxRegime === 'Regular' && (gstRate > 0 || taxAmount !== 0) && (
-                        isInterstate ? (
-                            <div className="flex justify-between items-center text-sm">
-                                <span className="text-text-muted">IGST:</span>
-                                <span>{currencySymbol}{(totalIgst ?? taxAmount).toFixed(2)}</span>
-                            </div>
-                        ) : (
-                            <>
-                                <div className="flex justify-between items-center text-sm">
-                                    <span className="text-text-muted">CGST:</span>
-                                    <span>{currencySymbol}{(totalCgst ?? 0).toFixed(2)}</span>
-                                </div>
-                                <div className="flex justify-between items-center text-sm">
-                                    <span className="text-text-muted">SGST:</span>
-                                    <span>{currencySymbol}{(totalSgst ?? 0).toFixed(2)}</span>
-                                </div>
-                            </>
-                        )
-                    )}
-                    {taxRegime === 'Composition' && (
+                {taxRegime === 'Regular' ? (
+                    <div className="pt-2 mt-2 border-t border-dashed border-border-color space-y-1">
+                        <p className="text-[10px] uppercase tracking-wide text-text-muted text-right mb-1">Tax breakup (from Final Price)</p>
                         <div className="flex justify-between items-center text-sm">
-                            <span className="text-text-muted">Tax (Composition):</span>
-                            <span>{currencySymbol}0.00</span>
+                            <span className="text-text-muted">Taxable Value:</span>
+                            <span>{currencySymbol}{taxableAmount.toFixed(2)}</span>
                         </div>
-                    )}
-                </div>
+                        {(gstRate > 0 || taxAmount !== 0) && (
+                            isInterstate ? (
+                                <div className="flex justify-between items-center text-sm">
+                                    <span className="text-text-muted">IGST:</span>
+                                    <span>{currencySymbol}{(totalIgst ?? taxAmount).toFixed(2)}</span>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="flex justify-between items-center text-sm">
+                                        <span className="text-text-muted">CGST:</span>
+                                        <span>{currencySymbol}{(totalCgst ?? 0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center text-sm">
+                                        <span className="text-text-muted">SGST:</span>
+                                        <span>{currencySymbol}{(totalSgst ?? 0).toFixed(2)}</span>
+                                    </div>
+                                </>
+                            )
+                        )}
+                    </div>
+                ) : (
+                    <div className="pt-2 mt-2 border-t border-dashed border-border-color">
+                        <p className="text-xs text-text-muted italic text-right">
+                            Bill of Supply — Composition taxable person, not eligible to collect tax on supplies
+                        </p>
+                    </div>
+                )}
 
                 <div className={`flex justify-between items-center text-xl font-bold border-t-2 border-text-primary pt-2 mt-2 ${isReturnMode ? 'text-negative' : 'text-text-primary'}`}>
                     <span>{isReturnMode ? 'Refund Total:' : 'Invoice Total:'}</span>

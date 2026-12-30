@@ -57,7 +57,7 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     const [showAdvanced, setShowAdvanced] = useState(() => Boolean(customerGst.trim() || isInterstate));
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
-        (c) => { onSelectCustomer(c); resetHighlight(); }
+        (c) => { if (c) { onSelectCustomer(c); resetHighlight(); } }
     );
 
     useEffect(() => {
