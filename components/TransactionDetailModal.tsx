@@ -9,7 +9,13 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
-import { generateEInvoice, generateEWayBill, isEInvoiceEligible, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import {
+    COMPOSITION_RULE_49_DECLARATION,
+    getReceiptDocumentTitle,
+    isBillOfSupply,
+    isEInvoiceEligible,
+} from '../utils/gstCompliance.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface TransactionDetailModalProps {
@@ -130,7 +136,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
             const contentHeight = (canvas.height * contentWidth) / canvas.width;
 
             pdf.addImage(imgData, 'PNG', margin, margin, contentWidth, contentHeight);
-            pdf.save(`invoice-${tx.id}.pdf`);
+            pdf.save(`${isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice'}-${tx.id}.pdf`);
         }).catch(err => {
             console.error('PDF generation failed:', err);
             addToast('Failed to generate PDF.', 'error');
@@ -140,7 +146,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     };
 
     const handleShareWhatsapp = () => {
-        const message = `Hello ${tx.customerName},\nHere is your invoice #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
+        const docLabel = isBillOfSupply(tx) ? 'Bill of Supply' : (isQuotation ? 'quotation' : 'invoice');
+        const message = `Hello ${tx.customerName},\nHere is your ${docLabel} #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
         const encodedMessage = encodeURIComponent(message);
         window.open(`https://wa.me/${tx.customerPhone ? '91' + tx.customerPhone : ''}?text=${encodedMessage}`, '_blank');
     };
@@ -163,6 +170,9 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     }, [autoPrint]);
 
     const isQuotation = tx.status === 'Quotation';
+    const isCompositionBill = isBillOfSupply(tx);
+    const isComposition = tx.taxRegime === 'Composition';
+    const receiptTitle = getReceiptDocumentTitle(tx);
     const isGstComplianceDoc = !isQuotation && (tx.type === 'Sale' || tx.type === 'Return');
     const eInvoiceEligible = isEInvoiceEligible(tx);
 
@@ -262,7 +272,12 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                 {firm.shopDetails.gstin && <p className="font-semibold mt-1">GSTIN: {firm.shopDetails.gstin}</p>}
                             </div>
                             <div className="text-right w-1/2">
-                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{isQuotation ? 'Quotation' : 'Tax Invoice'}</h4>
+                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{receiptTitle}</h4>
+                                {isCompositionBill && (
+                                    <p className="text-[11px] italic text-gray-600 mt-1">
+                                        {COMPOSITION_RULE_49_DECLARATION}
+                                    </p>
+                                )}
                                 <p className="font-mono font-bold text-black mt-1">#{tx.invoiceNumber || tx.id}</p>
                                 <p className="text-gray-600">{new Date(tx.date).toLocaleString()}</p>
                             </div>
@@ -371,14 +386,14 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                         <div className="flex justify-end mt-6">
                             <div className="w-1/2 space-y-2">
                                 <div className="flex justify-between text-gray-600">
-                                    <span>{tx.priceIncludesTax ? 'Items Total (Incl. GST)' : 'Gross Subtotal'}</span>
+                                    <span>{tx.priceIncludesTax ? (isComposition ? 'Items Total' : 'Items Total (Incl. GST)') : 'Gross Subtotal'}</span>
                                     <span>{firm.financials.currencySymbol}{(tx.priceIncludesTax ? itemsTotal - buybackTotal : itemsTotal).toFixed(2)}</span>
                                 </div>
                                 {totalItemDiscount > 0 && (
                                     <div className="flex justify-between text-red-500 text-sm"><span>Item Discounts</span><span>- {firm.financials.currencySymbol}{totalItemDiscount.toFixed(2)}</span></div>
                                 )}
                                 <div className="flex justify-between text-black font-semibold border-t border-dashed border-gray-300 pt-1 mt-1">
-                                    <span>{tx.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Net Subtotal'}</span>
+                                    <span>{tx.priceIncludesTax ? (isComposition ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Net Subtotal'}</span>
                                     <span>{firm.financials.currencySymbol}{netSubtotal.toFixed(2)}</span>
                                 </div>
 
@@ -462,10 +477,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         );
                                     })()
                                 )}
-                                {tx.taxRegime === 'Composition' && tx.taxAmount > 0 && (
-                                    <div className="flex justify-between text-gray-600"><span>Tax (Composition)</span><span>+ {firm.financials.currencySymbol}{tx.taxAmount.toFixed(2)}</span></div>
-                                )}
-                                {tx.taxAmount === 0 && (
+                                {!isComposition && tx.taxAmount === 0 && (
                                     <div className="flex justify-between text-gray-600"><span>Tax</span><span>{firm.financials.currencySymbol}0.00</span></div>
                                 )}
                                 <div className="flex justify-between items-center text-xl font-bold border-t-2 border-black pt-2 mt-2 text-black"><span>Total</span><span>{firm.financials.currencySymbol}{tx.total.toFixed(2)}</span></div>

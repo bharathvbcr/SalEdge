@@ -1,5 +1,8 @@
 import { Transaction } from '../types.ts';
 import { api } from './api.ts';
+import { isEInvoiceEligible, isEInvoiceRequired } from './gstCompliance.ts';
+
+export { isEInvoiceEligible };
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
@@ -60,6 +63,10 @@ export async function generateEInvoice(
     transaction: Transaction,
     mode: EInvoiceMode = 'mock'
 ): Promise<EInvoiceGenerateResult> {
+    if (!isEInvoiceEligible(transaction)) {
+        throw new Error('E-Invoice (IRN) is not applicable for Composition scheme supplies, B2C invoices, or non-sale/return documents.');
+    }
+
     if (mode === 'live') {
         const result = await api.generateEInvoiceProxy(transaction);
         if (!isValidIrn(result.irn)) throw new Error('GSP returned invalid IRN format');
@@ -105,23 +112,12 @@ export async function generateEWayBill(
 }
 
 /**
- * E-invoicing applies only to non-quotation B2B Sale/Return documents under
- * the Regular GST regime with a non-empty customer GSTIN.
- */
-export function isEInvoiceEligible(transaction: Transaction): boolean {
-    if (transaction.status === 'Quotation') return false;
-    if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
-    if (transaction.taxRegime !== 'Regular') return false;
-    return Boolean(transaction.customerGst?.trim());
-}
-
-/**
  * The e-invoicing mandate applies by aggregate annual TURNOVER (configured per
  * firm in Settings), not per-invoice value — so any eligible B2B invoice or
  * credit note from a mandate-covered firm needs an IRN.
  */
 export function requiresEInvoice(transaction: Transaction, mandateApplied = false): boolean {
-    return Boolean(mandateApplied && isEInvoiceEligible(transaction));
+    return isEInvoiceRequired(transaction, mandateApplied);
 }
 
 /**

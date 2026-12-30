@@ -58,6 +58,12 @@ describe('generateEInvoice', () => {
         assert.ok(isValidIrn(result.irn));
         assert.match(result.ackNo, /^\d{1,15}$/);
     });
+
+    it('rejects Composition transactions in both mock and live modes', async () => {
+        const compTx = { ...baseTransaction, taxRegime: 'Composition' as const };
+        await assert.rejects(() => generateEInvoice(compTx, 'mock'), /Composition/i);
+        await assert.rejects(() => generateEInvoice(compTx, 'live'), /Composition/i);
+    });
 });
 
 describe('generateEWayBill', () => {
@@ -122,10 +128,11 @@ describe('applicability rules', () => {
         assert.equal(requiresEInvoice(compositionReturn, true), false);
     });
 
-    it('e-way bill keys on ₹50k threshold or interstate movement for non-quotation sales and returns', () => {
-        // Intrastate sales
+    it('e-way bill keys on ₹50k threshold or interstate movement for non-quotation sales (including Composition) and returns', () => {
+        // Intrastate sales (Regular & Composition)
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 49999, isInterstate: false }), false);
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 50000, isInterstate: false }), true);
+        assert.equal(requiresEWayBill({ ...baseTransaction, taxRegime: 'Composition' as const, total: 50000, isInterstate: false }), true);
 
         // Interstate sales under ₹50k
         assert.equal(requiresEWayBill({ ...baseTransaction, total: 1000, isInterstate: true }), true);
