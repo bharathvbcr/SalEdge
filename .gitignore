@@ -6,6 +6,7 @@ node_modules
 dist/
 dist-ssr/
 dist-server/
+dist-tauri-runtime/
 build/
 out/
 .vite/

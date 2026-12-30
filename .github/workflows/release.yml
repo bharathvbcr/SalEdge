@@ -101,8 +101,11 @@ jobs:
       - name: Download Node Sidecar
         run: node scripts/fetch-node-sidecar.mjs ${{ matrix.target }}
 
-      - name: Build Web Client & Server
+      - name: Build Web Client, Bundle Server & Stage Native Runtime
         run: bun run build:desktop
+
+      - name: Verify Packaged Server Runtime with Node Sidecar
+        run: node scripts/verify-packaged-runtime.mjs --target ${{ matrix.target }}
 
       - name: Build Tauri Desktop & Publish Release
         uses: tauri-apps/tauri-action@v0

@@ -1,7 +1,7 @@
 /**
  * LIVE-SERVER STRESS SUITE
  *
- * Boots the REAL built server (dist-server/index.mjs) on an ephemeral port
+ * Boots the REAL built server (dist-server/index.cjs) on an ephemeral port
  * against an isolated temp database and attacks it: concurrent optimistic-
  * concurrency writes, malformed/oversized bodies, unicode round-trips,
  * prototype-pollution attempts, audit floods, backups under write load,
@@ -65,12 +65,12 @@ async function waitForHealth(timeoutMs = 20_000): Promise<void> {
 before(async () => {
     // Fresh bundle is built by bun run build:server before tests. Fail fast
     // with the real cause instead of a 20s timeout when it is missing.
-    if (!fs.existsSync('dist-server/index.mjs')) {
-        throw new Error('dist-server/index.mjs not found — run `bun run build:server` before tests');
+    if (!fs.existsSync('dist-server/index.cjs')) {
+        throw new Error('dist-server/index.cjs not found — run `bun run build:server` before tests');
     }
     const logFd = fs.openSync(SERVER_LOG, 'a');
     serverLogFd = logFd;
-    child = spawn(process.execPath, ['dist-server/index.mjs'], {
+    child = spawn(process.execPath, ['dist-server/index.cjs'], {
         cwd: process.cwd(),
         env: {
             ...process.env,

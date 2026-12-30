@@ -60,7 +60,7 @@ jobs:
       - name: Install Node Dependencies
         run: bun install --frozen-lockfile
 
-      # One project script: typecheck, client build, server bundle, tests, cargo check.
-      # Tests boot dist-server/index.mjs, so the script builds before it tests.
+      # One project script: typecheck, client build, server bundle, runtime staging, tests, cargo check.
+      # Tests boot dist-server/index.cjs, so the script builds before it tests.
       - name: Typecheck, build, test, and cargo check
         run: bun run ci:local

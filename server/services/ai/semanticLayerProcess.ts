@@ -12,12 +12,22 @@ import { resolveOllamaModels } from './ollamaModels.js';
 
 /**
  * Repo root must work for BOTH layouts: the source tree (server/services/ai/
- * → up 3) and the esbuild bundle (dist-server/index.mjs → up 3 lands OUTSIDE
+ * → up 3) and the esbuild bundle (dist-server/index.cjs → up 3 lands OUTSIDE
  * the repo, which made auto-setup spawn node against /home/<user>/scripts/…).
  * Walk upward looking for the setup script instead of assuming depth.
  */
+function resolveScriptDir(): string {
+    if (typeof __dirname === 'string' && __dirname.length > 0) {
+        return __dirname;
+    }
+    if (import.meta.url) {
+        return path.dirname(fileURLToPath(import.meta.url));
+    }
+    return process.cwd();
+}
+
 function resolveRepoRoot(): string {
-    let dir = path.dirname(fileURLToPath(import.meta.url));
+    let dir = resolveScriptDir();
     for (let i = 0; i < 8; i++) {
         if (existsSync(path.join(dir, 'scripts', 'semantic-setup.mjs'))) return dir;
         const parent = path.dirname(dir);

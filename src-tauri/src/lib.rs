@@ -202,7 +202,7 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
     let server_entry = if cfg!(debug_assertions) {
         cwd.join("server/index.ts")
     } else {
-        cwd.join("dist-server/index.mjs")
+        cwd.join("dist-server/index.cjs")
     };
 
     let mut command = if cfg!(debug_assertions) {
