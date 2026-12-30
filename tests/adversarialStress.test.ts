@@ -101,7 +101,7 @@ describe('stress: mixed-sign GST extraction under fuzzing', () => {
             // Stored halves must reassemble the stored tax exactly (signed).
             const headSum = totals.totalIgst
                 ? totals.totalIgst
-                : totals.totalCgst + totals.totalSgst;
+                : (totals.totalCgst ?? 0) + (totals.totalSgst ?? 0);
             assert.ok(
                 Math.abs(headSum - totals.taxAmount) <= 0.02,
                 `round ${round}: split heads ${headSum} drift from taxAmount ${totals.taxAmount}`,
