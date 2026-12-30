@@ -113,7 +113,14 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
             const key = cacheKey(image);
             const cached = getCachedExtraction(key);
             if (cached) {
-                res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
+                res.json({
+                    ...cached,
+                    warnings: [...cached.warnings, 'Served from extraction cache (identical image).'],
+                    meta: {
+                        ...(cached.meta ?? { provider: resolved.provider, fallback: false }),
+                        cacheHit: true,
+                    },
+                });
                 return;
             }
 
