@@ -20,7 +20,7 @@
     "stage:tauri-runtime": "node scripts/stage-tauri-runtime.mjs",
     "test": "node --import tsx --test tests/*.test.ts",
     "build:desktop": "bun run build && bun run build:server && bun run stage:tauri-runtime",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b",
     "audit": "bun audit",
     "ci:local": "bun run typecheck && bun run build && bun run build:server && bun run stage:tauri-runtime && bun run test && cargo check --manifest-path src-tauri/Cargo.toml",
     "start": "tsx server/index.ts",
