@@ -275,7 +275,7 @@ describe('live server: backup download, staged cold restore, snapshots, and drai
             ['POST', '/api/backup'],
             ['GET', '/api/data/snapshots'],
         ] as const) {
-            const staffRes = await fetch(`${currentServer.baseUrl}${url}`, {
+            const staffRes: Response = await fetch(`${currentServer.baseUrl}${url}`, {
                 method,
                 headers: { Authorization: `Bearer ${staffToken}` },
             });
