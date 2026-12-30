@@ -3,6 +3,8 @@ import { useTheme } from '../context/ThemeContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
+import { CollapsibleDisclosure } from './CollapsibleDisclosure.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
@@ -23,9 +25,12 @@ const SettingsSection: React.FC<{ title: string; description: string; children: 
     </div>
 );
 
-const FormField: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-    <div className="grid grid-cols-1 md:grid-cols-3 items-center gap-2">
-        <label className="font-medium text-text-secondary">{label}</label>
+const FormField: React.FC<{ label: string; hint?: string; children: React.ReactNode }> = ({ label, hint, children }) => (
+    <div className="grid grid-cols-1 md:grid-cols-3 items-start gap-2">
+        <div className="pt-1.5">
+            <label className="font-medium text-text-secondary block">{label}</label>
+            {hint && <p className="text-xs text-text-muted mt-0.5">{hint}</p>}
+        </div>
         <div className="md:col-span-2">{children}</div>
     </div>
 );
@@ -36,6 +41,7 @@ export const SettingsPage: React.FC = () => {
     const { config, updateFirm, updatePreferences } = useConfig();
     const { addToast } = useToast();
     const { userRole } = useAuth();
+    const { mode: terminologyMode, setMode: setTerminologyMode, t, subtitle } = useTerminology();
     const importFileRef = useRef<HTMLInputElement>(null);
     const [legacyKeys, setLegacyKeys] = useState<string[]>([]);
 
@@ -462,15 +468,15 @@ export const SettingsPage: React.FC = () => {
                                 </div>
                                 <div className="space-y-4 pt-6 border-t border-border-color">
                                     <h4 className="font-bold text-text-primary">Financial & Tax</h4>
-                                    <FormField label="Tax Regime">
+                                    <FormField label="Tax Regime" hint={firmData.financials.taxRegime === 'Composition' ? subtitle('taxRegimeComposition') : undefined}>
                                         <select value={firmData.financials.taxRegime} onChange={e => handleFirmDataChange('financials', 'taxRegime', e.target.value)} className="form-input">
-                                            <option value="Regular">Regular</option><option value="Composition">Composition</option>
+                                            <option value="Regular">Regular</option><option value="Composition">{t('taxRegimeComposition')}</option>
                                         </select>
                                     </FormField>
                                     <FormField label="GST Rate (%)">
                                         <input type="number" value={firmData.financials.gstRate} onChange={e => handleFirmDataChange('financials', 'gstRate', Number(e.target.value))} className="form-input" />
                                     </FormField>
-                                    <FormField label="UPI ID (VPA) for QR Code">
+                                    <FormField label={t('upiIdLabel')}>
                                         <input 
                                             type="text" 
                                             value={firmData.financials.upiId || ''} 
@@ -498,6 +504,26 @@ export const SettingsPage: React.FC = () => {
                     </SettingsSection>
 
                     <SettingsSection title="Application Preferences" description="Customize your user experience.">
+                        <FormField label={t('terminologyModeLabel')} hint={subtitle('terminologyModeLabel')}>
+                            <div className="flex items-center gap-2 p-1 bg-bg-primary rounded-lg border border-border-color">
+                                <button
+                                    type="button"
+                                    onClick={() => setTerminologyMode('simple')}
+                                    aria-pressed={terminologyMode === 'simple'}
+                                    className={`flex items-center justify-center px-3 py-1.5 rounded-md text-sm font-medium transition w-full ${terminologyMode === 'simple' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                >
+                                    Simple
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setTerminologyMode('accounting')}
+                                    aria-pressed={terminologyMode === 'accounting'}
+                                    className={`flex items-center justify-center px-3 py-1.5 rounded-md text-sm font-medium transition w-full ${terminologyMode === 'accounting' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                >
+                                    Accounting
+                                </button>
+                            </div>
+                        </FormField>
                         <FormField label="Default Firm for New Sales">
                             <select value={preferences.defaultFirmId} onChange={e => setPreferences(p => ({...p, defaultFirmId: e.target.value as any}))} className="form-input">
                                 {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
@@ -581,7 +607,7 @@ export const SettingsPage: React.FC = () => {
                     </SettingsSection>
 
                     {userRole === 'admin' && (
-                    <SettingsSection title="AI Assistant" description="Configure Gemini or local Ollama for invoice OCR, dashboard insights, and business Q&A (admin-only).">
+                    <SettingsSection title="AI Assistant" description={t('aiSectionDesc')}>
                         <FormField label="Enable AI">
                             <label className="flex items-center gap-2 pt-2 cursor-pointer">
                                 <input
@@ -602,105 +628,111 @@ export const SettingsPage: React.FC = () => {
                                         className="form-input w-auto"
                                     >
                                         <option value="gemini">Google Gemini</option>
-                                        <option value="ollama">Ollama (local)</option>
+                                        <option value="ollama">{t('aiProviderOllamaOption')}</option>
                                     </select>
                                 </FormField>
-                                {aiSettings.provider === 'gemini' && (
-                                    <>
-                                        <FormField label="Gemini API Key">
-                                            <input
-                                                type="password"
-                                                value={aiSettings.geminiApiKey || ''}
-                                                onChange={e => updateAiSettings({ geminiApiKey: e.target.value })}
-                                                className="form-input"
-                                                placeholder="Or set GEMINI_API_KEY on server"
-                                            />
-                                        </FormField>
-                                        <FormField label="Gemini Model">
-                                            <input
-                                                type="text"
-                                                value={aiSettings.geminiModel || 'gemini-2.0-flash'}
-                                                onChange={e => updateAiSettings({ geminiModel: e.target.value })}
-                                                className="form-input"
-                                                placeholder="gemini-2.0-flash"
-                                            />
-                                        </FormField>
-                                    </>
-                                )}
-                                {aiSettings.provider === 'ollama' && (
-                                    <>
-                                        <FormField label="Ollama Base URL">
-                                            <input
-                                                type="url"
-                                                value={aiSettings.ollamaBaseUrl || 'http://127.0.0.1:11434'}
-                                                onChange={e => updateAiSettings({ ollamaBaseUrl: e.target.value })}
-                                                className="form-input"
-                                                placeholder="http://127.0.0.1:11434"
-                                            />
-                                        </FormField>
-                                        <FormField label="Vision Model">
-                                            <select
-                                                value={aiSettings.ollamaVisionModel || 'auto'}
-                                                onChange={e => updateAiSettings({ ollamaVisionModel: e.target.value })}
-                                                className="form-input w-auto min-w-[16rem]"
-                                                disabled={ollamaModelsLoading}
-                                            >
-                                                <option value="auto">Auto (recommended)</option>
-                                                {ollamaModels.map(model => (
-                                                    <option key={`vision-${model}`} value={model}>{model}</option>
-                                                ))}
-                                            </select>
-                                            <p className="text-xs text-text-muted mt-1">
-                                                Used for invoice OCR. Auto picks a vision-capable model if installed, otherwise your smallest model.
-                                            </p>
-                                            {ollamaModelsLoading && (
-                                                <p className="text-xs text-text-muted mt-1">Loading models from Ollama…</p>
-                                            )}
-                                            {ollamaModelsError && (
-                                                <p className="text-xs text-red-600 mt-1">{ollamaModelsError}</p>
-                                            )}
-                                        </FormField>
-                                        <FormField label="Text Model">
-                                            <select
-                                                value={aiSettings.ollamaTextModel || 'auto'}
-                                                onChange={e => updateAiSettings({ ollamaTextModel: e.target.value })}
-                                                className="form-input w-auto min-w-[16rem]"
-                                                disabled={ollamaModelsLoading}
-                                            >
-                                                <option value="auto">Auto (recommended)</option>
-                                                {ollamaModels.map(model => (
-                                                    <option key={`text-${model}`} value={model}>{model}</option>
-                                                ))}
-                                            </select>
-                                            <p className="text-xs text-text-muted mt-1">
-                                                Used for chat and insights when smart caching falls back to direct Ollama. Auto picks the smallest non-vision model.
-                                            </p>
-                                        </FormField>
-                                        <FormField label="Semantic Layer">
-                                            <div className="space-y-2">
-                                                <label className="inline-flex items-center gap-2 text-sm text-text-secondary">
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={aiSettings.semanticLayerEnabled !== false}
-                                                        onChange={e => updateAiSettings({ semanticLayerEnabled: e.target.checked })}
-                                                        className="h-4 w-4 rounded border-border-color text-brand-red focus:ring-brand-red"
-                                                    />
-                                                    Enable smart cache / RAG
-                                                </label>
-                                                {semanticStatusLoading ? (
-                                                    <p className="text-xs text-text-muted">Checking semantic layer…</p>
-                                                ) : semanticStatus ? (
-                                                    <p className={`text-xs ${semanticStatus.available ? 'text-green-600' : 'text-text-muted'}`}>
-                                                        {semanticStatus.available ? 'Available' : 'Unavailable'}
-                                                        {semanticStatus.url ? ` · ${semanticStatus.url}` : ''}
-                                                        {semanticStatus.latencyMs != null ? ` · ${semanticStatus.latencyMs}ms` : ''}
-                                                        {semanticStatus.message ? ` — ${semanticStatus.message}` : ''}
-                                                    </p>
-                                                ) : null}
-                                            </div>
-                                        </FormField>
-                                    </>
-                                )}
+                                <CollapsibleDisclosure
+                                    title="Advanced technical setup"
+                                    description="API keys, local AI server address, model selection, and smart caching."
+                                    badge="Advanced"
+                                >
+                                    {aiSettings.provider === 'gemini' && (
+                                        <>
+                                            <FormField label={t('geminiApiKeyLabel')} hint={subtitle('geminiApiKeyLabel')}>
+                                                <input
+                                                    type="password"
+                                                    value={aiSettings.geminiApiKey || ''}
+                                                    onChange={e => updateAiSettings({ geminiApiKey: e.target.value })}
+                                                    className="form-input"
+                                                    placeholder={t('geminiApiKeyPlaceholder')}
+                                                />
+                                            </FormField>
+                                            <FormField label="Gemini Model">
+                                                <input
+                                                    type="text"
+                                                    value={aiSettings.geminiModel || 'gemini-2.0-flash'}
+                                                    onChange={e => updateAiSettings({ geminiModel: e.target.value })}
+                                                    className="form-input"
+                                                    placeholder="gemini-2.0-flash"
+                                                />
+                                            </FormField>
+                                        </>
+                                    )}
+                                    {aiSettings.provider === 'ollama' && (
+                                        <>
+                                            <FormField label={t('ollamaBaseUrlLabel')} hint={subtitle('ollamaBaseUrlLabel')}>
+                                                <input
+                                                    type="url"
+                                                    value={aiSettings.ollamaBaseUrl || 'http://127.0.0.1:11434'}
+                                                    onChange={e => updateAiSettings({ ollamaBaseUrl: e.target.value })}
+                                                    className="form-input"
+                                                    placeholder="http://127.0.0.1:11434"
+                                                />
+                                            </FormField>
+                                            <FormField label="Vision Model">
+                                                <select
+                                                    value={aiSettings.ollamaVisionModel || 'auto'}
+                                                    onChange={e => updateAiSettings({ ollamaVisionModel: e.target.value })}
+                                                    className="form-input w-auto min-w-[16rem]"
+                                                    disabled={ollamaModelsLoading}
+                                                >
+                                                    <option value="auto">Auto (recommended)</option>
+                                                    {ollamaModels.map(model => (
+                                                        <option key={`vision-${model}`} value={model}>{model}</option>
+                                                    ))}
+                                                </select>
+                                                <p className="text-xs text-text-muted mt-1">
+                                                    Used for reading supplier bills. Auto picks a vision-capable model if installed, otherwise your smallest model.
+                                                </p>
+                                                {ollamaModelsLoading && (
+                                                    <p className="text-xs text-text-muted mt-1">Loading models from local AI server…</p>
+                                                )}
+                                                {ollamaModelsError && (
+                                                    <p className="text-xs text-red-600 mt-1">{ollamaModelsError}</p>
+                                                )}
+                                            </FormField>
+                                            <FormField label="Text Model">
+                                                <select
+                                                    value={aiSettings.ollamaTextModel || 'auto'}
+                                                    onChange={e => updateAiSettings({ ollamaTextModel: e.target.value })}
+                                                    className="form-input w-auto min-w-[16rem]"
+                                                    disabled={ollamaModelsLoading}
+                                                >
+                                                    <option value="auto">Auto (recommended)</option>
+                                                    {ollamaModels.map(model => (
+                                                        <option key={`text-${model}`} value={model}>{model}</option>
+                                                    ))}
+                                                </select>
+                                                <p className="text-xs text-text-muted mt-1">
+                                                    Used for chat and insights when smart caching falls back to direct local AI. Auto picks the smallest non-vision model.
+                                                </p>
+                                            </FormField>
+                                            <FormField label={t('semanticLayerLabel')} hint={subtitle('semanticLayerLabel')}>
+                                                <div className="space-y-2">
+                                                    <label className="inline-flex items-center gap-2 text-sm text-text-secondary">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={aiSettings.semanticLayerEnabled !== false}
+                                                            onChange={e => updateAiSettings({ semanticLayerEnabled: e.target.checked })}
+                                                            className="h-4 w-4 rounded border-border-color text-brand-red focus:ring-brand-red"
+                                                        />
+                                                        {t('smartCacheRagLabel')}
+                                                    </label>
+                                                    {semanticStatusLoading ? (
+                                                        <p className="text-xs text-text-muted">Checking cache status…</p>
+                                                    ) : semanticStatus ? (
+                                                        <p className={`text-xs ${semanticStatus.available ? 'text-green-600' : 'text-text-muted'}`}>
+                                                            {semanticStatus.available ? 'Available' : 'Unavailable'}
+                                                            {semanticStatus.url ? ` · ${semanticStatus.url}` : ''}
+                                                            {semanticStatus.latencyMs != null ? ` · ${semanticStatus.latencyMs}ms` : ''}
+                                                            {semanticStatus.message ? ` — ${semanticStatus.message}` : ''}
+                                                        </p>
+                                                    ) : null}
+                                                </div>
+                                            </FormField>
+                                        </>
+                                    )}
+                                </CollapsibleDisclosure>
                                 <div className="flex justify-end gap-2 mt-4">
                                     <button type="button" onClick={handleTestAiConnection} disabled={aiTesting} className="btn-secondary btn-sm">
                                         {aiTesting ? 'Testing…' : 'Test connection'}
@@ -717,7 +749,7 @@ export const SettingsPage: React.FC = () => {
                     </SettingsSection>
                     )}
 
-                    <SettingsSection title="E-Invoice / GSP Integration" description="Sandbox mode produces clearly-marked MOCK documents. Live mode files real IRNs through your GSP — credentials are stored server-side only.">
+                    <SettingsSection title={t('eInvoiceSectionTitle')} description={t('eInvoiceSectionDesc')}>
                         <FormField label="Generation Mode">
                             <select
                                 value={preferences.eInvoiceMode ?? 'mock'}
@@ -725,7 +757,7 @@ export const SettingsPage: React.FC = () => {
                                 className="form-input"
                             >
                                 <option value="mock">Sandbox / Mock (not filed)</option>
-                                <option value="live">Live GSP (files with IRP)</option>
+                                <option value="live">{t('eInvoiceLiveOption')}</option>
                             </select>
                         </FormField>
                         <FormField label="Turnover E-Invoice Mandate">
@@ -736,41 +768,58 @@ export const SettingsPage: React.FC = () => {
                                     onChange={e => setPreferences(p => ({ ...p, eInvoiceMandateApplied: e.target.checked }))}
                                     className="h-5 w-5 rounded border-border-color text-brand-red focus:ring-brand-red"
                                 />
-                                <span className="text-sm text-text-secondary">Aggregate turnover crosses ₹5 Cr — B2B invoices require an IRN</span>
+                                <span className="text-sm text-text-secondary">{t('eInvoiceMandateText')}</span>
                             </div>
                         </FormField>
-                        <FormField label={`GSP Endpoint URL ${secretStatus.eInvoiceGspUrl?.set ? `(saved: ${secretStatus.eInvoiceGspUrl.preview})` : ''}`}>
-                            <input type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
-                        </FormField>
-                        <FormField label={`GSP API Key ${secretStatus.eInvoiceApiKey?.set ? `(saved: ${secretStatus.eInvoiceApiKey.preview})` : ''}`}>
-                            <input type="password" value={gspKeyDraft} onChange={e => setGspKeyDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceApiKey?.set ? 'Saved — enter a new key to replace' : 'Required for live generation'} autoComplete="new-password" />
-                        </FormField>
+                        <CollapsibleDisclosure
+                            title="Advanced technical setup"
+                            description="Configure live e-invoicing provider endpoint URL and API key."
+                            badge="Advanced"
+                        >
+                            <FormField label={`${t('gspEndpointUrlLabel')} ${secretStatus.eInvoiceGspUrl?.set ? `(saved: ${secretStatus.eInvoiceGspUrl.preview})` : ''}`}>
+                                <input type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
+                            </FormField>
+                            <FormField label={`${t('gspApiKeyLabel')} ${secretStatus.eInvoiceApiKey?.set ? `(saved: ${secretStatus.eInvoiceApiKey.preview})` : ''}`}>
+                                <input type="password" value={gspKeyDraft} onChange={e => setGspKeyDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceApiKey?.set ? 'Saved — enter a new key to replace' : 'Required for live generation'} autoComplete="new-password" />
+                            </FormField>
+                            <div className="flex justify-end">
+                                <button onClick={handleSaveGspCredentials} disabled={savingGsp || (!gspKeyDraft.trim() && !gspUrlDraft.trim())} className="btn-primary btn-sm disabled:opacity-50">
+                                    {savingGsp ? 'Saving…' : 'Save Credentials Securely'}
+                                </button>
+                            </div>
+                        </CollapsibleDisclosure>
                         <div className="flex justify-end mt-4">
-                            <button onClick={handleSavePreferences} className="btn-secondary btn-sm mr-2">Save Preferences</button>
-                            <button onClick={handleSaveGspCredentials} disabled={savingGsp || (!gspKeyDraft.trim() && !gspUrlDraft.trim())} className="btn-primary btn-sm disabled:opacity-50">
-                                {savingGsp ? 'Saving…' : 'Save Credentials Securely'}
-                            </button>
+                            <button onClick={handleSavePreferences} className="btn-secondary btn-sm">Save Preferences</button>
                         </div>
                     </SettingsSection>
 
                     {isAdmin && (
-                        <SettingsSection title="Data & Backups" description="Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown.">
+                        <SettingsSection title="Data & Backups" description={t('backupSectionDesc')}>
                             <div className="flex items-center justify-between gap-4">
-                                <p className="text-sm text-text-muted">{backups.length === 0 ? 'No server backups yet.' : `${backups.length} backup file(s) on disk.`}</p>
+                                <p className="text-sm text-text-muted">{backups.length === 0 ? 'No server backups yet.' : `${backups.length} backup file(s) saved on server.`}</p>
                                 <button onClick={handleCreateBackup} disabled={creatingBackup} className="btn-primary btn-sm disabled:opacity-50">
                                     {creatingBackup ? 'Backing up…' : 'Create Backup Now'}
                                 </button>
                             </div>
-                            {backups.length > 0 && (
-                                <ul className="text-xs text-text-muted space-y-1 max-h-32 overflow-y-auto">
-                                    {backups.map(b => (
-                                        <li key={b.name} className="flex justify-between font-mono">
-                                            <span>{b.name}</span>
-                                            <span>{(b.sizeBytes / 1024).toFixed(0)} KB</span>
-                                        </li>
-                                    ))}
-                                </ul>
-                            )}
+                            <CollapsibleDisclosure
+                                title="Advanced backup details"
+                                description="Inspect backup storage details and individual server snapshot files."
+                                badge="Advanced"
+                            >
+                                <p className="text-xs text-text-muted">{t('backupTechnicalDetails')}</p>
+                                {backups.length > 0 ? (
+                                    <ul className="text-xs text-text-muted space-y-1 max-h-32 overflow-y-auto">
+                                        {backups.map(b => (
+                                            <li key={b.name} className="flex justify-between font-mono">
+                                                <span>{b.name}</span>
+                                                <span>{(b.sizeBytes / 1024).toFixed(0)} KB</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ) : (
+                                    <p className="text-xs text-text-muted">No snapshot files created yet.</p>
+                                )}
+                            </CollapsibleDisclosure>
                         </SettingsSection>
                     )}
                     
@@ -832,14 +881,20 @@ export const SettingsPage: React.FC = () => {
 
                     <SettingsSection title="Data Management" description="Export, import, or reset all application data.">
                         {legacyKeys.length > 0 && (
-                            <div className="p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-lg mb-4">
-                                <p className="text-sm text-yellow-700 dark:text-yellow-300 mb-2">
-                                    Found old browser data ({legacyKeys.join(', ')}). Import it to the server?
-                                </p>
-                                <button onClick={handleImportLegacyLocalStorage} className="btn-warning btn-sm">
-                                    Import from Browser Storage
-                                </button>
-                            </div>
+                            <CollapsibleDisclosure
+                                title="Advanced migration"
+                                description="Older browser-saved data was detected on this device."
+                                badge={`${legacyKeys.length} found`}
+                            >
+                                <div className="p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
+                                    <p className="text-sm text-yellow-700 dark:text-yellow-300 mb-2">
+                                        Found {t('legacyBrowserStorageName')} ({legacyKeys.join(', ')}). Import it to the server?
+                                    </p>
+                                    <button onClick={handleImportLegacyLocalStorage} className="btn-warning btn-sm">
+                                        Import from Browser Storage
+                                    </button>
+                                </div>
+                            </CollapsibleDisclosure>
                         )}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <button onClick={handleExportData} className="btn-secondary w-full">Export All Data</button>
@@ -882,7 +937,7 @@ export const SettingsPage: React.FC = () => {
             {showImportConfirm && (
                 <ConfirmationModal
                     title="Import Legacy Data"
-                    message={`Import ${legacyKeys.length || Object.keys(readLegacyLocalStorageData()).length} dataset(s) from this browser's old localStorage? Importing replaces matching server collections after saving a snapshot.`}
+                    message={`Import ${legacyKeys.length || Object.keys(readLegacyLocalStorageData()).length} dataset(s) from ${t('legacyBrowserStorageName')}? Importing replaces matching server collections after saving a snapshot.`}
                     variant="default"
                     confirmText="Import"
                     onConfirm={confirmImportLegacy}
