@@ -2,8 +2,8 @@
  * Server-side sample dataset used exclusively to populate the isolated `demo`
  * workspace namespace. Never written to `live` books.
  */
-import type { AppConfig, Expense, InventoryItem, ProductType, ServiceJob, Supplier, Transaction } from '../types.ts';
-import { ServiceJobStatus } from '../types.ts';
+import type { AppConfig, Expense, InventoryItem, ProductType, ServiceJob, Supplier, Transaction } from '../types.js';
+import { ServiceJobStatus } from '../types.js';
 
 const DEFAULT_SALE_CATEGORIES = [
     '2-Wheeler',

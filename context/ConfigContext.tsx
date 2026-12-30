@@ -3,6 +3,12 @@ import useApiStorage from '../hooks/useApiStorage.tsx';
 import { AppConfig, Firm, AppPreferences } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 
+const DEFAULT_TIER_DISCOUNTS = {
+    silver: 0,
+    gold: 2,
+    platinum: 5,
+};
+
 export const DEFAULT_PREFERENCES: AppPreferences = {
     defaultDashboardView: 'last7',
     defaultLowStockAlert: 5,
@@ -16,11 +22,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
             gold: 20000,
             platinum: 50000,
         },
-        tierDiscounts: {
-            silver: 0,
-            gold: 2,
-            platinum: 5,
-        },
+        tierDiscounts: DEFAULT_TIER_DISCOUNTS,
     },
     saleCategories: DEFAULT_SALE_CATEGORIES,
     aiSettings: {
@@ -106,7 +108,7 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                         ...(config.preferences?.loyaltyProgram?.tiers || {}),
                     },
                     tierDiscounts: {
-                        ...DEFAULT_PREFERENCES.loyaltyProgram.tierDiscounts,
+                        ...DEFAULT_TIER_DISCOUNTS,
                         ...(config.preferences?.loyaltyProgram?.tierDiscounts || {}),
                     },
                 },

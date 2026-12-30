@@ -15,6 +15,8 @@ import {
     type WorkspaceId,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
+import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
+import type { AppConfig, Firm, Transaction } from '../../types.js';
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -73,7 +75,7 @@ export function putDataHandler(req: Request, res: Response): void {
 
     const activeWorkspace = getActiveWorkspace();
     const body = req.body as { value?: unknown; version?: number; data?: unknown; workspace?: WorkspaceId };
-    const requestedWorkspace = (req.headers['x-workspace-id'] as string | undefined) || body.workspace;
+    const requestedWorkspace = (req.headers?.['x-workspace-id'] as string | undefined) || body.workspace;
     if (requestedWorkspace && requestedWorkspace !== activeWorkspace) {
         res.status(409).json({
             error: `Workspace changed to "${activeWorkspace}". Reloading latest workspace data.`,
@@ -84,6 +86,58 @@ export function putDataHandler(req: Request, res: Response): void {
     }
 
     const value = body.value !== undefined ? body.value : body;
+
+    if (key === 'transactions' && Array.isArray(value)) {
+        const existingEnvelope = getWorkspaceData(activeWorkspace, 'transactions');
+        const existingTransactions = Array.isArray(existingEnvelope?.value)
+            ? (existingEnvelope.value as Array<Partial<Transaction>>)
+            : [];
+        const existingIds = new Set<string>(
+            existingTransactions
+                .map(t => (t && typeof t === 'object' && typeof t.id === 'string' ? t.id : ''))
+                .filter(Boolean)
+        );
+
+        const configEnvelope = getWorkspaceData(activeWorkspace, 'config');
+        const storedConfig = configEnvelope?.value as Partial<AppConfig> | undefined;
+        const firms = Array.isArray(storedConfig?.firms) ? (storedConfig.firms as Firm[]) : [];
+        const firmsById = new Map<string, Firm>(firms.map(f => [f.id, f]));
+
+        for (const rawTx of value) {
+            if (!rawTx || typeof rawTx !== 'object') continue;
+            const tx = rawTx as Partial<Transaction>;
+            // Grandfather existing historical transaction IDs so legacy databases
+            // and edits to unrelated fields never break.
+            if (typeof tx.id === 'string' && existingIds.has(tx.id)) continue;
+
+            if (typeof tx.firmId !== 'string' || (tx.taxRegime !== 'Regular' && tx.taxRegime !== 'Composition')) {
+                continue;
+            }
+
+            const firm = firmsById.get(tx.firmId);
+            const validation = validateTransactionGstCompliance(
+                {
+                    firmId: tx.firmId,
+                    taxRegime: tx.taxRegime,
+                    customerGst: tx.customerGst,
+                    placeOfSupply: tx.placeOfSupply,
+                    isInterstate: tx.isInterstate,
+                    type: tx.type ?? 'Sale',
+                    status: tx.status ?? 'Paid',
+                },
+                firm
+            );
+
+            if (!validation.valid) {
+                res.status(400).json({
+                    error: validation.error,
+                    code: validation.code,
+                    transactionId: tx.id,
+                });
+                return;
+            }
+        }
+    }
 
     if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
         // Optimistic concurrency is mandatory: a write without the current
