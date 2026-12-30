@@ -24,6 +24,7 @@ import {
     parseTransactionSerials,
 } from '../utils/serialNumbers.js';
 import { computeWarrantyEnds } from '../utils/warrantyDates.js';
+import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.js';
 
 const DATA_DIR = process.env.BSMS_DATA_DIR
     ? path.resolve(process.env.BSMS_DATA_DIR)
@@ -702,7 +703,7 @@ export function commitTransactionAtomic(
         let conflictCode: CommitTransactionConflictResponse['code'] = 'INSUFFICIENT_STOCK';
 
         // Validate serial uniqueness within the transaction's own line items.
-        if (tx.status !== 'Quotation') {
+        if (!isNonSaleStatus(tx.status)) {
             const allSerials = tx.items
                 .filter(i => !i.isCustom && !i.isBuyback)
                 .flatMap(i => parseTransactionSerials(i.serialNumbers));
@@ -733,7 +734,7 @@ export function commitTransactionAtomic(
                 });
             }
 
-            if (tx.status !== 'Quotation') {
+            if (!isNonSaleStatus(tx.status)) {
                 const isReturn = tx.type === 'Return';
                 const qtyByItem = new Map<string, { qty: number; name: string }>();
                 for (const item of tx.items) {
@@ -830,8 +831,8 @@ export function commitTransactionAtomic(
                     serverRecord: null,
                 });
             } else {
-                const wasQuotation = existingTx.status === 'Quotation';
-                const isNowSale = tx.status === 'Paid' || tx.status === 'Due';
+                const wasQuotation = isNonSaleStatus(existingTx.status);
+                const isNowSale = isFinalizedSaleStatus(tx.status);
                 const wasReturn = existingTx.type === 'Return';
                 const isNowReturn = tx.type === 'Return';
 
@@ -923,9 +924,19 @@ export function commitTransactionAtomic(
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
 
+        const convertedFromQuotationId = mode === 'create' ? payload.convertedFromQuotationId : undefined;
         const nextTransactions =
             mode === 'create'
-                ? [tx, ...transactions]
+                ? [
+                    tx,
+                    ...(convertedFromQuotationId
+                        ? transactions.map(t =>
+                            t.id === convertedFromQuotationId
+                                ? { ...t, status: 'Converted' as const, convertedToTransactionId: tx.id }
+                                : t
+                        )
+                        : transactions),
+                ]
                 : transactions.map(t => (t.id === tx.id ? tx : t));
 
         let nextInventory = inventory;
@@ -937,7 +948,7 @@ export function commitTransactionAtomic(
             const newLogs: InventoryLog[] = [];
             let logIdx = 0;
             const isReturn = tx.type === 'Return';
-            const wasQuotation = existingTx?.status === 'Quotation';
+            const wasQuotation = existingTx ? isNonSaleStatus(existingTx.status) : false;
 
             nextInventory = normalizeInventoryArray(
                 inventory.map(invItem => {
@@ -948,7 +959,9 @@ export function commitTransactionAtomic(
                         : invItem.stock + entry.delta;
                     const reason =
                         mode === 'create'
-                            ? (isReturn ? 'Sales Return' : 'Sale')
+                            ? (convertedFromQuotationId
+                                ? 'Sale from Quotation'
+                                : (isReturn ? 'Sales Return' : 'Sale'))
                             : (wasQuotation ? 'Sale from Quotation' : 'Sale Updated');
                     newLogs.push({
                         id: `LOG-${nowMs}-${logIdx++}-${Math.random().toString(36).slice(2, 6)}`,
@@ -973,7 +986,7 @@ export function commitTransactionAtomic(
         let nextWarrantyLogs = warrantyLogs;
         let wtyChanged = false;
         if (mode === 'create') {
-            if (tx.status !== 'Quotation') {
+            if (!isNonSaleStatus(tx.status)) {
                 if (tx.type === 'Return' && tx.originalTransactionId) {
                     const returnedSerials = new Set(
                         tx.items.flatMap(item => parseTransactionSerials(item.serialNumbers))
@@ -1001,7 +1014,7 @@ export function commitTransactionAtomic(
             }
         } else {
             // mode === 'update'
-            const isNowSale = tx.status === 'Paid' || tx.status === 'Due';
+            const isNowSale = isFinalizedSaleStatus(tx.status);
             const withoutOld = warrantyLogs.filter(log => log.transactionId !== tx.id);
             const addedWty = isNowSale && tx.type !== 'Return' ? buildWarrantyLogsForTransaction(tx, nowMs) : [];
             if (withoutOld.length !== warrantyLogs.length || addedWty.length > 0) {
@@ -1013,8 +1026,8 @@ export function commitTransactionAtomic(
         let nextScrapInventory = scrapInventory;
         let scrapChanged = false;
         const shouldCreateBuybacks =
-            (mode === 'create' && tx.status !== 'Quotation') ||
-            (mode === 'update' && existingTx?.status === 'Quotation' && (tx.status === 'Paid' || tx.status === 'Due'));
+            (mode === 'create' && !isNonSaleStatus(tx.status)) ||
+            (mode === 'update' && existingTx !== undefined && isNonSaleStatus(existingTx.status) && isFinalizedSaleStatus(tx.status));
         if (shouldCreateBuybacks) {
             const existingSourceScrap = scrapInventory.some(s => s.sourceTransactionId === tx.id);
             if (!existingSourceScrap) {

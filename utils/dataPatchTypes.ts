@@ -86,6 +86,8 @@ export interface CommitTransactionRequest {
     productNames?: Record<string, string>;
     /** Optional per-item expected stock preconditions keyed by inventoryItemId. */
     expectedStock?: Record<string, number>;
+    /** Optional quotation ID to atomically mark as Converted when creating a sale from a quotation. */
+    convertedFromQuotationId?: string;
 }
 
 export interface CommitTransactionResponse {

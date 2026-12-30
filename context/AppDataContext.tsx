@@ -4,7 +4,7 @@ import React, { createContext, useContext, ReactNode, useEffect, useState, useCa
 import useApiStorage, { reportStorageConflict } from '../hooks/useApiStorage.tsx';
 import { api, ApiError } from '../utils/api.ts';
 import type { EntityPatchOp, TransactionCollections } from '../utils/dataPatchTypes.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, HeldBill } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { useToast } from './ToastContext.tsx';
@@ -14,6 +14,8 @@ import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
+import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
@@ -39,10 +41,16 @@ interface AppDataContextType {
     updateServiceJob: (updatedJob: ServiceJob) => void;
     transactions: Transaction[];
     addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Promise<Transaction | null>;
+    convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Promise<Transaction | null>;
     updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => Promise<boolean>;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
+    heldBills: HeldBill[];
+    holdBill: (bill: Omit<HeldBill, 'id' | 'savedAt' | 'expiresAt'> & { id?: string; expiresAt?: string }) => HeldBill;
+    removeHeldBill: (id: string) => void;
+    clearExpiredHeldBills: () => number;
+    clearAllHeldBills: () => void;
     warrantyLogs: WarrantyLog[];
     expenses: Expense[];
     addExpense: (newExpense: Omit<Expense, 'id'>) => void;
@@ -93,6 +101,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', []);
     const [monthlyCloses, setMonthlyCloses, mcLoading] = useApiStorage<MonthlyClose[]>('monthlyCloses', []);
     const [yearlyCloses, setYearlyCloses, ycLoading] = useApiStorage<YearlyClose[]>('yearlyCloses', []);
+    const [heldBills, setHeldBills, heldBillsLoading] = useApiStorage<HeldBill[]>('heldBills', loadLocalHeldBills());
 
     // Audit trail lives server-side in an append-only table (tamper-proof,
     // survives Reset App). Local state is a display cache hydrated from it.
@@ -117,7 +126,17 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return () => { cancelled = true; };
     }, [userRole]);
 
-    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading;
+    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading || heldBillsLoading;
+
+    // Mirror held bills to localStorage for offline resilience and prune expired drafts on load.
+    useEffect(() => {
+        if (heldBillsLoading) return;
+        const pruned = pruneExpiredHeldBills(heldBills);
+        saveLocalHeldBills(pruned);
+        if (pruned.length !== heldBills.length) {
+            setHeldBills(pruned);
+        }
+    }, [heldBills, heldBillsLoading, setHeldBills]);
 
     // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes.
     // SalesForm used to persist returns with negative total/tax/item prices,
@@ -532,7 +551,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [inventory, adoptInventory, patchInventoryLogs, handleInventoryPatchError, getProductName, addToast]);
 
     const addScrapItem = useCallback((item: Omit<ScrapItem, 'id'>) => {
-        const newItem: ScrapItem = { ...item, id: `SCRAP${Date.now()}` };
+        const newItem: ScrapItem = { ...item, id: `SCRAP${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
         setScrapInventory(prev => [...prev, newItem]);
     }, [setScrapInventory]);
 
@@ -610,7 +629,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             });
             adoptTransactionCollections(result.collections);
 
-            if (newTransaction.status !== 'Quotation') {
+            if (!isNonSaleStatus(newTransaction.status)) {
                 addToast(isReturn ? 'Return processed successfully!' : 'Sale recorded successfully!', 'success');
             } else {
                 addToast('Quotation saved successfully!', 'success');
@@ -630,6 +649,45 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 conflicts: err instanceof ApiError ? err.conflicts : undefined,
                 isConflict,
                 onRetry: !isConflict ? async () => { await addTransaction(newTransactionData); } : undefined,
+            });
+            return null;
+        }
+    }, [buildProductNamesMap, adoptTransactionCollections, addToast]);
+
+    const convertQuotationToSale = useCallback(async (
+        quotation: Transaction,
+        saleData: Omit<Transaction, 'id'>
+    ): Promise<Transaction | null> => {
+        const newInvoice: Transaction = {
+            ...saleData,
+            id: `TRN${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: 'Sale',
+            status: isFinalizedSaleStatus(saleData.status) ? saleData.status : 'Paid',
+            validUntil: undefined,
+        };
+
+        try {
+            const result = await api.commitTransaction({
+                mode: 'create',
+                transaction: newInvoice,
+                productNames: buildProductNamesMap(),
+                convertedFromQuotationId: quotation.id,
+            });
+            adoptTransactionCollections(result.collections);
+            addToast(`Quotation ${quotation.invoiceNumber || quotation.id} converted to invoice ${result.transaction.invoiceNumber || result.transaction.id}!`, 'success');
+            return result.transaction;
+        } catch (err) {
+            if (err instanceof ApiError && err.conflictCollections) {
+                adoptTransactionCollections(err.conflictCollections as TransactionCollections);
+            }
+            const isConflict = err instanceof ApiError && err.status === 409;
+            const message = err instanceof Error ? err.message : 'Failed to convert quotation to sale.';
+            reportStorageConflict({
+                title: isConflict ? 'Quotation Conversion Conflict' : 'Could Not Convert Quotation',
+                message,
+                conflicts: err instanceof ApiError ? err.conflicts : undefined,
+                isConflict,
+                onRetry: !isConflict ? async () => { await convertQuotationToSale(quotation, saleData); } : undefined,
             });
             return null;
         }
@@ -669,7 +727,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
-        if (transaction.status === 'Quotation') return { ok: true, warnings };
+        if (isNonSaleStatus(transaction.status)) return { ok: true, warnings };
 
         const isReturn = transaction.type === 'Return';
         for (const item of transaction.items) {
@@ -685,7 +743,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [inventory]);
 
     const reverseTransactionStock = useCallback((transaction: Transaction) => {
-        if (transaction.status === 'Quotation') return;
+        if (isNonSaleStatus(transaction.status)) return;
         const isReturn = transaction.type === 'Return';
 
         const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
@@ -1058,6 +1116,56 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         addToast(`Reopened year ${year} for edits`, 'info');
     }, [setYearlyCloses, addToast]);
 
+    const holdBill = useCallback((billData: Omit<HeldBill, 'id' | 'savedAt' | 'expiresAt'> & { id?: string; expiresAt?: string }): HeldBill => {
+        const now = new Date();
+        const savedAt = now.toISOString();
+        const expiresAt = billData.expiresAt || new Date(now.getTime() + HELD_BILL_TTL_MS).toISOString();
+        const id = billData.id || `HOLD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const held: HeldBill = {
+            ...billData,
+            id,
+            savedAt,
+            expiresAt,
+            heldBy: billData.heldBy || userRole || 'staff',
+            label: billData.label?.trim() || billData.customerName?.trim() || `Counter Hold #${id.slice(-4)}`,
+        };
+        setHeldBills(prev => {
+            const active = pruneExpiredHeldBills(prev, now).filter(b => b.id !== id);
+            const next = [held, ...active];
+            saveLocalHeldBills(next);
+            return next;
+        });
+        addToast(`Bill parked for ${held.label}.`, 'info');
+        return held;
+    }, [setHeldBills, userRole, addToast]);
+
+    const removeHeldBill = useCallback((id: string) => {
+        setHeldBills(prev => {
+            const next = prev.filter(b => b.id !== id);
+            saveLocalHeldBills(next);
+            return next;
+        });
+    }, [setHeldBills]);
+
+    const clearExpiredHeldBills = useCallback((): number => {
+        const now = new Date();
+        const expiredCount = heldBills.filter(b => isHeldBillExpired(b, now)).length;
+        if (expiredCount === 0) return 0;
+        setHeldBills(prev => {
+            const next = pruneExpiredHeldBills(prev, now);
+            saveLocalHeldBills(next);
+            return next;
+        });
+        addToast(`Cleared ${expiredCount} expired held bill${expiredCount === 1 ? '' : 's'}.`, 'info');
+        return expiredCount;
+    }, [heldBills, setHeldBills, addToast]);
+
+    const clearAllHeldBills = useCallback(() => {
+        setHeldBills([]);
+        saveLocalHeldBills([]);
+        addToast('All held bills cleared.', 'warning');
+    }, [setHeldBills, addToast]);
+
     // Memoized context value: transient toasts or unrelated mutations no
     // longer recreate ~40 functions and re-render every consumer in the tree.
     const contextValue = useMemo(() => ({
@@ -1065,7 +1173,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         serviceJobs, addServiceJob, updateServiceJob,
-        transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,
         expenses, addExpense, updateExpense, deleteExpense,
         inventoryLogs,
@@ -1081,7 +1190,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         serviceJobs, addServiceJob, updateServiceJob,
-        transactions, addTransaction, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,
         expenses, addExpense, updateExpense, deleteExpense,
         inventoryLogs,

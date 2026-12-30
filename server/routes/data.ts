@@ -28,6 +28,7 @@ const ALLOWED_KEYS = new Set([
     'purchases',
     'purchaseInvoiceQueue',
     'paymentVouchers',
+    'heldBills',
     'productTypes',
     'suppliers',
     'customerProfiles',
@@ -259,6 +260,9 @@ export function commitTransactionHandler(req: Request, res: Response): void {
         transaction: tx,
         productNames: body.productNames,
         expectedStock: body.expectedStock,
+        convertedFromQuotationId: typeof body.convertedFromQuotationId === 'string' && body.convertedFromQuotationId.trim()
+            ? body.convertedFromQuotationId.trim()
+            : undefined,
     });
 
     if (!result.ok) {

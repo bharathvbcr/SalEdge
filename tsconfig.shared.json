@@ -17,6 +17,7 @@
     "utils/dataPatchTypes.ts",
     "utils/gstCompliance.ts",
     "utils/serialNumbers.ts",
+    "utils/transactionStatus.ts",
     "utils/warrantyDates.ts"
   ]
 }
