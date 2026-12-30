@@ -17,6 +17,7 @@ import {
     getReceiptDocumentTitle,
     isBillOfSupply,
 } from './gstCompliance.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export const DEFAULT_BANK_DETAILS: InvoiceBankDetails = {
     bankName: '',
@@ -270,7 +271,7 @@ export function normalizeInvoiceDocumentFromTransaction(
     productTypes: ProductType[] = [],
     loyaltySettings?: LoyaltySettings
 ): InvoiceDocumentData {
-    const isQuotation = tx.status === 'Quotation';
+    const isQuotation = isNonSaleTransaction(tx);
     const isReturn = tx.type === 'Return';
 
     let runningItemsTotal = 0;

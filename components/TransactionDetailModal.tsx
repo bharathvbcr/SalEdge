@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
+import { getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import {
     isBillOfSupply,
     isEInvoiceEligible,
@@ -26,6 +27,9 @@ interface TransactionDetailModalProps {
     transaction: Transaction;
     onClose: () => void;
     onEdit: (transaction: Transaction) => void;
+    onConvert?: (transaction: Transaction) => void;
+    onRevise?: (transaction: Transaction) => void;
+    onViewLinkedTransaction?: (transactionId: string) => void;
     onDelete?: (transaction: Transaction) => void;
     autoPrint?: boolean;
 }
@@ -33,6 +37,9 @@ interface TransactionDetailModalProps {
 export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     transaction,
     onEdit,
+    onConvert,
+    onRevise,
+    onViewLinkedTransaction,
     onClose,
     onDelete,
     autoPrint = false,
@@ -119,7 +126,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         }
     }, [autoPrint, selectedPaperSize]);
 
-    const isQuotation = tx.status === 'Quotation';
+    const isQuotation = isNonSaleTransaction(tx);
+    const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
     const eInvoiceAllowed = isEInvoiceEligible(tx);
 
     const handleGenerateEInvoice = async () => {
@@ -189,6 +197,30 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 onClose={onClose}
                 className="print-hidden"
             />
+            {isQuotation && (effectiveQuoteStatus || tx.validUntil || tx.convertedToTransactionId || tx.revisedFromTransactionId) && (
+                <div className="print-hidden px-4 sm:px-6 py-2 bg-bg-secondary border-b border-border-color flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                    {effectiveQuoteStatus && (
+                        <span className={`font-semibold ${effectiveQuoteStatus === 'Converted' ? 'text-green-600' : effectiveQuoteStatus === 'Expired' ? 'text-red-600' : 'text-amber-600'}`}>
+                            Status: {effectiveQuoteStatus}
+                        </span>
+                    )}
+                    {tx.validUntil && (
+                        <span className="text-text-secondary">
+                            Valid Until: {new Date(`${tx.validUntil.slice(0, 10)}T00:00:00`).toLocaleDateString()}
+                        </span>
+                    )}
+                    {tx.convertedToTransactionId && (
+                        <span className="text-green-700 font-mono">
+                            Converted to: #{tx.convertedToTransactionId}
+                        </span>
+                    )}
+                    {tx.revisedFromTransactionId && (
+                        <span className="text-text-muted font-mono">
+                            Revised from: #{tx.revisedFromTransactionId}
+                        </span>
+                    )}
+                </div>
+            )}
 
             {/* One-click paper size override toolbar */}
             <div className="print-hidden px-4 sm:px-6 py-2.5 bg-bg-tertiary/60 border-b border-border-color flex flex-wrap items-center justify-between gap-2">
@@ -268,15 +300,29 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
             <ModalFooter className="print-hidden flex-wrap">
                 <div className="flex gap-2 flex-wrap">
                     {isQuotation ? (
-                        <button type="button" onClick={() => onEdit(tx)} className="btn-success">
-                            Convert to Sale
-                        </button>
+                        <>
+                            {effectiveQuoteStatus === 'Open' && (
+                                <button type="button" onClick={() => (onConvert || onEdit)(tx)} className="btn-success">
+                                    Convert to Sale
+                                </button>
+                            )}
+                            {onRevise && (
+                                <button type="button" onClick={() => onRevise(tx)} className="btn-secondary">
+                                    Revise Quotation
+                                </button>
+                            )}
+                            {tx.convertedToTransactionId && onViewLinkedTransaction && (
+                                <button type="button" onClick={() => onViewLinkedTransaction(tx.convertedToTransactionId!)} className="btn-info">
+                                    View Linked Invoice
+                                </button>
+                            )}
+                        </>
                     ) : (
                         <>
                             <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
                                 Edit Sale
                             </button>
-                            {tx.type === 'Sale' && tx.status !== 'Quotation' && (
+                            {tx.type === 'Sale' && !isQuotation && (
                                 <>
                                     {eInvoiceAllowed && (
                                         <button
