@@ -1,6 +1,7 @@
 import { Transaction, Purchase, Firm, ProductType } from '../types.ts';
 import { roundPaise, splitTaxAmount } from '../indianGST.ts';
 import { computeHsnSummary } from './reports.ts';
+import { isFinalizedSaleTransaction } from './transactionStatus.ts';
 
 export type Gstr3bSummary = {
     outwardTaxable: number;
@@ -73,7 +74,7 @@ export function computeGstr3b(
     // Under Section 10(4) of the CGST Act, Composition supplies are excluded
     // from GSTR-3B and reported via CMP-08 instead.
     const billable = transactions.filter(
-        t => (t.status === 'Paid' || t.status === 'Due') && !isCompositionTransaction(t, compositionFirmIds)
+        t => isFinalizedSaleTransaction(t) && !isCompositionTransaction(t, compositionFirmIds)
     );
 
     let outwardTaxable = 0;
@@ -168,7 +169,7 @@ export function computeCmp08(
     }
 
     const billable = transactions.filter(
-        t => t.firmId === firm.id && (t.status === 'Paid' || t.status === 'Due')
+        t => t.firmId === firm.id && isFinalizedSaleTransaction(t)
     );
 
     let grossOutwardTurnover = 0;
@@ -217,7 +218,7 @@ export function buildGstr1ExportData(
 ): Gstr1ExportData {
     const compositionFirmIds = buildCompositionFirmIds(firms);
     const regularBillable = transactions.filter(
-        t => (t.status === 'Paid' || t.status === 'Due') && !isCompositionTransaction(t, compositionFirmIds)
+        t => isFinalizedSaleTransaction(t) && !isCompositionTransaction(t, compositionFirmIds)
     );
 
     const salesTransactions = regularBillable.filter(t => t.type !== 'Return');

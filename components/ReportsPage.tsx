@@ -9,6 +9,7 @@ import { PageHeader } from './PageHeader.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import {
     computeReceivablesAging,
     computePayablesAging,
@@ -59,6 +60,7 @@ export const ReportsPage: React.FC = () => {
     const { transactions, expenses, inventory, purchases } = useAppData();
     const { productTypes, suppliers } = useMasterData();
     const { defaultFirm, config } = useConfig();
+    const { t, subtitle, isSimpleMode } = useTerminology();
     const [filter, setFilter] = useState<FilterPeriod>('last7');
     const [firmFilter, setFirmFilter] = useState<string>('all');
     const [showLegacyMismatchList, setShowLegacyMismatchList] = useState(false);
@@ -428,19 +430,19 @@ export const ReportsPage: React.FC = () => {
                                     type="button"
                                     onClick={handleGSTR1Export}
                                     disabled={isConsolidated}
-                                    title={isConsolidated ? 'Select a single firm to export statutory GST returns' : 'Export GSTR-1 CSV files'}
+                                    title={isConsolidated ? 'Select a single firm to export statutory GST returns' : subtitle('gstr1Button')}
                                     className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    <IconDownload className="h-4 w-4" /> GSTR-1
+                                    <IconDownload className="h-4 w-4" /> {t('gstr1Button')}
                                 </button>
                                 <button
                                     type="button"
                                     onClick={handleGSTR3BExport}
                                     disabled={isConsolidated}
-                                    title={isConsolidated ? 'Select a single firm to export statutory GST returns' : 'Export GSTR-3B CSV'}
+                                    title={isConsolidated ? 'Select a single firm to export statutory GST returns' : subtitle('gstr3bButton')}
                                     className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    <IconDownload className="h-4 w-4" /> GSTR-3B
+                                    <IconDownload className="h-4 w-4" /> {t('gstr3bButton')}
                                 </button>
                             </div>
                         )}
@@ -571,7 +573,7 @@ export const ReportsPage: React.FC = () => {
             <div className="card-section-padded">
                 <h3 className="text-lg font-bold text-text-primary mb-4">Profit & Loss Summary</h3>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.grossProfit.toLocaleString('en-IN')}`} subvalue="(Net Revenue - COGS)" colorClass="text-yellow-500" />
+                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.grossProfit.toLocaleString('en-IN')}`} subvalue={t('grossProfitSubvalue')} colorClass="text-yellow-500" />
                     <ReportMetric label="Total Expenses" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.totalExpenses.toLocaleString('en-IN')}`} colorClass="text-red-500" />
                     <ReportMetric label="Net Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.netProfit.toLocaleString('en-IN')}`} colorClass="text-green-500" />
                 </div>
@@ -654,7 +656,7 @@ export const ReportsPage: React.FC = () => {
                         </div>
                     )}
                     <div className="flex justify-between py-2 border-b border-border-color">
-                        <span className="text-text-secondary">Cost of Goods Sold</span>
+                        <span className="text-text-secondary">{t('costOfGoodsSold')}</span>
                         <span className="font-semibold text-red-500">-{currencySymbol}{profitLoss.cogs.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between py-2 border-b border-border-color font-bold">
@@ -779,11 +781,12 @@ export const ReportsPage: React.FC = () => {
                         <div className="flex flex-wrap justify-between items-start gap-2 mb-4">
                             <div>
                                 <div className="flex items-center gap-2 flex-wrap">
-                                    <h3 className="text-lg font-bold text-text-primary">GSTR-3B Summary</h3>
+                                    <h3 className="text-lg font-bold text-text-primary">{t('gstr3bHeading')}</h3>
                                     <span className="badge badge-blue">Regular</span>
                                 </div>
                                 <p className="text-xs text-text-muted mt-1">
                                     {selectedFirm?.shopDetails.name}{selectedFirm?.shopDetails.gstin ? ` • GSTIN: ${selectedFirm.shopDetails.gstin}` : ''}
+                                    {subtitle('gstr3bHeading') ? ` • ${subtitle('gstr3bHeading')}` : ''}
                                 </p>
                             </div>
                             <button type="button" onClick={handleGSTR3BExport} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
@@ -791,7 +794,7 @@ export const ReportsPage: React.FC = () => {
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                             <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
                             <ReportMetric label="Outward Tax" value={`${currencySymbol}${gstr3b.outwardTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-blue-600" />
-                            <ReportMetric label="Input Tax Credit" value={`${currencySymbol}${gstr3b.inputTaxCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-green-600" />
+                            <ReportMetric label={t('inputTaxCredit')} value={`${currencySymbol}${gstr3b.inputTaxCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subvalue={isSimpleMode ? subtitle('inputTaxCredit') : undefined} colorClass="text-green-600" />
                             <ReportMetric label="Net Tax Payable" value={`${currencySymbol}${gstr3b.netTaxPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-red-600" />
                         </div>
                         <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-text-muted">
@@ -805,8 +808,10 @@ export const ReportsPage: React.FC = () => {
                     <div className="card-section-padded">
                         <div className="flex justify-between items-center mb-4">
                             <div>
-                                <h3 className="text-lg font-bold text-text-primary">GSTR-1 HSN-wise Summary</h3>
-                                <p className="text-xs text-text-muted mt-0.5">{selectedFirm?.shopDetails.name} — Regular taxable supplies only</p>
+                                <h3 className="text-lg font-bold text-text-primary">{t('gstr1HsnHeading')}</h3>
+                                <p className="text-xs text-text-muted mt-0.5">
+                                    {selectedFirm?.shopDetails.name} — Regular taxable supplies only{subtitle('gstr1HsnHeading') ? ` • ${subtitle('gstr1HsnHeading')}` : ''}
+                                </p>
                             </div>
                             <button type="button" onClick={handleGSTR1Export} className="text-sm text-blue-600 hover:underline font-medium">Export CSV →</button>
                         </div>
@@ -815,7 +820,7 @@ export const ReportsPage: React.FC = () => {
                                 <table className="data-table">
                                     <thead>
                                         <tr>
-                                            <th scope="col">HSN</th>
+                                            <th scope="col">{t('hsnColumn')}</th>
                                             <th scope="col">Description</th>
                                             <th scope="col" className="text-right">Qty</th>
                                             <th scope="col" className="text-right">Taxable Value</th>
@@ -982,11 +987,11 @@ export const ReportsPage: React.FC = () => {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                     <ReportMetric label="30-Day Forecast" value={`${currencySymbol}${forecast30Total.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`} subvalue="Simple moving avg" colorClass="text-blue-600" />
                     <ReportMetric label="90-Day Forecast" value={`${currencySymbol}${forecast90Total.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`} subvalue="Simple moving avg" colorClass="text-indigo-600" />
-                    <ReportMetric label="Months Tracked" value={String(monthlySales.length)} subvalue="MoM trend available" />
+                    <ReportMetric label="Months Tracked" value={String(monthlySales.length)} subvalue={t('momTrendAvailable')} />
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <div>
-                        <h4 className="font-semibold text-text-primary mb-2 text-sm">Monthly Revenue (MoM)</h4>
+                        <h4 className="font-semibold text-text-primary mb-2 text-sm">{t('monthlyRevenueMom')}</h4>
                         {monthlySales.length > 0 ? (
                             <ResponsiveContainer width="100%" height={220}>
                                 <BarChart data={monthlySales.slice(-12)}>
@@ -1000,12 +1005,12 @@ export const ReportsPage: React.FC = () => {
                         ) : <p className="text-text-muted text-sm">Not enough sales data.</p>}
                         {momGrowth.filter(m => m.growth !== null).slice(-3).map(m => (
                             <p key={m.month} className="text-xs text-text-muted mt-1">
-                                {m.month}: {m.growth! >= 0 ? '+' : ''}{m.growth!.toFixed(1)}% MoM
+                                {m.month}: {m.growth! >= 0 ? '+' : ''}{m.growth!.toFixed(1)}% {t('momSuffix')}
                             </p>
                         ))}
                     </div>
                     <div>
-                        <h4 className="font-semibold text-text-primary mb-2 text-sm">Seasonal YoY Comparison</h4>
+                        <h4 className="font-semibold text-text-primary mb-2 text-sm">{t('seasonalYoY')}</h4>
                         <ResponsiveContainer width="100%" height={220}>
                             <BarChart data={seasonalYoY}>
                                 <CartesianGrid strokeDasharray="3 3" />
