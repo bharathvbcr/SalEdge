@@ -1,4 +1,4 @@
-import type { AiSettings } from '../../../types.ts';
+import type { AiSettings } from '../../../types.js';
 import { createGeminiProvider } from './geminiProvider.js';
 import { createOllamaProvider } from './ollamaProvider.js';
 import { getActiveSemanticLayerUrl } from './semanticLayerProcess.js';
