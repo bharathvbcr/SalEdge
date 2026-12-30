@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ServiceJob } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
 interface SetChargeModalProps {
     job: ServiceJob;
@@ -11,14 +12,18 @@ interface SetChargeModalProps {
 
 export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, onUpdate }) => {
     const { defaultFirm } = useConfig();
-    const [charge, setCharge] = useState(job.chargeAmount || '');
+    const [charge, setCharge] = useState<number | string>(job.chargeAmount ?? '');
     const [notes, setNotes] = useState(job.notes || '');
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        const trimmedCharge = String(charge).trim();
+        if (trimmedCharge === '') return;
+        const parsedCharge = Number(trimmedCharge);
+        if (!hasChargeAmount(parsedCharge)) return;
         onUpdate({
             ...job,
-            chargeAmount: Number(charge),
+            chargeAmount: parsedCharge,
             notes: notes,
         });
         onClose();
@@ -33,6 +38,7 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
                     <input
                         id="chargeAmount"
                         type="number"
+                        min="0"
                         value={charge}
                         onChange={e => setCharge(e.target.value)}
                         className="form-input"

@@ -20,6 +20,8 @@ import {
     type GspProviderId,
     type GspTransportFn,
 } from '../services/gsp/index.js';
+import { isEInvoiceEligible } from '../../utils/gstCompliance.js';
+import type { Transaction } from '../../types.js';
 
 const CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -168,6 +170,21 @@ function isWithin24Hours(issuedAtIso: string | null | undefined): boolean {
  * the compliance ledger row and an audit_log entry in SQLite.
  */
 export async function generateEInvoiceHandler(req: Request, res: Response): Promise<void> {
+    const rawTx = req.body?.transaction as (Partial<Transaction> & Record<string, unknown>) | undefined;
+    if (rawTx && typeof rawTx === 'object') {
+        const checkTx = {
+            taxRegime: rawTx.taxRegime ?? 'Regular',
+            type: rawTx.type ?? 'Sale',
+            status: rawTx.status ?? 'Paid',
+        };
+        if (!isEInvoiceEligible(checkTx)) {
+            res.status(400).json({
+                error: 'E-Invoice (IRN) is not applicable for Composition scheme supplies or non-sale documents.',
+            });
+            return;
+        }
+    }
+
     const apiKey = getSecret('eInvoiceApiKey');
     const gspUrl = getSecret('eInvoiceGspUrl');
 
@@ -176,7 +193,7 @@ export async function generateEInvoiceHandler(req: Request, res: Response): Prom
         return;
     }
 
-    const transaction = req.body?.transaction as Record<string, unknown> | undefined;
+    const transaction = rawTx;
     if (!transaction || typeof transaction !== 'object') {
         res.status(400).json({ error: 'transaction object is required' });
         return;

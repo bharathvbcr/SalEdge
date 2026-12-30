@@ -22,6 +22,12 @@ import {
     IRN_CANCEL_REASONS,
     EWAY_BILL_CANCEL_REASONS,
 } from '../utils/eInvoiceService.ts';
+import {
+    COMPOSITION_RULE_49_DECLARATION,
+    getReceiptDocumentTitle,
+    isBillOfSupply,
+    isEInvoiceEligible,
+} from '../utils/gstCompliance.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 
 interface TransactionDetailModalProps {
@@ -148,7 +154,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
             const contentHeight = (canvas.height * contentWidth) / canvas.width;
 
             pdf.addImage(imgData, 'PNG', margin, margin, contentWidth, contentHeight);
-            pdf.save(`invoice-${tx.id}.pdf`);
+            pdf.save(`${isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice'}-${tx.id}.pdf`);
         }).catch(err => {
             console.error('PDF generation failed:', err);
             addToast('Failed to generate PDF.', 'error');
@@ -158,7 +164,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     };
 
     const handleShareWhatsapp = () => {
-        const message = `Hello ${tx.customerName},\nHere is your invoice #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
+        const docLabel = isBillOfSupply(tx) ? 'Bill of Supply' : (isQuotation ? 'quotation' : 'invoice');
+        const message = `Hello ${tx.customerName},\nHere is your ${docLabel} #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
         const encodedMessage = encodeURIComponent(message);
         window.open(`https://wa.me/${tx.customerPhone ? '91' + tx.customerPhone : ''}?text=${encodedMessage}`, '_blank');
     };
@@ -181,6 +188,10 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     }, [autoPrint]);
 
     const isQuotation = tx.status === 'Quotation';
+    const isCompositionBill = isBillOfSupply(tx);
+    const isComposition = tx.taxRegime === 'Composition';
+    const receiptTitle = getReceiptDocumentTitle(tx);
+    const eInvoiceAllowed = isEInvoiceEligible(tx);
 
     // Helper to find HSN from product type
     const getHsn = (itemName: string) => {
@@ -277,7 +288,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 },
                 {
                     skipAudit: mode === 'live',
-                    userRole,
+                    userRole: userRole ?? undefined,
                     auditDetails: `Generated ${result.status} E-Invoice IRN ${result.irn} (Ack ${result.ackNo}) in mock mode`,
                 }
             );
@@ -306,7 +317,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 { eInvoiceStatus: 'Failed' },
                 {
                     skipAudit: mode === 'live',
-                    userRole,
+                    userRole: userRole ?? undefined,
                     auditDetails: `Mock E-Invoice generation failed: ${message}`,
                 }
             );
@@ -335,7 +346,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 },
                 {
                     skipAudit: mode === 'live',
-                    userRole,
+                    userRole: userRole ?? undefined,
                     auditDetails: `Generated ${result.status} E-Way Bill #${result.eWayBillNo} in mock mode`,
                 }
             );
@@ -364,7 +375,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 { eWayBillStatus: 'Failed' },
                 {
                     skipAudit: mode === 'live',
-                    userRole,
+                    userRole: userRole ?? undefined,
                     auditDetails: `Mock E-Way Bill generation failed: ${message}`,
                 }
             );
@@ -424,7 +435,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                     },
                     {
                         skipAudit: mode === 'live',
-                        userRole,
+                        userRole: userRole ?? undefined,
                         auditDetails: `Cancelled mock E-Invoice IRN ${effectiveIrn} (Reason ${cancelReasonCode}: ${trimmedRemarks})`,
                     }
                 );
@@ -453,7 +464,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                     },
                     {
                         skipAudit: mode === 'live',
-                        userRole,
+                        userRole: userRole ?? undefined,
                         auditDetails: `Cancelled mock E-Way Bill #${effectiveEWayBillNo} (Reason ${cancelReasonCode}: ${trimmedRemarks})`,
                     }
                 );
@@ -525,7 +536,12 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                 {firm.shopDetails.gstin && <p className="font-semibold mt-1">GSTIN: {firm.shopDetails.gstin}</p>}
                             </div>
                             <div className="text-right w-1/2">
-                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{isQuotation ? 'Quotation' : 'Tax Invoice'}</h4>
+                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{receiptTitle}</h4>
+                                {isCompositionBill && (
+                                    <p className="text-[11px] italic text-gray-600 mt-1">
+                                        {COMPOSITION_RULE_49_DECLARATION}
+                                    </p>
+                                )}
                                 <p className="font-mono font-bold text-black mt-1">#{tx.invoiceNumber || tx.id}</p>
                                 <p className="text-gray-600">{new Date(tx.date).toLocaleString()}</p>
                             </div>
@@ -634,14 +650,14 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                         <div className="flex justify-end mt-6">
                             <div className="w-1/2 space-y-2">
                                 <div className="flex justify-between text-gray-600">
-                                    <span>{tx.priceIncludesTax ? 'Items Total (Incl. GST)' : 'Gross Subtotal'}</span>
+                                    <span>{tx.priceIncludesTax ? (isComposition ? 'Items Total' : 'Items Total (Incl. GST)') : 'Gross Subtotal'}</span>
                                     <span>{firm.financials.currencySymbol}{(tx.priceIncludesTax ? itemsTotal - buybackTotal : itemsTotal).toFixed(2)}</span>
                                 </div>
                                 {totalItemDiscount > 0 && (
                                     <div className="flex justify-between text-red-500 text-sm"><span>Item Discounts</span><span>- {firm.financials.currencySymbol}{totalItemDiscount.toFixed(2)}</span></div>
                                 )}
                                 <div className="flex justify-between text-black font-semibold border-t border-dashed border-gray-300 pt-1 mt-1">
-                                    <span>{tx.priceIncludesTax ? 'Subtotal (Incl. GST)' : 'Net Subtotal'}</span>
+                                    <span>{tx.priceIncludesTax ? (isComposition ? 'Subtotal' : 'Subtotal (Incl. GST)') : 'Net Subtotal'}</span>
                                     <span>{firm.financials.currencySymbol}{netSubtotal.toFixed(2)}</span>
                                 </div>
 
@@ -725,10 +741,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         );
                                     })()
                                 )}
-                                {tx.taxRegime === 'Composition' && tx.taxAmount > 0 && (
-                                    <div className="flex justify-between text-gray-600"><span>Tax (Composition)</span><span>+ {firm.financials.currencySymbol}{tx.taxAmount.toFixed(2)}</span></div>
-                                )}
-                                {tx.taxAmount === 0 && (
+                                {!isComposition && tx.taxAmount === 0 && (
                                     <div className="flex justify-between text-gray-600"><span>Tax</span><span>{firm.financials.currencySymbol}0.00</span></div>
                                 )}
                                 <div className="flex justify-between items-center text-xl font-bold border-t-2 border-black pt-2 mt-2 text-black"><span>Total</span><span>{firm.financials.currencySymbol}{tx.total.toFixed(2)}</span></div>
@@ -828,48 +841,50 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                                         </span>
                                     )}
                                 </div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                                    <div>
-                                        <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
-                                        <p className="text-gray-600">
-                                            Status:{' '}
-                                            <span className={`font-bold ${
-                                                effectiveEInvoiceStatus === 'Cancelled'
-                                                    ? 'text-red-600'
-                                                    : effectiveEInvoiceStatus === 'Failed'
+                                <div className={`grid grid-cols-1 ${eInvoiceAllowed ? 'md:grid-cols-2' : ''} gap-4 text-xs`}>
+                                    {eInvoiceAllowed && (
+                                        <div>
+                                            <p className="font-semibold text-gray-700">E-Invoice (IRN)</p>
+                                            <p className="text-gray-600">
+                                                Status:{' '}
+                                                <span className={`font-bold ${
+                                                    effectiveEInvoiceStatus === 'Cancelled'
                                                         ? 'text-red-600'
-                                                        : effectiveEInvoiceStatus === 'Generated'
-                                                            ? 'text-green-700'
-                                                            : ''
-                                            }`}>
-                                                {effectiveEInvoiceStatus}
-                                            </span>
-                                        </p>
-                                        {effectiveIrn && (
-                                            <p className="font-mono text-[10px] break-all mt-1">IRN: {effectiveIrn}</p>
-                                        )}
-                                        {effectiveAckNo && (
-                                            <p className="text-gray-500">Ack: {effectiveAckNo} ({effectiveAckDate ? new Date(effectiveAckDate).toLocaleString() : ''})</p>
-                                        )}
-                                        {canCancelIrn && (
-                                            <p className={`mt-1 text-[11px] font-medium ${irnCancelWindow.canCancel ? 'text-indigo-700' : 'text-gray-500'}`}>
-                                                {irnCancelWindow.label}
+                                                        : effectiveEInvoiceStatus === 'Failed'
+                                                            ? 'text-red-600'
+                                                            : effectiveEInvoiceStatus === 'Generated'
+                                                                ? 'text-green-700'
+                                                                : ''
+                                                }`}>
+                                                    {effectiveEInvoiceStatus}
+                                                </span>
                                             </p>
-                                        )}
-                                        {effectiveEInvoiceStatus === 'Cancelled' && (
-                                            <div className="mt-1 p-2 rounded bg-red-50 text-red-800 text-[11px]">
-                                                <p className="font-semibold">Cancelled{effectiveIrnCancelledAt ? ` on ${new Date(effectiveIrnCancelledAt).toLocaleString()}` : ''}</p>
-                                                {effectiveIrnCancelReason && <p>Reason: {getCancelReasonLabel('irn', effectiveIrnCancelReason)}</p>}
-                                                {effectiveIrnCancelRemarks && <p>Remarks: {effectiveIrnCancelRemarks}</p>}
-                                            </div>
-                                        )}
-                                        {effectiveEInvoiceStatus === 'MockGenerated' && (
-                                            <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
-                                        )}
-                                        {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !effectiveIrn && (
-                                            <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
-                                        )}
-                                    </div>
+                                            {effectiveIrn && (
+                                                <p className="font-mono text-[10px] break-all mt-1">IRN: {effectiveIrn}</p>
+                                            )}
+                                            {effectiveAckNo && (
+                                                <p className="text-gray-500">Ack: {effectiveAckNo} ({effectiveAckDate ? new Date(effectiveAckDate).toLocaleString() : ''})</p>
+                                            )}
+                                            {canCancelIrn && (
+                                                <p className={`mt-1 text-[11px] font-medium ${irnCancelWindow.canCancel ? 'text-indigo-700' : 'text-gray-500'}`}>
+                                                    {irnCancelWindow.label}
+                                                </p>
+                                            )}
+                                            {effectiveEInvoiceStatus === 'Cancelled' && (
+                                                <div className="mt-1 p-2 rounded bg-red-50 text-red-800 text-[11px]">
+                                                    <p className="font-semibold">Cancelled{effectiveIrnCancelledAt ? ` on ${new Date(effectiveIrnCancelledAt).toLocaleString()}` : ''}</p>
+                                                    {effectiveIrnCancelReason && <p>Reason: {getCancelReasonLabel('irn', effectiveIrnCancelReason)}</p>}
+                                                    {effectiveIrnCancelRemarks && <p>Remarks: {effectiveIrnCancelRemarks}</p>}
+                                                </div>
+                                            )}
+                                            {effectiveEInvoiceStatus === 'MockGenerated' && (
+                                                <p className="text-amber-600 mt-1">MOCK IRN — not filed with the IRP. Configure live GSP in Settings.</p>
+                                            )}
+                                            {requiresEInvoice(tx, config.preferences.eInvoiceMandateApplied ?? false) && !effectiveIrn && (
+                                                <p className="text-amber-600 mt-1">Required for B2B invoices (turnover mandate enabled)</p>
+                                            )}
+                                        </div>
+                                    )}
                                     <div>
                                         <p className="font-semibold text-gray-700">E-Way Bill</p>
                                         <p className="text-gray-600">
@@ -1008,24 +1023,28 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                             </button>
                             {true && tx.type === 'Sale' && tx.status !== 'Quotation' && (
                                 <>
-                                    <button
-                                        type="button"
-                                        onClick={handleGenerateEInvoice}
-                                        disabled={isGeneratingEInvoice || effectiveEInvoiceStatus === 'Generated'}
-                                        className="btn-sm btn-indigo disabled:opacity-50"
-                                    >
-                                        {isGeneratingEInvoice ? 'Generating IRN...' : effectiveEInvoiceStatus === 'Generated' ? 'IRN Generated' : 'Generate E-Invoice'}
-                                    </button>
-                                    {canCancelIrn && (
-                                        <button
-                                            type="button"
-                                            onClick={() => openCancelDialog('irn')}
-                                            disabled={isCancellingCompliance || !irnCancelWindow.canCancel}
-                                            title={irnCancelWindow.label}
-                                            className="btn-sm btn-danger disabled:opacity-50"
-                                        >
-                                            Cancel E-Invoice
-                                        </button>
+                                    {eInvoiceAllowed && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={handleGenerateEInvoice}
+                                                disabled={isGeneratingEInvoice || effectiveEInvoiceStatus === 'Generated'}
+                                                className="btn-sm btn-indigo disabled:opacity-50"
+                                            >
+                                                {isGeneratingEInvoice ? 'Generating IRN...' : effectiveEInvoiceStatus === 'Generated' ? 'IRN Generated' : 'Generate E-Invoice'}
+                                            </button>
+                                            {canCancelIrn && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openCancelDialog('irn')}
+                                                    disabled={isCancellingCompliance || !irnCancelWindow.canCancel}
+                                                    title={irnCancelWindow.label}
+                                                    className="btn-sm btn-danger disabled:opacity-50"
+                                                >
+                                                    Cancel E-Invoice
+                                                </button>
+                                            )}
+                                        </>
                                     )}
                                     <button
                                         type="button"
