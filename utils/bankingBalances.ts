@@ -1,4 +1,5 @@
 import { Transaction, Expense, Purchase, PaymentVoucher } from '../types.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export function computeBalances(
     transactions: Transaction[],
@@ -10,6 +11,7 @@ export function computeBalances(
     let bankBalance = 0;
 
     transactions.forEach(t => {
+        if (isNonSaleTransaction(t)) return;
         // Return (credit note) payments are refunds: money leaves the drawer /
         // bank. Payment amounts are stored positive for returns, so flip the
         // direction instead of adding the payout as income.
