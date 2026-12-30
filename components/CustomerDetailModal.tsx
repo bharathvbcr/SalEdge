@@ -1,11 +1,27 @@
 import React, { useState, useMemo } from 'react';
 import { Customer, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, PaymentVoucher, CustomerProfile } from '../types.ts';
-import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales } from './icons.tsx';
+import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales, IconDownload, IconClock } from './icons.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
+import { useAppData } from '../context/AppDataContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { getWarrantyStatus as getWarrantyStatusFull } from '../utils/warrantyLookup.ts';
+import {
+    buildUpiPayLink,
+    mergeWhatsAppTemplates,
+    openWhatsApp,
+    renderWhatsAppTemplate,
+    shareFileOrDownload,
+} from '../utils/whatsappShare.ts';
+import {
+    computeCustomerOverdueMeta,
+    formatRelativeReminderTime,
+    getLatestReminderForCustomer,
+    isWithinCooldown,
+} from '../utils/reminderLogs.ts';
+import { createLedgerPdf } from '../utils/documentPdf.ts';
 
 const StatCard: React.FC<{ label: string; value: string; color?: string }> = ({ label, value, color = 'text-text-primary' }) => (
     <div className="bg-bg-tertiary p-3 rounded-lg text-center">
@@ -32,8 +48,21 @@ export const CustomerDetailModal: React.FC<{
 }> = ({ customer, transactions, serviceJobs, warrantyLogs, paymentVouchers = [], onClose, onStartSale }) => {
     const { config, defaultFirm } = useConfig();
     const { productTypes, getCustomerProfile, upsertCustomerProfile } = useMasterData();
+    const { reminderLogs, logReminder } = useAppData();
+    const { addToast } = useToast();
     const [activeTab, setActiveTab] = useState<'transactions' | 'services' | 'warranty' | 'statement' | 'pricing'>('transactions');
+    const [confirmReminderCooldown, setConfirmReminderCooldown] = useState(false);
+    const [isSharingLedgerPdf, setIsSharingLedgerPdf] = useState(false);
     const existingProfile = getCustomerProfile(customer.id);
+    const latestReminder = useMemo(
+        () => getLatestReminderForCustomer(reminderLogs, customer.id),
+        [reminderLogs, customer.id]
+    );
+    const inReminderCooldown = isWithinCooldown(latestReminder);
+    const overdueMeta = useMemo(
+        () => computeCustomerOverdueMeta(customer, transactions),
+        [customer, transactions]
+    );
     const [creditLimit, setCreditLimit] = useState(existingProfile?.creditLimit?.toString() || '');
     const [customPrices, setCustomPrices] = useState<Record<string, string>>(() => {
         const map: Record<string, string> = {};
@@ -123,6 +152,101 @@ export const CustomerDetailModal: React.FC<{
 
         return processedEntries;
     }, [transactions, paymentVouchers]);
+
+    const buildLedgerShareMessage = () => {
+        const templates = mergeWhatsAppTemplates(config.preferences.whatsappTemplates);
+        const currency = defaultFirm?.financials.currencySymbol || '₹';
+        const closingBalance = statementData.length > 0
+            ? statementData[statementData.length - 1].balance
+            : customer.totalDue;
+        const amountDue = Math.max(0, closingBalance);
+        const upiLink = buildUpiPayLink({
+            upiId: defaultFirm?.financials.upiId,
+            payeeName: defaultFirm?.shopDetails.name || 'SalEdge',
+            amount: amountDue,
+            note: `Account Ledger - ${customer.name}`,
+            isQuotation: false,
+        });
+        return renderWhatsAppTemplate(templates.ledgerStatement, {
+            customerName: customer.name,
+            shopName: defaultFirm?.shopDetails.name || 'SalEdge',
+            shopPhone: defaultFirm?.shopDetails.phone || '',
+            date: new Date().toLocaleDateString('en-IN'),
+            ledgerSummary: `${statementData.length} ledger entr${statementData.length === 1 ? 'y' : 'ies'} (${transactions.length} bill${transactions.length === 1 ? '' : 's'})`,
+            amountDue: `${currency}${amountDue.toFixed(2)}`,
+            totalAmount: `${currency}${customer.totalSpent.toFixed(2)}`,
+            upiLink,
+        });
+    };
+
+    const handleShareLedgerWhatsapp = () => {
+        openWhatsApp(customer.phone, buildLedgerShareMessage());
+    };
+
+    const handleShareOrDownloadLedgerPdf = async () => {
+        setIsSharingLedgerPdf(true);
+        try {
+            const { pdf, file, filename } = createLedgerPdf(customer, statementData, defaultFirm);
+            const outcome = await shareFileOrDownload(
+                file,
+                `Account Ledger - ${customer.name}`,
+                buildLedgerShareMessage(),
+                () => pdf.save(filename)
+            );
+            if (outcome === 'downloaded') {
+                addToast(`Saved ${filename}`, 'success');
+            }
+        } catch (err) {
+            console.error('Ledger PDF failed:', err);
+            addToast('Failed to generate ledger PDF.', 'error');
+        } finally {
+            setIsSharingLedgerPdf(false);
+        }
+    };
+
+    const handleSendPaymentReminder = () => {
+        if (customer.totalDue <= 0) return;
+        if (inReminderCooldown && !confirmReminderCooldown) {
+            setConfirmReminderCooldown(true);
+            addToast(
+                `Reminded ${formatRelativeReminderTime(latestReminder!.sentAt)} — click "Send Anyway" to message again.`,
+                'warning'
+            );
+            return;
+        }
+        const templates = mergeWhatsAppTemplates(config.preferences.whatsappTemplates);
+        const currency = defaultFirm?.financials.currencySymbol || '₹';
+        const upiLink = buildUpiPayLink({
+            upiId: defaultFirm?.financials.upiId,
+            payeeName: defaultFirm?.shopDetails.name || 'SalEdge',
+            amount: customer.totalDue,
+            note: overdueMeta.oldestInvoiceNumber
+                ? `Due ${overdueMeta.oldestInvoiceNumber}`
+                : `Payment Due - ${customer.name}`,
+            isQuotation: false,
+        });
+        const message = renderWhatsAppTemplate(templates.paymentReminder, {
+            customerName: customer.name,
+            shopName: defaultFirm?.shopDetails.name || 'SalEdge',
+            shopPhone: defaultFirm?.shopDetails.phone || '',
+            invoiceNumber: overdueMeta.oldestInvoiceNumber || 'Account Balance',
+            date: new Date().toLocaleDateString('en-IN'),
+            dueDate: overdueMeta.oldestDueDate ? new Date(overdueMeta.oldestDueDate).toLocaleDateString('en-IN') : 'Due',
+            amountDue: `${currency}${customer.totalDue.toFixed(2)}`,
+            totalAmount: `${currency}${customer.totalDue.toFixed(2)}`,
+            overdueDays: overdueMeta.overdueDays > 0 ? `${overdueMeta.overdueDays} day${overdueMeta.overdueDays === 1 ? '' : 's'} overdue` : 'Due now',
+            upiLink,
+        });
+        openWhatsApp(customer.phone, message);
+        logReminder({
+            customerId: customer.id,
+            transactionId: overdueMeta.oldestDueTransactionId,
+            amountDue: customer.totalDue,
+            channel: 'whatsapp',
+        });
+        setConfirmReminderCooldown(false);
+        addToast('WhatsApp launched and reminder logged (delivery not confirmed).', 'success');
+    };
 
     const handlePrintStatement = () => {
         const printWindow = window.open('', '_blank');
@@ -237,8 +361,19 @@ export const CustomerDetailModal: React.FC<{
 
                     {activeTab === 'statement' && (
                         <div className="space-y-4">
-                            <div className="flex justify-end">
-                                <button onClick={handlePrintStatement} className="btn-secondary text-blue-600">
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                <button type="button" onClick={handleShareLedgerWhatsapp} className="btn-success btn-sm">
+                                    Share Ledger (WhatsApp)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleShareOrDownloadLedgerPdf}
+                                    disabled={isSharingLedgerPdf}
+                                    className="btn-secondary btn-sm disabled:opacity-50"
+                                >
+                                    <IconDownload className="h-4 w-4" /> {isSharingLedgerPdf ? 'Preparing...' : 'Share / Download PDF'}
+                                </button>
+                                <button onClick={handlePrintStatement} className="btn-secondary btn-sm text-blue-600">
                                     <IconPrint className="h-4 w-4" /> Print Statement
                                 </button>
                             </div>
@@ -375,7 +510,7 @@ export const CustomerDetailModal: React.FC<{
                         </div>
                     )}
                 </div>
-                <ModalFooter>
+                <ModalFooter className="flex-wrap">
                     {onStartSale && (
                         <button
                             type="button"
@@ -383,6 +518,24 @@ export const CustomerDetailModal: React.FC<{
                             className="btn-primary flex items-center gap-2"
                         >
                             <IconSales className="h-4 w-4" /> Start Sale
+                        </button>
+                    )}
+                    {customer.totalDue > 0 && (
+                        <button
+                            type="button"
+                            onClick={handleSendPaymentReminder}
+                            className={confirmReminderCooldown ? 'btn-warning' : 'btn-success'}
+                            title={
+                                latestReminder
+                                    ? `WhatsApp launched ${new Date(latestReminder.sentAt).toLocaleString()} (delivery not confirmed)`
+                                    : 'Send WhatsApp payment reminder with UPI link'
+                            }
+                        >
+                            {confirmReminderCooldown
+                                ? 'Send Reminder Anyway'
+                                : latestReminder
+                                    ? <span className="inline-flex items-center gap-1.5"><IconClock className="h-4 w-4" /> Remind ({formatRelativeReminderTime(latestReminder.sentAt)})</span>
+                                    : 'WhatsApp Reminder'}
                         </button>
                     )}
                     {customer.phone && (

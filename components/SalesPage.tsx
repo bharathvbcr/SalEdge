@@ -148,8 +148,11 @@ export const SalesPage: React.FC = () => {
         if (receiptId) {
             const tx = transactions.find(t => t.id === receiptId);
             if (tx) {
-                setActiveTab('sales');
-                openReceiptForTransaction(tx);
+                setActiveTab(tx.status === 'Quotation' ? 'quotations' : tx.type === 'Return' ? 'returns' : 'sales');
+                setTransactionToEdit(null);
+                setFormOpen(false);
+                setIsQuickPrint(false);
+                setSelectedTransaction(tx);
             }
         }
     }, [openNewSaleForm, transactions, openReceiptForTransaction]);

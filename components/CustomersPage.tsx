@@ -1,19 +1,36 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { Customer } from '../types.ts';
+import { Customer, Page, ReminderLog } from '../types.ts';
 import { CustomerDetailModal } from './CustomerDetailModal.tsx';
+import { BulkReminderQueueDrawer, QueueCustomerEntry } from './BulkReminderQueueDrawer.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { IconCustomers } from './icons.tsx';
+import { IconCustomers, IconClock } from './icons.tsx';
+import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
+import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
+import { computeCustomerFinancials } from '../utils/customerStats.ts';
+import {
+    computeCustomerOverdueMeta,
+    CustomerOverdueMeta,
+    formatRelativeReminderTime,
+    getLatestReminderForCustomer,
+    isWithinCooldown,
+} from '../utils/reminderLogs.ts';
 
 // A simple card for displaying customer info
-const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ customer, onClick }) => {
+const CustomerCard: React.FC<{
+    customer: Customer;
+    meta?: CustomerOverdueMeta;
+    latestReminder?: ReminderLog;
+    onClick: () => void;
+}> = ({ customer, meta, latestReminder, onClick }) => {
     const { defaultFirm, config } = useConfig();
     const tiers = config.preferences.loyaltyProgram.tiers;
-    
+    const inCooldown = isWithinCooldown(latestReminder);
+
     let badge = null;
     if (customer.totalSpent >= tiers.platinum) {
         badge = <span className="badge badge-purple">Platinum</span>;
@@ -42,6 +59,28 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
                     <a href={`tel:${customer.phone}`} onClick={e => e.stopPropagation()} className="hover:text-brand-red">{customer.phone}</a>
                 ) : '—'}
             </p>
+            {(customer.totalDue > 0 || latestReminder) && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    {customer.totalDue > 0 && meta && meta.overdueDays > 0 && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-red-500/15 text-red-600 dark:text-red-400">
+                            {meta.overdueDays}d overdue
+                        </span>
+                    )}
+                    {latestReminder && (
+                        <span
+                            className={`px-2 py-0.5 text-[10px] font-semibold rounded-full inline-flex items-center gap-1 ${
+                                inCooldown
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : 'bg-bg-tertiary text-text-muted'
+                            }`}
+                            title={`WhatsApp launched ${new Date(latestReminder.sentAt).toLocaleString()}`}
+                        >
+                            <IconClock className="h-3 w-3" />
+                            Reminded {formatRelativeReminderTime(latestReminder.sentAt)}
+                        </span>
+                    )}
+                </div>
+            )}
             <div className="flex justify-between items-end mt-4 pt-3 border-t border-border-color/50">
                 <div>
                     <p className="text-xs text-text-muted">Total Spent</p>
@@ -63,15 +102,13 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
     );
 };
 
-import { Page } from '../types.ts';
-import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
-import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
-import { computeCustomerFinancials } from '../utils/customerStats.ts';
-
 export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
-    const { transactions, serviceJobs, warrantyLogs, paymentVouchers } = useAppData();
-    const { config } = useConfig();
+    const { transactions, serviceJobs, warrantyLogs, paymentVouchers, reminderLogs, logReminder } = useAppData();
+    const { config, defaultFirm } = useConfig();
     const [searchQuery, setSearchQuery] = useState('');
+    const [viewMode, setViewMode] = useState<'all' | 'dues'>('all');
+    const [duesSort, setDuesSort] = useState<'highest_due' | 'oldest_overdue'>('highest_due');
+    const [isQueueOpen, setIsQueueOpen] = useState(false);
     const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(25);
@@ -174,20 +211,76 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
 
     }, [transactions, serviceJobs, config.preferences.loyaltyProgram, paymentVouchers]);
     
+    const overdueMetaByCustomer = useMemo(() => {
+        const map = new Map<string, CustomerOverdueMeta>();
+        for (const c of customers) {
+            map.set(c.id, computeCustomerOverdueMeta(c, transactions));
+        }
+        return map;
+    }, [customers, transactions]);
+
+    const latestReminderByCustomer = useMemo(() => {
+        const map = new Map<string, ReminderLog>();
+        for (const c of customers) {
+            const latest = getLatestReminderForCustomer(reminderLogs, c.id);
+            if (latest) map.set(c.id, latest);
+        }
+        return map;
+    }, [customers, reminderLogs]);
+
+    const dueCustomers = useMemo(() => {
+        return customers.filter(c => c.totalDue > 0);
+    }, [customers]);
+
+    const totalOutstandingDues = useMemo(
+        () => dueCustomers.reduce((sum, c) => sum + c.totalDue, 0),
+        [dueCustomers]
+    );
+
     const filteredCustomers = useMemo(() => {
-        if (!searchQuery) return customers;
-        const lowerQuery = searchQuery.toLowerCase();
-        return customers.filter(c => 
-            c.name.toLowerCase().includes(lowerQuery) || 
-            c.phone.includes(lowerQuery)
-        );
-    }, [customers, searchQuery]);
+        let list = viewMode === 'dues' ? dueCustomers : customers;
+        if (searchQuery) {
+            const lowerQuery = searchQuery.toLowerCase();
+            list = list.filter(c =>
+                c.name.toLowerCase().includes(lowerQuery) ||
+                c.phone.includes(lowerQuery)
+            );
+        }
+        if (viewMode === 'dues') {
+            return [...list].sort((a, b) => {
+                if (duesSort === 'oldest_overdue') {
+                    const metaA = overdueMetaByCustomer.get(a.id);
+                    const metaB = overdueMetaByCustomer.get(b.id);
+                    const diffDays = (metaB?.overdueDays ?? 0) - (metaA?.overdueDays ?? 0);
+                    if (diffDays !== 0) return diffDays;
+                }
+                return b.totalDue - a.totalDue;
+            });
+        }
+        return list;
+    }, [customers, dueCustomers, searchQuery, viewMode, duesSort, overdueMetaByCustomer]);
+
+    const queueEntries = useMemo<QueueCustomerEntry[]>(() => {
+        const base = viewMode === 'dues' ? filteredCustomers : [...dueCustomers].sort((a, b) => {
+            if (duesSort === 'oldest_overdue') {
+                const metaA = overdueMetaByCustomer.get(a.id);
+                const metaB = overdueMetaByCustomer.get(b.id);
+                const diffDays = (metaB?.overdueDays ?? 0) - (metaA?.overdueDays ?? 0);
+                if (diffDays !== 0) return diffDays;
+            }
+            return b.totalDue - a.totalDue;
+        });
+        return base.map(customer => ({
+            customer,
+            meta: overdueMetaByCustomer.get(customer.id) || { overdueDays: 0, oldestDueDate: null, dueInvoiceCount: 0 },
+        }));
+    }, [viewMode, filteredCustomers, dueCustomers, duesSort, overdueMetaByCustomer]);
 
     const totalPages = Math.ceil(filteredCustomers.length / itemsPerPage) || 1;
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchQuery, itemsPerPage]);
+    }, [searchQuery, itemsPerPage, viewMode, duesSort]);
 
     useEffect(() => {
         if (currentPage > totalPages) {
@@ -207,6 +300,8 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
         onNavigate?.('Sales');
     };
 
+    const currency = defaultFirm?.financials.currencySymbol || '₹';
+
     return (
         <div className="page-shell">
             <PageHeader title="Customers" subtitle="View loyalty status, dues, and contact details">
@@ -217,16 +312,112 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                 />
             </PageHeader>
 
+            {/* View mode switcher + Dues & Reminders actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div className="inline-flex items-center gap-1 p-1 bg-bg-secondary rounded-lg border border-border-color">
+                    <button
+                        type="button"
+                        onClick={() => setViewMode('all')}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                            viewMode === 'all'
+                                ? 'bg-brand-red text-white shadow-sm'
+                                : 'text-text-secondary hover:text-text-primary'
+                        }`}
+                    >
+                        All Customers ({customers.length})
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setViewMode('dues')}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
+                            viewMode === 'dues'
+                                ? 'bg-brand-red text-white shadow-sm'
+                                : 'text-text-secondary hover:text-text-primary'
+                        }`}
+                    >
+                        <span>Dues &amp; Reminders</span>
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            viewMode === 'dues'
+                                ? 'bg-white/20 text-white'
+                                : dueCustomers.length > 0
+                                    ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                    : 'bg-bg-tertiary text-text-muted'
+                        }`}>
+                            {dueCustomers.length}
+                        </span>
+                    </button>
+                </div>
+
+                {dueCustomers.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                        {viewMode === 'dues' && (
+                            <select
+                                value={duesSort}
+                                onChange={e => setDuesSort(e.target.value as 'highest_due' | 'oldest_overdue')}
+                                className="form-input py-1.5 text-xs w-auto"
+                                aria-label="Sort overdue customers"
+                            >
+                                <option value="highest_due">Sort: Highest Due</option>
+                                <option value="oldest_overdue">Sort: Oldest Overdue</option>
+                            </select>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setIsQueueOpen(true)}
+                            className="btn-success btn-sm"
+                        >
+                            Start Reminder Queue ({dueCustomers.length})
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            {viewMode === 'dues' && dueCustomers.length > 0 && (
+                <div className="mb-4 p-3 rounded-xl bg-bg-secondary border border-border-color flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-4">
+                        <span>
+                            <strong className="text-text-primary">{dueCustomers.length}</strong>{' '}
+                            <span className="text-text-muted">accounts with dues</span>
+                        </span>
+                        <span>
+                            <span className="text-text-muted">Total Receivable:</span>{' '}
+                            <strong className="text-negative">{currency}{totalOutstandingDues.toLocaleString('en-IN')}</strong>
+                        </span>
+                    </div>
+                    <span className="text-text-muted">
+                        Sent status reflects launching WhatsApp from SalEdge, not confirmed delivery.
+                    </span>
+                </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {paginatedCustomers.map(customer => (
-                    <CustomerCard key={customer.id} customer={customer} onClick={() => setSelectedCustomer(customer)} />
+                    <CustomerCard
+                        key={customer.id}
+                        customer={customer}
+                        meta={overdueMetaByCustomer.get(customer.id)}
+                        latestReminder={latestReminderByCustomer.get(customer.id)}
+                        onClick={() => setSelectedCustomer(customer)}
+                    />
                 ))}
                 {filteredCustomers.length === 0 && (
                     <div className="col-span-full">
                         <EmptyState
                             icon={<IconCustomers />}
-                            title={searchQuery ? 'No Customers Found' : 'No Customers Yet'}
-                            message={searchQuery ? 'Try a different name or phone number.' : 'Customers appear here after their first sale or service job.'}
+                            title={
+                                searchQuery
+                                    ? 'No Customers Found'
+                                    : viewMode === 'dues'
+                                        ? 'No Pending Dues'
+                                        : 'No Customers Yet'
+                            }
+                            message={
+                                searchQuery
+                                    ? 'Try a different name or phone number.'
+                                    : viewMode === 'dues'
+                                        ? 'All customer balances are settled!'
+                                        : 'Customers appear here after their first sale or service job.'
+                            }
                         />
                     </div>
                 )}
@@ -249,6 +440,18 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     paymentVouchers={paymentVouchers.filter(v => v.partyType === 'Customer' && v.partyId === selectedCustomer.id)}
                     onClose={() => setSelectedCustomer(null)}
                     onStartSale={onNavigate ? handleStartSale : undefined}
+                />
+            )}
+
+            {isQueueOpen && (
+                <BulkReminderQueueDrawer
+                    queue={queueEntries}
+                    reminderLogs={reminderLogs}
+                    templates={config.preferences.whatsappTemplates}
+                    firm={defaultFirm}
+                    transactions={transactions}
+                    onLogReminder={logReminder}
+                    onClose={() => setIsQueueOpen(false)}
                 />
             )}
         </div>

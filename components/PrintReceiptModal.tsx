@@ -1,7 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ServiceJob } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { IconDownload, IconPrint } from './icons.tsx';
+import {
+    buildUpiPayLink,
+    mergeWhatsAppTemplates,
+    openWhatsApp,
+    renderWhatsAppTemplate,
+    shareFileOrDownload,
+} from '../utils/whatsappShare.ts';
+import { createServiceReceiptPdf } from '../utils/documentPdf.ts';
 
 interface PrintReceiptModalProps {
     job: ServiceJob;
@@ -9,10 +19,64 @@ interface PrintReceiptModalProps {
 }
 
 export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({ job, onClose }) => {
-    const { defaultFirm } = useConfig();
+    const { config, defaultFirm } = useConfig();
+    const { addToast } = useToast();
+    const [isSharingPdf, setIsSharingPdf] = useState(false);
 
     const handlePrint = () => {
         window.print();
+    };
+
+    const buildReceiptMessage = () => {
+        const templates = mergeWhatsAppTemplates(config.preferences.whatsappTemplates);
+        const currency = defaultFirm?.financials.currencySymbol || '₹';
+        const amount = job.chargeAmount ?? 0;
+        const upiLink = buildUpiPayLink({
+            upiId: defaultFirm?.financials.upiId,
+            payeeName: defaultFirm?.shopDetails.name || 'SalEdge',
+            amount,
+            note: `Service Job ${job.id}`,
+            isQuotation: false,
+        });
+
+        return renderWhatsAppTemplate(templates.serviceReceipt, {
+            customerName: job.customerName,
+            shopName: defaultFirm?.shopDetails.name || 'SalEdge',
+            shopPhone: defaultFirm?.shopDetails.phone || '',
+            jobId: job.id,
+            date: new Date().toLocaleDateString('en-IN'),
+            vehicleDetails: job.vehicleDetails || 'N/A',
+            serviceDescription: job.issueDescription || 'Service',
+            totalAmount: `${currency}${amount.toFixed(2)}`,
+            amountDue: `${currency}${amount.toFixed(2)}`,
+            upiLink,
+        });
+    };
+
+    const handleShareWhatsapp = () => {
+        const message = buildReceiptMessage();
+        openWhatsApp(job.customerPhone, message);
+    };
+
+    const handleShareOrDownloadPdf = async () => {
+        setIsSharingPdf(true);
+        try {
+            const { pdf, file, filename } = createServiceReceiptPdf(job, defaultFirm);
+            const outcome = await shareFileOrDownload(
+                file,
+                `Service Receipt ${job.id}`,
+                buildReceiptMessage(),
+                () => pdf.save(filename)
+            );
+            if (outcome === 'downloaded') {
+                addToast(`Saved ${filename}`, 'success');
+            }
+        } catch (err) {
+            console.error('Service receipt PDF failed:', err);
+            addToast('Failed to generate service receipt PDF.', 'error');
+        } finally {
+            setIsSharingPdf(false);
+        }
     };
 
     return (
@@ -46,9 +110,22 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({ job, onClo
                     <span>{defaultFirm?.financials.currencySymbol || '₹'}{job.chargeAmount?.toFixed(2)}</span>
                 </div>
             </div>
-            <ModalFooter className="print-hidden">
-                <button type="button" onClick={onClose} className="btn-secondary">Close</button>
-                <button type="button" onClick={handlePrint} className="btn-primary">Print</button>
+            <ModalFooter className="print-hidden flex-wrap">
+                <button type="button" onClick={handleShareWhatsapp} className="btn-success btn-sm">
+                    WhatsApp
+                </button>
+                <button
+                    type="button"
+                    onClick={handleShareOrDownloadPdf}
+                    disabled={isSharingPdf}
+                    className="btn-secondary btn-sm disabled:opacity-50"
+                >
+                    <IconDownload className="h-4 w-4" /> {isSharingPdf ? 'Preparing...' : 'PDF'}
+                </button>
+                <button type="button" onClick={handlePrint} className="btn-secondary btn-sm">
+                    <IconPrint className="h-4 w-4" /> Print
+                </button>
+                <button type="button" onClick={onClose} className="btn-primary btn-sm ml-auto">Close</button>
             </ModalFooter>
         </Modal>
     );

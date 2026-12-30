@@ -12,6 +12,7 @@ import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
+import { WhatsAppTemplatesSettings } from './WhatsAppTemplatesSettings.tsx';
 
 const SettingsSection: React.FC<{ title: string; description: string; children: React.ReactNode }> = ({ title, description, children }) => (
     <div className="card-section-padded">
@@ -557,6 +558,18 @@ export const SettingsPage: React.FC = () => {
                             <p className="text-xs text-text-muted mt-1">These categories appear in sales, products, and reports.</p>
                         </FormField>
                         <div className="flex justify-end mt-4"><button onClick={handleSavePreferences} className="btn-primary btn-sm">Save Categories</button></div>
+                    </SettingsSection>
+
+                    <SettingsSection
+                        title="WhatsApp Templates"
+                        description="Customize English or Hinglish templates for invoices, quotations, payment reminders, ledgers, and service receipts."
+                    >
+                        <WhatsAppTemplatesSettings
+                            templates={preferences.whatsappTemplates}
+                            activeFirm={firmData || config.firms[0]}
+                            onChange={nextTemplates => setPreferences(p => ({ ...p, whatsappTemplates: nextTemplates }))}
+                            onSave={handleSavePreferences}
+                        />
                     </SettingsSection>
 
                     {userRole === 'admin' && (

@@ -1,8 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Transaction, Firm } from '../types.ts';
-import { IconDownload, IconPrint } from './icons.tsx';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
+import { IconDownload, IconPrint, IconClock } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -11,6 +9,22 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import {
+    buildUpiPayLink,
+    mergeWhatsAppTemplates,
+    openWhatsApp,
+    renderWhatsAppTemplate,
+    shareFileOrDownload,
+} from '../utils/whatsappShare.ts';
+import {
+    buildCustomerKey,
+    computeTransactionBalanceDue,
+    formatRelativeReminderTime,
+    getLatestReminderForCustomer,
+    getLatestReminderForTransaction,
+    isWithinCooldown,
+} from '../utils/reminderLogs.ts';
+import { createElementPdfFile } from '../utils/documentPdf.ts';
 
 interface TransactionDetailModalProps {
     transaction: Transaction;
@@ -25,10 +39,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     const { userRole } = useAuth();
     const { productTypes } = useMasterData();
     const { addToast } = useToast();
-    const { updateTransactionCompliance, transactions } = useAppData();
+    const { updateTransactionCompliance, transactions, reminderLogs, logReminder } = useAppData();
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
     const [isGeneratingEInvoice, setIsGeneratingEInvoice] = useState(false);
     const [isGeneratingEWayBill, setIsGeneratingEWayBill] = useState(false);
+    const [confirmReminderCooldown, setConfirmReminderCooldown] = useState(false);
 
     const liveTransaction = useMemo(
         () => transactions.find(t => t.id === transaction.id) || transaction,
@@ -102,47 +117,125 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         };
     }, [tx, loyaltySettings]);
 
-    const handleDownloadPdf = () => {
-        // ... (existing logic)
+    const isQuotation = tx.status === 'Quotation';
+    const balanceDue = useMemo(() => computeTransactionBalanceDue(tx), [tx]);
+    const customerKey = useMemo(() => buildCustomerKey(tx.customerName, tx.customerPhone), [tx.customerName, tx.customerPhone]);
+    const latestReminder = useMemo(
+        () => getLatestReminderForTransaction(reminderLogs, tx.id) || getLatestReminderForCustomer(reminderLogs, customerKey),
+        [reminderLogs, tx.id, customerKey]
+    );
+    const inReminderCooldown = isWithinCooldown(latestReminder);
+
+    const buildWhatsappMessage = (mode: 'document' | 'reminder') => {
+        const templates = mergeWhatsAppTemplates(config.preferences.whatsappTemplates);
+        const currency = firm.financials.currencySymbol || '₹';
+        const itemsSummary = tx.items
+            .map(item => `${item.quantity}x ${item.name}`)
+            .join(', ');
+        const dueDateMs = Date.parse(tx.paymentDueDate || tx.date);
+        const overdueDays = Number.isFinite(dueDateMs) && Date.now() > dueDateMs
+            ? Math.floor((Date.now() - dueDateMs) / 86400000)
+            : 0;
+        const upiAmount = mode === 'reminder' ? balanceDue : (balanceDue > 0 ? balanceDue : 0);
+        const upiLink = buildUpiPayLink({
+            upiId: firm.financials.upiId,
+            payeeName: firm.shopDetails.name,
+            amount: upiAmount,
+            note: `Invoice ${tx.invoiceNumber || tx.id}`,
+            isQuotation: isQuotation || tx.type === 'Return',
+        });
+
+        const templateText = mode === 'reminder'
+            ? templates.paymentReminder
+            : isQuotation
+                ? templates.quotation
+                : templates.invoice;
+
+        return renderWhatsAppTemplate(templateText, {
+            customerName: tx.customerName,
+            shopName: firm.shopDetails.name,
+            shopPhone: firm.shopDetails.phone || '',
+            invoiceNumber: tx.invoiceNumber || tx.id,
+            date: new Date(tx.date).toLocaleDateString('en-IN'),
+            dueDate: tx.paymentDueDate ? new Date(tx.paymentDueDate).toLocaleDateString('en-IN') : new Date(tx.date).toLocaleDateString('en-IN'),
+            totalAmount: `${currency}${tx.total.toFixed(2)}`,
+            amountDue: `${currency}${balanceDue.toFixed(2)}`,
+            overdueDays: overdueDays > 0 ? `${overdueDays} day${overdueDays === 1 ? '' : 's'} overdue` : 'Due now',
+            itemsSummary: itemsSummary || 'Items',
+            upiLink,
+        });
+    };
+
+    const handleDownloadPdf = async () => {
         const receiptElement = document.getElementById('receipt-content');
         if (!receiptElement) {
             addToast('Could not find receipt content to generate PDF.', 'error');
             return;
         }
-
         setIsGeneratingPdf(true);
-
-        html2canvas(receiptElement, {
-            scale: 2,
-            backgroundColor: '#ffffff',
-            useCORS: true, // Crucial for loading QR Code image
-            onclone: (clonedDoc) => {
-                const hiddenElements = clonedDoc.querySelectorAll('.print-hidden');
-                hiddenElements.forEach((el: any) => el.style.display = 'none');
-            }
-        }).then(canvas => {
-            const imgData = canvas.toDataURL('image/png');
-            const pdf = new jsPDF('p', 'mm', 'a4');
-            const pdfWidth = pdf.internal.pageSize.getWidth();
-
-            const margin = 10;
-            const contentWidth = pdfWidth - (margin * 2);
-            const contentHeight = (canvas.height * contentWidth) / canvas.width;
-
-            pdf.addImage(imgData, 'PNG', margin, margin, contentWidth, contentHeight);
-            pdf.save(`invoice-${tx.id}.pdf`);
-        }).catch(err => {
+        try {
+            const filename = `${isQuotation ? 'quotation' : 'invoice'}-${tx.invoiceNumber || tx.id}.pdf`;
+            const { pdf } = await createElementPdfFile(receiptElement, filename);
+            pdf.save(filename);
+        } catch (err) {
             console.error('PDF generation failed:', err);
             addToast('Failed to generate PDF.', 'error');
-        }).finally(() => {
+        } finally {
             setIsGeneratingPdf(false);
-        });
+        }
+    };
+
+    const handleSharePdf = async () => {
+        const receiptElement = document.getElementById('receipt-content');
+        if (!receiptElement) {
+            addToast('Could not find receipt content to generate PDF.', 'error');
+            return;
+        }
+        setIsGeneratingPdf(true);
+        try {
+            const filename = `${isQuotation ? 'quotation' : 'invoice'}-${tx.invoiceNumber || tx.id}.pdf`;
+            const { pdf, file } = await createElementPdfFile(receiptElement, filename);
+            const outcome = await shareFileOrDownload(
+                file,
+                `${isQuotation ? 'Quotation' : 'Invoice'} #${tx.invoiceNumber || tx.id}`,
+                buildWhatsappMessage('document'),
+                () => pdf.save(filename)
+            );
+            if (outcome === 'downloaded') {
+                addToast(`Saved ${filename}`, 'success');
+            }
+        } catch (err) {
+            console.error('PDF share failed:', err);
+            addToast('Failed to share PDF.', 'error');
+        } finally {
+            setIsGeneratingPdf(false);
+        }
     };
 
     const handleShareWhatsapp = () => {
-        const message = `Hello ${tx.customerName},\nHere is your invoice #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
-        const encodedMessage = encodeURIComponent(message);
-        window.open(`https://wa.me/${tx.customerPhone ? '91' + tx.customerPhone : ''}?text=${encodedMessage}`, '_blank');
+        const message = buildWhatsappMessage('document');
+        openWhatsApp(tx.customerPhone, message);
+    };
+
+    const handleSendPaymentReminder = () => {
+        if (inReminderCooldown && !confirmReminderCooldown) {
+            setConfirmReminderCooldown(true);
+            addToast(
+                `Reminded ${formatRelativeReminderTime(latestReminder!.sentAt)} — click "Send Anyway" to open WhatsApp again.`,
+                'warning'
+            );
+            return;
+        }
+        const message = buildWhatsappMessage('reminder');
+        openWhatsApp(tx.customerPhone, message);
+        logReminder({
+            customerId: customerKey,
+            transactionId: tx.id,
+            amountDue: balanceDue,
+            channel: 'whatsapp',
+        });
+        setConfirmReminderCooldown(false);
+        addToast('WhatsApp launched and reminder logged (delivery not confirmed).', 'success');
     };
 
     const handlePrint = () => {
@@ -161,8 +254,6 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
             }, 500);
         }
     }, [autoPrint]);
-
-    const isQuotation = tx.status === 'Quotation';
 
     // Helper to find HSN from product type
     const getHsn = (itemName: string) => {
@@ -222,16 +313,19 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     const upiQrCodeUrl = useMemo(() => {
         if (!firm.financials.upiId || isQuotation || tx.type === 'Return') return null;
 
-        const upiId = firm.financials.upiId;
-        const name = encodeURIComponent(firm.shopDetails.name);
-        const amount = tx.total.toFixed(2);
-        const note = encodeURIComponent(`Invoice ${tx.invoiceNumber || tx.id}`);
-
-        const upiString = `upi://pay?pa=${upiId}&pn=${name}&am=${amount}&tn=${note}`;
+        const upiAmount = balanceDue > 0 ? balanceDue : tx.total;
+        const upiString = buildUpiPayLink({
+            upiId: firm.financials.upiId,
+            payeeName: firm.shopDetails.name,
+            amount: upiAmount,
+            note: `Invoice ${tx.invoiceNumber || tx.id}`,
+            isQuotation,
+        });
+        if (!upiString) return null;
 
         // Using a reliable public QR code API
         return `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(upiString)}`;
-    }, [firm, transaction, isQuotation]);
+    }, [firm, tx, isQuotation, balanceDue]);
 
 
     return (
@@ -627,29 +721,55 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                         </>
                     )}
                     </div>
-                    <div className="flex gap-3 ml-auto flex-wrap">
-                        <button onClick={handleShareWhatsapp} className="btn-success">
-                            WhatsApp
+                    <div className="flex gap-2 ml-auto flex-wrap items-center">
+                        {!isQuotation && tx.type === 'Sale' && balanceDue > 0 && (
+                            <button
+                                type="button"
+                                onClick={handleSendPaymentReminder}
+                                className={confirmReminderCooldown ? 'btn-warning btn-sm' : 'btn-success btn-sm'}
+                                title={
+                                    latestReminder
+                                        ? `Last reminded ${formatRelativeReminderTime(latestReminder.sentAt)}`
+                                        : 'Send WhatsApp payment reminder with UPI link'
+                                }
+                            >
+                                {confirmReminderCooldown
+                                    ? 'Send Anyway'
+                                    : latestReminder
+                                        ? <span className="inline-flex items-center gap-1"><IconClock className="h-3.5 w-3.5" /> Remind ({formatRelativeReminderTime(latestReminder.sentAt)})</span>
+                                        : 'Payment Reminder'}
+                            </button>
+                        )}
+                        <button type="button" onClick={handleShareWhatsapp} className="btn-success btn-sm">
+                            {isQuotation ? 'WhatsApp Quote' : 'WhatsApp'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleSharePdf}
+                            className="btn-secondary btn-sm disabled:opacity-50"
+                            disabled={isGeneratingPdf}
+                        >
+                            {isGeneratingPdf ? 'Generating...' : 'Share PDF'}
                         </button>
                         {autoPrint ? (
-                            <button type="button" onClick={handlePrintAndClose} className="btn-primary">
+                            <button type="button" onClick={handlePrintAndClose} className="btn-primary btn-sm">
                                 <IconPrint className="h-4 w-4" /> Print & Close
                             </button>
                         ) : (
-                            <button type="button" onClick={handlePrint} className="btn-secondary">
+                            <button type="button" onClick={handlePrint} className="btn-secondary btn-sm">
                                 <IconPrint className="h-4 w-4" /> Print
                             </button>
                         )}
                         <button
                             type="button"
                             onClick={handleDownloadPdf}
-                            className="btn-secondary disabled:opacity-50"
+                            className="btn-secondary btn-sm disabled:opacity-50"
                             disabled={isGeneratingPdf}
                         >
-                            {isGeneratingPdf ? 'Generating...' : <><IconDownload className="h-4 w-4" /> Download PDF</>}
+                            {isGeneratingPdf ? 'Generating...' : <><IconDownload className="h-4 w-4" /> PDF</>}
                         </button>
                         {!autoPrint && (
-                            <button type="button" onClick={onClose} className="btn-primary">Close</button>
+                            <button type="button" onClick={onClose} className="btn-primary btn-sm">Close</button>
                         )}
                     </div>
                 </ModalFooter>

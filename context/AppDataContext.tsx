@@ -3,7 +3,8 @@
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, ReminderLog } from '../types.ts';
+import { appendReminderLog, pruneReminderLogs } from '../utils/reminderLogs.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { useToast } from './ToastContext.tsx';
@@ -69,6 +70,8 @@ interface AppDataContextType {
     yearlyCloses: YearlyClose[];
     saveYearlyClose: (close: Omit<YearlyClose, 'id' | 'closedAt'>) => YearlyClose;
     reopenYearlyClose: (year: number) => void;
+    reminderLogs: ReminderLog[];
+    logReminder: (entry: Omit<ReminderLog, 'id' | 'sentAt' | 'sentByRole'> & { sentByRole?: UserRole }) => ReminderLog;
 }
 
 const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
@@ -92,6 +95,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', []);
     const [monthlyCloses, setMonthlyCloses, mcLoading] = useApiStorage<MonthlyClose[]>('monthlyCloses', []);
     const [yearlyCloses, setYearlyCloses, ycLoading] = useApiStorage<YearlyClose[]>('yearlyCloses', []);
+    const [reminderLogs, setReminderLogs, remLoading] = useApiStorage<ReminderLog[]>('reminderLogs', []);
 
     // Audit trail lives server-side in an append-only table (tamper-proof,
     // survives Reset App). Local state is a display cache hydrated from it.
@@ -116,7 +120,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return () => { cancelled = true; };
     }, [userRole]);
 
-    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading;
+    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading || remLoading;
 
     // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes.
     // SalesForm used to persist returns with negative total/tax/item prices,
@@ -932,6 +936,31 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         addToast(`Reopened year ${year} for edits`, 'info');
     }, [setYearlyCloses, addToast]);
 
+    const logReminder = useCallback((
+        entry: Omit<ReminderLog, 'id' | 'sentAt' | 'sentByRole'> & { sentByRole?: UserRole }
+    ): ReminderLog => {
+        const record: ReminderLog = {
+            id: `REM-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            customerId: entry.customerId,
+            transactionId: entry.transactionId,
+            sentAt: new Date().toISOString(),
+            amountDue: entry.amountDue,
+            channel: entry.channel,
+            sentByRole: entry.sentByRole ?? userRole ?? 'staff',
+        };
+        setReminderLogs(prev => appendReminderLog(prev, record));
+        return record;
+    }, [setReminderLogs, userRole]);
+
+    // Prune stale reminder logs once loaded to keep the JSON blob bounded.
+    useEffect(() => {
+        if (remLoading) return;
+        setReminderLogs(prev => {
+            const pruned = pruneReminderLogs(prev);
+            return pruned.length === prev.length ? prev : pruned;
+        });
+    }, [remLoading, setReminderLogs]);
+
     // Memoized context value: transient toasts or unrelated mutations no
     // longer recreate ~40 functions and re-render every consumer in the tree.
     const contextValue = useMemo(() => ({
@@ -950,6 +979,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         dailyCloses, saveDailyClose, reopenDailyClose,
         monthlyCloses, saveMonthlyClose, reopenMonthlyClose,
         yearlyCloses, saveYearlyClose, reopenYearlyClose,
+        reminderLogs, logReminder,
     }), [
         isLoading,
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
@@ -966,6 +996,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         dailyCloses, saveDailyClose, reopenDailyClose,
         monthlyCloses, saveMonthlyClose, reopenMonthlyClose,
         yearlyCloses, saveYearlyClose, reopenYearlyClose,
+        reminderLogs, logReminder,
     ]);
 
     return (

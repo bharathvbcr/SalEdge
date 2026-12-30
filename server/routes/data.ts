@@ -29,6 +29,7 @@ const ALLOWED_KEYS = new Set([
     'config',
     'appNotifications',
     'notificationSyncKey',
+    'reminderLogs',
 ]);
 
 export function getAllDataHandler(_req: Request, res: Response): void {
