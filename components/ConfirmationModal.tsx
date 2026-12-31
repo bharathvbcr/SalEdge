@@ -11,6 +11,8 @@ interface ConfirmationModalProps {
     variant?: 'danger' | 'default';
     onConfirm: () => void;
     onCancel: () => void;
+    /** Escape/backdrop handler, for dialogs whose cancel button is itself an action. Defaults to onCancel. */
+    onDismiss?: () => void;
 }
 
 export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
@@ -21,9 +23,10 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     variant = 'danger',
     onConfirm,
     onCancel,
+    onDismiss,
 }) => {
     return (
-        <Modal onClose={onCancel} size="sm" ariaLabel={title}>
+        <Modal onClose={onDismiss ?? onCancel} size="sm" ariaLabel={title}>
             <div className="p-6 text-center">
                 <div className={`mx-auto mb-4 w-12 h-12 rounded-full flex items-center justify-center ${variant === 'danger' ? 'bg-status-red-bg text-status-red-text' : 'bg-status-yellow-bg text-status-yellow-text'}`}>
                     <IconAlertTriangle className="h-6 w-6" />

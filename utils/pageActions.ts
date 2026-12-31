@@ -22,8 +22,11 @@ export function subscribePageIntents(listener: () => void): () => void {
 }
 
 export interface SaleCustomerPrefill {
+    customerId?: string;
     customerName: string;
     customerPhone: string;
+    customerGst?: string;
+    billingAddress?: string;
     vehicleNumber?: string;
     vehicleModel?: string;
     saleCategory?: string;

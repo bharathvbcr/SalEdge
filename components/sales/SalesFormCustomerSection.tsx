@@ -1,10 +1,22 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { IconAlertTriangle, IconChevronDown } from '../icons.tsx';
+import { IconAlertTriangle, IconChevronDown, IconPlus, IconX } from '../icons.tsx';
 import { INDIAN_STATES, getStateCodeFromGSTIN } from '../../indianGST.ts';
 import { CustomerRecord } from '../../utils/customerLookup.ts';
 import { CustomerData } from './types.ts';
 import { useSuggestionList } from '../../hooks/useSuggestionList.ts';
 import { FormField, FormInput, FormSelect, FormTextarea } from '../FormField.tsx';
+import { normalizeCustomerPhone } from '../../utils/customerMigration.ts';
+import { optionalGstinSchema } from '../../utils/formSchemas.ts';
+
+export interface InlineNewCustomerDraft {
+    name: string;
+    phone: string;
+    address: string;
+    gstin: string;
+    vehicleNumber: string;
+    vehicleModel: string;
+    saleCategory: string;
+}
 
 interface SalesFormCustomerSectionProps {
     saleDate: string;
@@ -12,11 +24,13 @@ interface SalesFormCustomerSectionProps {
     saleDateError?: string;
     invoiceNumber: string;
     setInvoiceNumber: (v: string) => void;
+    selectedCustomerId?: string;
     customerName: string;
     customerPhone: string;
     customerSearchQuery: string;
     onCustomerSearchChange: (value: string) => void;
     onSelectCustomer: (customer: CustomerRecord) => void;
+    onCreateCustomer?: (draft: InlineNewCustomerDraft) => boolean;
     customerSuggestions: CustomerRecord[];
     showSuggestions: boolean;
     setShowSuggestions: (v: boolean) => void;
@@ -49,8 +63,8 @@ interface SalesFormCustomerSectionProps {
 
 export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> = ({
     saleDate, setSaleDate, saleDateError, invoiceNumber, setInvoiceNumber,
-    customerName, customerPhone, customerSearchQuery, onCustomerSearchChange,
-    onSelectCustomer, customerSuggestions, showSuggestions, setShowSuggestions,
+    selectedCustomerId, customerName, customerPhone, customerSearchQuery, onCustomerSearchChange,
+    onSelectCustomer, onCreateCustomer, customerSuggestions, showSuggestions, setShowSuggestions,
     phoneError, customerNameError, customerGstError, focusField, onFocusHandled,
     saleCategory, setSaleCategory, saleCategories, categoryLabels,
     vehicleNumber, setVehicleNumber, vehicleModel, setVehicleModel,
@@ -58,10 +72,19 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     billingAddress, setBillingAddress, selectedCustomerData, creditLimitWarning,
     currencySymbol, isReturnMode, onWalkInPreset, compact = false,
 }) => {
-    const [showAdvanced, setShowAdvanced] = useState(!!customerGst || !!customerGstError);
+    const [showAdvanced, setShowAdvanced] = useState(Boolean(customerGst || billingAddress || customerGstError));
     const saleDateRef = useRef<HTMLInputElement>(null);
     const customerSearchRef = useRef<HTMLInputElement>(null);
     const customerGstRef = useRef<HTMLInputElement>(null);
+    const [showNewCustomerForm, setShowNewCustomerForm] = useState(false);
+    const [newCustName, setNewCustName] = useState('');
+    const [newCustPhone, setNewCustPhone] = useState('');
+    const [newCustAddress, setNewCustAddress] = useState('');
+    const [newCustGstin, setNewCustGstin] = useState('');
+    const [newCustVehicleNo, setNewCustVehicleNo] = useState('');
+    const [newCustVehicleModel, setNewCustVehicleModel] = useState('');
+    const [newCustError, setNewCustError] = useState('');
+
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
         (c) => { if (c) { onSelectCustomer(c); resetHighlight(); } }
@@ -88,14 +111,181 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
         return () => clearTimeout(timer);
     }, [focusField, showAdvanced, onFocusHandled]);
 
+    const openInlineNewCustomer = (seedQuery?: string) => {
+        const seed = (seedQuery ?? customerSearchQuery).trim();
+        const digits = seed.replace(/\D/g, '');
+        if (/^\d{10}$/.test(digits)) {
+            setNewCustPhone(digits);
+            setNewCustName('');
+        } else if (seed && seed.toLowerCase() !== 'walk-in') {
+            setNewCustName(seed);
+            setNewCustPhone(customerPhone || '');
+        } else {
+            setNewCustName('');
+            setNewCustPhone('');
+        }
+        setNewCustAddress(billingAddress || '');
+        setNewCustGstin(customerGst || '');
+        setNewCustVehicleNo(vehicleNumber || '');
+        setNewCustVehicleModel(vehicleModel || '');
+        setNewCustError('');
+        setShowSuggestions(false);
+        setShowNewCustomerForm(true);
+    };
+
+    const handleSaveInlineCustomer = () => {
+        const trimmedName = newCustName.trim();
+        if (!trimmedName) {
+            setNewCustError('Customer name is required.');
+            return;
+        }
+        const normalizedPhone = normalizeCustomerPhone(newCustPhone);
+        if (normalizedPhone && !/^\d{10}$/.test(normalizedPhone)) {
+            setNewCustError('Phone number must be 10 digits.');
+            return;
+        }
+        const gstinCheck = optionalGstinSchema.safeParse(newCustGstin.trim().toUpperCase());
+        if (!gstinCheck.success) {
+            setNewCustError(gstinCheck.error.issues[0]?.message ?? 'Invalid GSTIN.');
+            return;
+        }
+        setNewCustError('');
+        if (onCreateCustomer) {
+            const ok = onCreateCustomer({
+                name: trimmedName,
+                phone: normalizedPhone,
+                address: newCustAddress.trim(),
+                gstin: newCustGstin.trim().toUpperCase(),
+                vehicleNumber: newCustVehicleNo.trim(),
+                vehicleModel: newCustVehicleModel.trim(),
+                saleCategory,
+            });
+            if (ok) {
+                setShowNewCustomerForm(false);
+                if (newCustGstin.trim() || newCustAddress.trim()) {
+                    setShowAdvanced(true);
+                }
+            }
+        }
+    };
+
     const showGstFields = showAdvanced;
     const customerError = customerNameError || phoneError || undefined;
 
     return (
         <div className="space-y-4">
-            {!compact && (
-                <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={onWalkInPreset} className="btn-secondary btn-sm">Walk-in Customer</button>
+            {!isReturnMode && (
+                <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={onWalkInPreset} className="btn-secondary btn-sm">
+                        Walk-in Customer
+                    </button>
+                    {onCreateCustomer && (
+                        <button
+                            type="button"
+                            onClick={() => showNewCustomerForm ? setShowNewCustomerForm(false) : openInlineNewCustomer()}
+                            className="btn-secondary btn-sm flex items-center gap-1"
+                        >
+                            {showNewCustomerForm ? (
+                                <><IconX className="h-3.5 w-3.5" /> Close New Customer</>
+                            ) : (
+                                <><IconPlus className="h-3.5 w-3.5" /> New Customer</>
+                            )}
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {showNewCustomerForm && !isReturnMode && (
+                <div className="p-4 rounded-lg border border-brand-red/30 bg-bg-secondary shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                        <h4 className="text-sm font-bold text-text-primary">Create &amp; Select New Customer</h4>
+                        <button
+                            type="button"
+                            onClick={() => setShowNewCustomerForm(false)}
+                            className="btn-icon"
+                            aria-label="Close new customer form"
+                        >
+                            <IconX className="h-4 w-4" />
+                        </button>
+                    </div>
+                    {newCustError && (
+                        <p className="text-xs text-red-500 font-medium">{newCustError}</p>
+                    )}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <FormField label="Full Name" required htmlFor="inline-cust-name">
+                            <input
+                                id="inline-cust-name"
+                                type="text"
+                                value={newCustName}
+                                onChange={e => { setNewCustName(e.target.value); if (newCustError) setNewCustError(''); }}
+                                className="form-input"
+                                placeholder="e.g. Rajesh Kumar"
+                                autoFocus
+                            />
+                        </FormField>
+                        <FormField label="Phone (10 digits)" htmlFor="inline-cust-phone">
+                            <input
+                                id="inline-cust-phone"
+                                type="tel"
+                                value={newCustPhone}
+                                onChange={e => { setNewCustPhone(e.target.value); if (newCustError) setNewCustError(''); }}
+                                className="form-input"
+                                placeholder="Optional 10-digit mobile"
+                                maxLength={15}
+                            />
+                        </FormField>
+                        <FormField label="GSTIN (Optional)" htmlFor="inline-cust-gstin">
+                            <input
+                                id="inline-cust-gstin"
+                                type="text"
+                                value={newCustGstin}
+                                onChange={e => setNewCustGstin(e.target.value.toUpperCase())}
+                                className="form-input uppercase"
+                                placeholder="15-char GSTIN"
+                                maxLength={15}
+                            />
+                        </FormField>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <FormField label="Billing Address" htmlFor="inline-cust-address">
+                            <input
+                                id="inline-cust-address"
+                                type="text"
+                                value={newCustAddress}
+                                onChange={e => setNewCustAddress(e.target.value)}
+                                className="form-input"
+                                placeholder="Street, city..."
+                            />
+                        </FormField>
+                        <FormField label={categoryLabels.idLabel} htmlFor="inline-cust-vno">
+                            <input
+                                id="inline-cust-vno"
+                                type="text"
+                                value={newCustVehicleNo}
+                                onChange={e => setNewCustVehicleNo(e.target.value)}
+                                className="form-input"
+                                placeholder={categoryLabels.idPlaceholder}
+                            />
+                        </FormField>
+                        <FormField label={categoryLabels.modelLabel} htmlFor="inline-cust-vmodel">
+                            <input
+                                id="inline-cust-vmodel"
+                                type="text"
+                                value={newCustVehicleModel}
+                                onChange={e => setNewCustVehicleModel(e.target.value)}
+                                className="form-input"
+                                placeholder={categoryLabels.modelPlaceholder}
+                            />
+                        </FormField>
+                    </div>
+                    <div className="flex justify-end gap-2 pt-1">
+                        <button type="button" onClick={() => setShowNewCustomerForm(false)} className="btn-secondary btn-sm">
+                            Cancel
+                        </button>
+                        <button type="button" onClick={handleSaveInlineCustomer} className="btn-primary btn-sm">
+                            Save &amp; Select Customer
+                        </button>
+                    </div>
                 </div>
             )}
 
@@ -115,36 +305,65 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
                             <FormInput
                                 ref={customerSearchRef}
                                 type="text"
-                                placeholder="Search name or 10-digit phone..."
+                                placeholder="Search customer by name or phone..."
                                 value={customerSearchQuery}
                                 onChange={e => onCustomerSearchChange(e.target.value)}
-                                onFocus={() => customerSuggestions.length > 0 && setShowSuggestions(true)}
+                                onFocus={() => {
+                                    if (customerSuggestions.length > 0 || customerSearchQuery.trim()) {
+                                        setShowSuggestions(true);
+                                    }
+                                }}
                                 onKeyDown={handleKeyDown}
                                 required
                                 autoComplete="off"
                                 disabled={isReturnMode}
                             />
                         </FormField>
-                        {showSuggestions && customerSuggestions.length > 0 && (
-                            <ul className="absolute z-10 w-full bg-bg-tertiary border border-border-color rounded-md mt-1 max-h-48 overflow-y-auto shadow-lg">
+                        {showSuggestions && !isReturnMode && (
+                            <ul className="absolute z-20 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-56 overflow-y-auto shadow-lg">
                                 {customerSuggestions.map((cust, i) => (
                                     <li
-                                        key={cust.name + cust.phone}
+                                        key={cust.id || `${cust.name}|${cust.phone}`}
                                         onMouseDown={() => onSelectCustomer(cust)}
                                         onMouseEnter={() => setHighlightIndex(i)}
-                                        className={`px-4 py-2 cursor-pointer ${i === highlightIndex ? 'bg-bg-secondary' : 'hover:bg-bg-secondary'}`}
+                                        className={`px-4 py-2 cursor-pointer ${i === highlightIndex ? 'bg-bg-tertiary' : 'hover:bg-bg-tertiary'}`}
                                     >
                                         <p className="font-medium text-text-primary">{cust.name}</p>
-                                        <p className="text-xs text-text-muted">{cust.phone || 'No phone'}{cust.lastSeen ? ` · Last: ${new Date(cust.lastSeen).toLocaleDateString()}` : ''}</p>
+                                        <p className="text-xs text-text-muted">
+                                            {cust.phone || 'No phone'}
+                                            {cust.gst ? ` · GST: ${cust.gst}` : ''}
+                                            {cust.lastSeen ? ` · Last: ${new Date(cust.lastSeen).toLocaleDateString()}` : ''}
+                                        </p>
                                     </li>
                                 ))}
+                                {onCreateCustomer && (
+                                    <li
+                                        onMouseDown={() => openInlineNewCustomer(customerSearchQuery)}
+                                        className="px-4 py-2.5 cursor-pointer text-sm font-semibold text-brand-red hover:bg-bg-tertiary border-t border-border-color flex items-center gap-1.5"
+                                    >
+                                        <IconPlus className="h-4 w-4" />
+                                        {customerSearchQuery.trim()
+                                            ? `Create new customer "${customerSearchQuery.trim()}"`
+                                            : 'Create new customer'}
+                                    </li>
+                                )}
                             </ul>
                         )}
                     </div>
                     {(customerName || customerPhone) && (
-                        <div className="text-xs text-text-muted px-1">
-                            Selected: <span className="font-medium text-text-primary">{customerName}</span>
-                            {customerPhone ? ` · ${customerPhone}` : ''}
+                        <div className="flex items-center flex-wrap gap-1.5 text-xs text-text-muted px-1">
+                            <span>Selected:</span>
+                            <span className="font-medium text-text-primary">{customerName}</span>
+                            {customerPhone ? <span>· {customerPhone}</span> : null}
+                            {selectedCustomerId ? (
+                                <span className="px-1.5 py-0.5 rounded bg-status-green-bg text-status-green-text text-[10px] font-semibold">
+                                    Profile Linked
+                                </span>
+                            ) : customerName === 'Walk-in' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-bg-tertiary text-text-muted text-[10px] font-semibold border border-border-color">
+                                    Walk-in
+                                </span>
+                            ) : null}
                         </div>
                     )}
                 </div>

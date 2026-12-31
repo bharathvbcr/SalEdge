@@ -9,6 +9,7 @@ export interface SaleDraft {
     savedAt: string;
     selectedFirmId: string;
     saleDate: string;
+    customerId?: string;
     validUntil?: string;
     customerName: string;
     customerPhone: string;

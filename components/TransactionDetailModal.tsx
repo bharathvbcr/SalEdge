@@ -22,7 +22,8 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 interface TransactionDetailModalProps {
     transaction: Transaction;
     onClose: () => void;
-    onEdit: (transaction: Transaction) => void;
+    onEdit?: (transaction: Transaction) => void;
+    onReturn?: (transaction: Transaction) => void;
     onConvert?: (transaction: Transaction) => void;
     onRevise?: (transaction: Transaction) => void;
     onViewLinkedTransaction?: (transactionId: string) => void;
@@ -31,7 +32,7 @@ interface TransactionDetailModalProps {
 }
 
 export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
-    transaction, onEdit, onConvert, onRevise, onViewLinkedTransaction, onClose, onDelete, autoPrint = false,
+    transaction, onEdit, onReturn, onConvert, onRevise, onViewLinkedTransaction, onClose, onDelete, autoPrint = false,
 }) => {
     const { config } = useConfig();
     const { userRole } = useAuth();
@@ -638,8 +639,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     <div className="flex gap-2 flex-wrap">
                     {isQuotation ? (
                         <>
-                            {effectiveQuoteStatus === 'Open' && (
-                                <button type="button" onClick={() => (onConvert || onEdit)(tx)} className="btn-success">
+                            {effectiveQuoteStatus === 'Open' && (onConvert || onEdit) && (
+                                <button type="button" onClick={() => (onConvert || onEdit)!(tx)} className="btn-success">
                                     Convert to Sale
                                 </button>
                             )}
@@ -656,9 +657,21 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                         </>
                     ) : (
                         <>
-                            <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
-                                Edit Sale
-                            </button>
+                            {tx.type === 'Sale' && onReturn && (
+                                <button type="button" onClick={() => onReturn(tx)} className="btn-secondary">
+                                    Process Return
+                                </button>
+                            )}
+                            {tx.type === 'Return' && onEdit && (
+                                <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
+                                    Edit Return
+                                </button>
+                            )}
+                            {tx.type === 'Sale' && onEdit && (
+                                <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
+                                    Edit Sale
+                                </button>
+                            )}
                             {true && tx.type === 'Sale' && !isQuotation && (
                                 <>
                                     {eInvoiceAllowed && (

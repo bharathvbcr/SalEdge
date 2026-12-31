@@ -509,7 +509,8 @@ export const SalesPage: React.FC = () => {
                         setSelectedTransaction(null);
                         setIsQuickPrint(false);
                     }}
-                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : handleEditClick}
+                    onReturn={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : undefined}
+                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? undefined : handleEditClick}
                     onConvert={handleConvertQuotationClick}
                     onRevise={handleReviseQuotationClick}
                     onViewLinkedTransaction={handleViewLinkedInvoice}

@@ -6,7 +6,7 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { PaymentVoucher } from '../types.ts';
 import { IconChevronDown } from './icons.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { FormField, FormInput, FormSelect, FormTextarea } from './FormField.tsx';
 import { resolveParty } from '../utils/aiActions.ts';
 import { voucherFormSchema, VoucherFormValues } from '../utils/formSchemas.ts';
@@ -18,15 +18,15 @@ export const VoucherForm: React.FC<{
     onSave: (voucher: Omit<PaymentVoucher, 'id'>) => void;
     onClose: () => void;
 }> = ({ type, initialData, onSave, onClose }) => {
-    const { suppliers } = useMasterData();
+    const { suppliers, customers } = useMasterData();
     const { config } = useConfig();
     const { transactions } = useAppData();
 
     const partyType = initialData?.partyType ?? (type === 'Receipt' ? 'Customer' : 'Supplier');
     const resolvedParty = useMemo(() => {
         if (!initialData?.partyName) return null;
-        return resolveParty(partyType, initialData.partyName, suppliers, transactions);
-    }, [initialData?.partyName, partyType, suppliers, transactions]);
+        return resolveParty(partyType, initialData.partyName, suppliers, transactions, customers);
+    }, [initialData?.partyName, partyType, suppliers, transactions, customers]);
 
     const [searchTerm, setSearchTerm] = useState(() => {
         if (resolvedParty) return resolvedParty.partyName;
@@ -37,23 +37,32 @@ export const VoucherForm: React.FC<{
     const partyInputRef = useRef<HTMLInputElement>(null);
 
     const customerList = useMemo(() => {
-        const unique = new Map<string, { name: string; phone: string }>();
+        const unique = new Map<string, { id?: string; name: string; phone: string }>();
+        const seenLegacyKeys = new Set<string>();
+        customers.forEach(c => {
+            unique.set(c.id, { id: c.id, name: c.name, phone: c.phone || '' });
+            seenLegacyKeys.add(`${c.name.trim().toLowerCase()}|${(c.phone || '').trim()}`);
+        });
         transactions.forEach(t => {
             if (t.customerName && t.customerName !== 'Walk-in') {
-                const phone = t.customerPhone ?? '';
-                const key = `${t.customerName}|${phone}`;
-                if (!unique.has(key)) unique.set(key, { name: t.customerName, phone });
+                if (t.customerId && unique.has(t.customerId)) return;
+                const legacyKey = `${t.customerName.trim().toLowerCase()}|${(t.customerPhone || '').trim()}`;
+                if (seenLegacyKeys.has(legacyKey)) return;
+                const key = t.customerId || `${t.customerName}|${t.customerPhone || ''}`;
+                if (!unique.has(key)) {
+                    unique.set(key, { id: t.customerId, name: t.customerName, phone: t.customerPhone || '' });
+                }
             }
         });
         return Array.from(unique.values());
-    }, [transactions]);
+    }, [customers, transactions]);
 
     const {
         register,
         handleSubmit,
         watch,
         setValue,
-        formState: { errors },
+        formState: { errors, isDirty: isFormDirty },
     } = useForm<VoucherFormValues>({
         resolver: zodResolver(voucherFormSchema),
         mode: 'onBlur',
@@ -70,6 +79,8 @@ export const VoucherForm: React.FC<{
         },
     });
 
+    // Prefilled (assistant) vouchers count as unsaved work too.
+    const isDirty = isFormDirty || Boolean(initialData);
     const watchedPartyType = watch('partyType');
     const watchedPartyId = watch('partyId');
 
@@ -118,14 +129,13 @@ export const VoucherForm: React.FC<{
 
     const handleSelectParty = (party: { id?: string; name: string; phone?: string }) => {
         if (watchedPartyType === 'Supplier') {
-            setValue('partyId', party.id!, { shouldValidate: true });
+            setValue('partyId', party.id!, { shouldValidate: true, shouldDirty: true });
             setValue('partyName', party.name);
             setSearchTerm(party.name);
         } else {
-            const phone = party.phone ?? '';
-            setValue('partyId', `${party.name}|${phone}`, { shouldValidate: true });
+            setValue('partyId', party.id || `${party.name}|${party.phone ?? ''}`, { shouldValidate: true, shouldDirty: true });
             setValue('partyName', party.name);
-            setSearchTerm(phone ? `${party.name} (${phone})` : party.name);
+            setSearchTerm(party.phone ? `${party.name} (${party.phone})` : party.name);
         }
         setShowSuggestions(false);
     };
@@ -137,7 +147,14 @@ export const VoucherForm: React.FC<{
             : undefined);
 
     return (
-        <Modal onClose={onClose} size="md" ariaLabel={type === 'Receipt' ? 'Receive Payment' : 'Make Payment'}>
+        <Modal
+            onClose={onClose}
+            size="md"
+            ariaLabel={type === 'Receipt' ? 'Receive Payment' : 'Make Payment'}
+            isDirty={isDirty}
+            dirtyTitle={`Discard ${type}?`}
+            dirtyMessage={`You have unsaved ${type.toLowerCase()} details. Closing will discard them.`}
+        >
             <ModalHeader title={type === 'Receipt' ? 'Receive Payment (Money In)' : 'Make Payment (Money Out)'} onClose={onClose} />
             <form onSubmit={handleSubmit(onValid, onInvalid)} className="p-6 space-y-4" noValidate>
                 <input type="hidden" {...register('partyId')} />
@@ -194,14 +211,14 @@ export const VoucherForm: React.FC<{
                         <ul className="absolute z-10 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-48 overflow-y-auto shadow-xl">
                             {filteredParties.length > 0 ? (
                                 filteredParties.map((party) => {
-                                    const supplierId = 'id' in party ? (party as { id: string }).id : undefined;
+                                    const partyId = 'id' in party ? (party as { id?: string }).id : undefined;
                                     const partyPhone = 'phone' in party ? (party as { phone?: string }).phone : undefined;
                                     const key = watchedPartyType === 'Supplier'
-                                        ? (supplierId ?? party.name)
-                                        : `${party.name}|${partyPhone ?? ''}`;
+                                        ? (partyId ?? party.name)
+                                        : (partyId ?? `${party.name}|${partyPhone ?? ''}`);
                                     const display = watchedPartyType === 'Supplier'
                                         ? party.name
-                                        : `${party.name} (${partyPhone ?? ''})`;
+                                        : (partyPhone ? `${party.name} (${partyPhone})` : party.name);
                                     return (
                                         <li key={key}>
                                             <button
@@ -265,7 +282,7 @@ export const VoucherForm: React.FC<{
 
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} />
                         <button type="submit" className={type === 'Receipt' ? 'btn-success' : 'btn-danger'}>
                             Save {type}
                         </button>

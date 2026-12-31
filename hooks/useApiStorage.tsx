@@ -34,6 +34,11 @@ export function setStorageHydrationHandler(handler: ((failed: boolean) => void) 
     globalHydrationHandler = handler;
 }
 
+/** True once no collection is showing fallback data after a failed boot load. */
+export function isStorageHydrated(): boolean {
+    return failedHydrationKeys.size === 0;
+}
+
 function markHydrationFailed(key: string): void {
     if (!failedHydrationKeys.has(key)) {
         failedHydrationKeys.add(key);

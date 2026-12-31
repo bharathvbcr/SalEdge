@@ -169,6 +169,7 @@ export type VoucherFormValues = z.infer<typeof voucherFormSchema>;
 // ── 5. Service Job Form (AddServiceJobModal) ──────────────────────────────────
 
 export const serviceJobFormSchema = z.object({
+    customerId: z.string().optional(),
     customerName: requiredString('Customer name'),
     customerPhone: phoneSchema,
     vehicleDetails: z.string(),

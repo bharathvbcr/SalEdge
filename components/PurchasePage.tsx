@@ -14,7 +14,7 @@ import { EmptyState } from './EmptyState.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { PurchaseImportModal } from './PurchaseImportModal.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
@@ -25,6 +25,13 @@ import { extractPurchaseFromImage, PurchaseOcrPrefill, rematchExtractionPrefill 
 import { CONFIDENCE_LABELS, CONFIDENCE_STYLES, productDraftFromExtractionRow } from '../utils/purchaseOcrHelpers.ts';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { serialsForQuantity, validateBatterySerials, fillSerialsFromPool } from '../utils/serialNumbers.ts';
+import {
+    clearPurchaseDraft,
+    hasPurchaseDraft,
+    loadValidatedPurchaseDraft,
+    savePurchaseDraft,
+    type PurchaseDraft,
+} from '../utils/purchaseDraft.ts';
 import { roundPaise } from '../indianGST.ts';
 import { QuickCreateEntityDrawer, QuickCreateEntityRequest } from './QuickCreateEntityDrawer.tsx';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
@@ -46,12 +53,20 @@ const PurchaseFormModal: React.FC<{
     };
     ocrPrefill?: PurchaseOcrPrefill | null;
     aiEnabled?: boolean;
-}> = ({ onClose, onSave, onUpdate, existingPurchase, initialInvoiceImage, linkedUploadId, onConsumeUpload, initialDraft, ocrPrefill, aiEnabled }) => {
+    restoreDraft?: boolean;
+}> = ({ onClose, onSave, onUpdate, existingPurchase, initialInvoiceImage, linkedUploadId, onConsumeUpload, initialDraft, ocrPrefill, aiEnabled, restoreDraft = false }) => {
     const { suppliers, productTypes } = useMasterData();
     const { inventory } = useAppData();
     const { config } = useConfig();
     const { addToast } = useToast();
     const isEdit = !!existingPurchase;
+
+    const restoredDraft = useMemo(
+        () => (restoreDraft && !isEdit && !ocrPrefill ? loadValidatedPurchaseDraft() : null),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [],
+    );
+    const draftForm = restoredDraft?.formData;
 
     const {
         register,
@@ -59,20 +74,20 @@ const PurchaseFormModal: React.FC<{
         watch,
         setValue,
         getValues,
-        formState: { errors },
+        formState: { errors, isDirty: isFormDirty },
     } = useForm<PurchaseFormValues>({
         resolver: zodResolver(purchaseFormSchema),
         defaultValues: {
-            firmId: existingPurchase?.firmId || initialDraft?.firmId || config.preferences.defaultFirmId || '',
-            supplierId: existingPurchase?.supplierId || '',
-            supplierInvoiceNumber: existingPurchase?.supplierInvoiceNumber || initialDraft?.supplierInvoiceNumber || '',
-            date: existingPurchase?.date?.split('T')[0] || new Date().toISOString().split('T')[0],
-            status: (existingPurchase?.status || 'Received') as 'Received' | 'Ordered',
-            paymentStatus: (existingPurchase?.paymentStatus || 'Due') as 'Paid' | 'Due' | 'Partial',
-            paidAmount: existingPurchase?.paidAmount ? String(existingPurchase.paidAmount) : '',
-            paymentMethod: (existingPurchase?.paymentMethod || 'Bank Transfer') as PaymentMethod,
-            paymentDueDate: existingPurchase?.paymentDueDate?.split('T')[0] || '',
-            notes: existingPurchase?.notes || initialDraft?.notes || '',
+            firmId: existingPurchase?.firmId || draftForm?.firmId || initialDraft?.firmId || config.preferences.defaultFirmId || '',
+            supplierId: existingPurchase?.supplierId || draftForm?.supplierId || '',
+            supplierInvoiceNumber: existingPurchase?.supplierInvoiceNumber || draftForm?.supplierInvoiceNumber || initialDraft?.supplierInvoiceNumber || '',
+            date: existingPurchase?.date?.split('T')[0] || draftForm?.date || new Date().toISOString().split('T')[0],
+            status: (existingPurchase?.status || draftForm?.status || 'Received') as 'Received' | 'Ordered',
+            paymentStatus: (existingPurchase?.paymentStatus || draftForm?.paymentStatus || 'Due') as 'Paid' | 'Due' | 'Partial',
+            paidAmount: String(existingPurchase?.paidAmount || draftForm?.paidAmount || ''),
+            paymentMethod: (existingPurchase?.paymentMethod || draftForm?.paymentMethod || 'Bank Transfer') as PaymentMethod,
+            paymentDueDate: existingPurchase?.paymentDueDate?.split('T')[0] || draftForm?.paymentDueDate || '',
+            notes: existingPurchase?.notes || draftForm?.notes || initialDraft?.notes || '',
         },
     });
 
@@ -87,6 +102,10 @@ const PurchaseFormModal: React.FC<{
         if (existingPurchase) {
             return suppliers.find(s => s.id === existingPurchase.supplierId)?.name || '';
         }
+        if (restoredDraft?.supplierSearch) return restoredDraft.supplierSearch;
+        if (restoredDraft?.formData.supplierId) {
+            return suppliers.find(s => s.id === restoredDraft.formData.supplierId)?.name || '';
+        }
         return '';
     });
     const [showSupplierDropdown, setShowSupplierDropdown] = useState(false);
@@ -95,7 +114,7 @@ const PurchaseFormModal: React.FC<{
     const [productSearch, setProductSearch] = useState('');
     const [showProductDropdown, setShowProductDropdown] = useState(false);
 
-    const [items, setItems] = useState<PurchaseItem[]>(existingPurchase?.items || []);
+    const [items, setItems] = useState<PurchaseItem[]>(existingPurchase?.items || restoredDraft?.items || []);
     const [invoiceImage, setInvoiceImage] = useState<string | undefined>(
         existingPurchase?.invoiceImage || initialInvoiceImage
     );
@@ -107,6 +126,7 @@ const PurchaseFormModal: React.FC<{
     });
     const [newItemSerials, setNewItemSerials] = useState<string[]>(['']);
     const [mobileSerialPool, setMobileSerialPool] = useState<string[]>(() => {
+        if (restoredDraft?.mobileSerialPool) return restoredDraft.mobileSerialPool;
         const fromDraft = initialDraft?.scannedSerials ?? [];
         const used = new Set(
             (existingPurchase?.items ?? [])
@@ -131,9 +151,9 @@ const PurchaseFormModal: React.FC<{
     const [pendingPrefill, setPendingPrefill] = useState<PurchaseOcrPrefill | null>(null);
 
     const applyOcrPrefill = (prefill: PurchaseOcrPrefill) => {
-        if (prefill.supplierId) setValue('supplierId', prefill.supplierId, { shouldValidate: true });
-        if (prefill.supplierInvoiceNumber) setValue('supplierInvoiceNumber', prefill.supplierInvoiceNumber, { shouldValidate: true });
-        if (prefill.date) setValue('date', prefill.date.split('T')[0], { shouldValidate: true });
+        if (prefill.supplierId) setValue('supplierId', prefill.supplierId, { shouldDirty: true, shouldValidate: true });
+        if (prefill.supplierInvoiceNumber) setValue('supplierInvoiceNumber', prefill.supplierInvoiceNumber, { shouldDirty: true, shouldValidate: true });
+        if (prefill.date) setValue('date', prefill.date.split('T')[0], { shouldDirty: true, shouldValidate: true });
         if (prefill.supplierId) {
             const supplier = suppliers.find(s => s.id === prefill.supplierId);
             if (supplier) setSupplierSearch(supplier.name);
@@ -270,7 +290,7 @@ const PurchaseFormModal: React.FC<{
     }, [productTypes, productSearch]);
 
     const handleSelectSupplier = (supplier: any) => {
-        setValue('supplierId', supplier.id, { shouldValidate: true });
+        setValue('supplierId', supplier.id, { shouldDirty: true, shouldValidate: true });
         setSupplierSearch(supplier.name);
         setShowSupplierDropdown(false);
     };
@@ -435,6 +455,61 @@ const PurchaseFormModal: React.FC<{
         };
     }, [items]);
 
+    const submittedRef = useRef(false);
+    const draftSnapshotRef = useRef<PurchaseDraft | null>(null);
+
+    const formValues = watch();
+    const hasDraftContent =
+        isFormDirty ||
+        items.length > 0 ||
+        supplierSearch.trim().length > 0 ||
+        (formValues.supplierInvoiceNumber ?? '').trim().length > 0 ||
+        (formValues.notes ?? '').trim().length > 0;
+    const isDirty = isEdit
+        ? isFormDirty || items !== existingPurchase?.items || invoiceImage !== existingPurchase?.invoiceImage
+        : hasDraftContent || Boolean(invoiceImage);
+
+    // Snapshot for the unmount/pagehide flush below.
+    draftSnapshotRef.current = !isEdit && hasDraftContent
+        ? {
+            savedAt: new Date().toISOString(),
+            formData: {
+                ...formValues,
+                status: purchaseStatus,
+                notes: formValues.notes ?? '',
+                paidAmount: Number(formValues.paidAmount) || 0,
+            },
+            supplierSearch,
+            items,
+            mobileSerialPool,
+        }
+        : null;
+
+    useEffect(() => {
+        if (isEdit) return;
+        const flush = () => {
+            if (submittedRef.current) return;
+            if (draftSnapshotRef.current) {
+                savePurchaseDraft({
+                    ...draftSnapshotRef.current,
+                    savedAt: new Date().toISOString(),
+                });
+            }
+        };
+        const id = window.setInterval(flush, 15000);
+        const onVis = () => {
+            if (document.visibilityState === 'hidden') flush();
+        };
+        window.addEventListener('pagehide', flush);
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            window.clearInterval(id);
+            window.removeEventListener('pagehide', flush);
+            document.removeEventListener('visibilitychange', onVis);
+            flush();
+        };
+    }, [isEdit]);
+
     useEffect(() => {
         if (watchedPaymentStatus === 'Paid') {
             const next = String(totals.total);
@@ -490,6 +565,9 @@ const PurchaseFormModal: React.FC<{
             invoiceImage,
         };
 
+        submittedRef.current = true;
+        // Editing a saved bill must not discard an unrelated new-bill draft.
+        if (!isEdit) clearPurchaseDraft();
         if (isEdit && existingPurchase && onUpdate) {
             onUpdate({ ...payload, id: existingPurchase.id });
         } else {
@@ -522,7 +600,16 @@ const PurchaseFormModal: React.FC<{
     const activeFirm = config.firms.find(f => f.id === watchedFirmId);
 
     return (
-        <Modal onClose={onClose} size="xl" ariaLabel={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'}>
+        <Modal
+            onClose={onClose}
+            size="xl"
+            ariaLabel={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'}
+            isDirty={isDirty}
+            dirtyTitle={isEdit ? 'Discard Purchase Changes?' : 'Close Unfinished Purchase?'}
+            dirtyMessage={isEdit
+                ? 'Your changes to this purchase bill have not been saved. Closing will discard them.'
+                : 'This purchase bill has not been saved. Your entries will be kept as a draft so you can resume later (except the invoice photo).'}
+        >
                 <ModalHeader title={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'} onClose={onClose} />
                 
                 <form onSubmit={handleSubmit} noValidate className="flex flex-col flex-1 min-h-0">
@@ -548,7 +635,7 @@ const PurchaseFormModal: React.FC<{
                                         onChange={(e) => {
                                             setSupplierSearch(e.target.value);
                                             setShowSupplierDropdown(true);
-                                            if (watchedSupplierId) setValue('supplierId', '', { shouldValidate: true });
+                                            if (watchedSupplierId) setValue('supplierId', '', { shouldDirty: true, shouldValidate: true });
                                         }}
                                         onFocus={() => setShowSupplierDropdown(true)}
                                         onBlur={() => setTimeout(() => setShowSupplierDropdown(false), 200)}
@@ -965,7 +1052,7 @@ const PurchaseFormModal: React.FC<{
                 </main>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} />
                         <button type="submit" className="btn-primary">{isEdit ? 'Update Purchase' : 'Save Purchase'}</button>
                     </div>
                 </ModalFooter>
@@ -1002,6 +1089,8 @@ export const PurchasePage: React.FC = () => {
     const advancedBackupRef = useRef<HTMLDivElement>(null);
     const advancedBackupMenuId = useId();
     const [isModalOpen, setModalOpen] = useState(false);
+    const [pendingDraftPrompt, setPendingDraftPrompt] = useState(false);
+    const [restoreDraft, setRestoreDraft] = useState(false);
     const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
     const [purchaseToDelete, setPurchaseToDelete] = useState<Purchase | null>(null);
     const [uploadToDelete, setUploadToDelete] = useState<PurchaseInvoiceUpload | null>(null);
@@ -1074,12 +1163,22 @@ export const PurchasePage: React.FC = () => {
         return filteredPurchases.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredPurchases, currentPage, itemsPerPage]);
 
-    const openNewPurchase = useCallback((upload?: PurchaseInvoiceUpload | null, prefill?: PurchaseOcrPrefill | null) => {
+    const openNewPurchase = useCallback((upload?: PurchaseInvoiceUpload | null, prefill?: PurchaseOcrPrefill | null, fromDraft = false) => {
         setEditingPurchase(null);
         setPendingUpload(upload ?? null);
         setOcrPrefill(prefill ?? null);
+        setRestoreDraft(fromDraft);
+        if (!fromDraft && !upload && !prefill) clearPurchaseDraft();
         setModalOpen(true);
     }, []);
+
+    const tryOpenNewPurchase = useCallback(() => {
+        if (hasPurchaseDraft()) {
+            setPendingDraftPrompt(true);
+        } else {
+            openNewPurchase(null, null, false);
+        }
+    }, [openNewPurchase]);
 
     useEffect(() => {
         const { open, uploadId } = consumeOpenPurchaseRequest();
@@ -1087,17 +1186,18 @@ export const PurchasePage: React.FC = () => {
         if (uploadId) {
             const upload = purchaseInvoiceQueue.find(u => u.id === uploadId);
             if (upload) openNewPurchase(upload);
-            else openNewPurchase(null);
+            else tryOpenNewPurchase();
         } else {
-            openNewPurchase(null);
+            tryOpenNewPurchase();
         }
-    }, [openNewPurchase, purchaseInvoiceQueue]);
+    }, [openNewPurchase, tryOpenNewPurchase, purchaseInvoiceQueue]);
 
     const handleCloseModal = () => {
         setModalOpen(false);
         setEditingPurchase(null);
         setPendingUpload(null);
         setOcrPrefill(null);
+        setRestoreDraft(false);
     };
 
     const handleScanWithAI = async (upload: PurchaseInvoiceUpload) => {
@@ -1257,7 +1357,7 @@ export const PurchasePage: React.FC = () => {
                             </div>
                         )}
                     </div>
-                    <button onClick={() => openNewPurchase(null)} className="btn-primary">
+                    <button onClick={tryOpenNewPurchase} className="btn-primary">
                         <IconPlus className="h-4 w-4" /> New Purchase Bill
                     </button>
                 </div>
@@ -1331,7 +1431,7 @@ export const PurchasePage: React.FC = () => {
             )}
 
             {purchases.length === 0 ? (
-                <EmptyState icon={<IconShoppingBag />} title="No Purchases Recorded" message="Start recording your vendor bills to track Input GST and Accounts Payable." action={{label: 'Record First Purchase', onClick: () => setModalOpen(true)}} />
+                <EmptyState icon={<IconShoppingBag />} title="No Purchases Recorded" message="Start recording your vendor bills to track Input GST and Accounts Payable." action={{label: 'Record First Purchase', onClick: tryOpenNewPurchase}} />
             ) : (
                 <div className="card-section space-y-4">
                     <div className="flex flex-col md:flex-row flex-wrap gap-3 p-4 pb-0">
@@ -1478,6 +1578,27 @@ export const PurchasePage: React.FC = () => {
                     } : undefined}
                     ocrPrefill={ocrPrefill}
                     aiEnabled={aiEnabled}
+                    restoreDraft={restoreDraft}
+                />
+            )}
+
+            {pendingDraftPrompt && (
+                <ConfirmationModal
+                    title="Resume Unfinished Purchase?"
+                    message="You have an unfinished purchase draft. Resume where you left off or start fresh?"
+                    variant="default"
+                    confirmText="Resume Draft"
+                    cancelText="Start Fresh"
+                    onConfirm={() => {
+                        setPendingDraftPrompt(false);
+                        openNewPurchase(null, null, true);
+                    }}
+                    onCancel={() => {
+                        clearPurchaseDraft();
+                        setPendingDraftPrompt(false);
+                        openNewPurchase(null, null, false);
+                    }}
+                    onDismiss={() => setPendingDraftPrompt(false)}
                 />
             )}
 

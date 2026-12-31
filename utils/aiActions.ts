@@ -1,5 +1,6 @@
 import type {
     AiChatAction,
+    CustomerMaster,
     Expense,
     Page,
     PaymentVoucher,
@@ -31,6 +32,7 @@ export interface AiActionDeps {
     onNavigate: (page: Page) => void;
     defaultFirmId: string;
     suppliers: Supplier[];
+    customers?: CustomerMaster[];
     transactions: Transaction[];
     addExpense: (expense: Omit<Expense, 'id'>) => void;
     addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => void;
@@ -45,6 +47,7 @@ export function resolveParty(
     partyName: string,
     suppliers: Supplier[],
     transactions: Transaction[],
+    masterCustomers: CustomerMaster[] = [],
 ): ResolvedParty | null {
     const query = normalizeName(partyName);
     if (!query) return null;
@@ -59,10 +62,19 @@ export function resolveParty(
         return null;
     }
 
+    if (masterCustomers.length > 0) {
+        const exactMaster = masterCustomers.find(c => normalizeName(c.name) === query);
+        if (exactMaster) return { partyId: exactMaster.id, partyName: exactMaster.name };
+        const partialMaster = masterCustomers.find(c =>
+            normalizeName(c.name).includes(query) || query.includes(normalizeName(c.name)),
+        );
+        if (partialMaster) return { partyId: partialMaster.id, partyName: partialMaster.name };
+    }
+
     const customers = new Map<string, { name: string; phone: string }>();
     transactions.forEach(t => {
         if (t.customerName && t.customerName !== 'Walk-in') {
-            const id = `${t.customerName}|${t.customerPhone || ''}`;
+            const id = t.customerId || `${t.customerName}|${t.customerPhone || ''}`;
             if (!customers.has(id)) {
                 customers.set(id, { name: t.customerName, phone: t.customerPhone || '' });
             }
@@ -173,7 +185,7 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
             return { ok: true };
 
         case 'add_payment_voucher': {
-            const party = resolveParty(action.partyType, action.partyName, suppliers, transactions);
+            const party = resolveParty(action.partyType, action.partyName, suppliers, transactions, deps.customers ?? []);
             if (!party) {
                 return { ok: false, needsPartyResolution: true, message: `Could not find ${action.partyType.toLowerCase()} "${action.partyName}".` };
             }
@@ -204,12 +216,17 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
 
         case 'open_sale':
             if (action.customerName) {
+                const matched = resolveParty('Customer', action.customerName, suppliers, transactions, deps.customers ?? []);
+                const matchedMaster = matched ? (deps.customers ?? []).find(c => c.id === matched.partyId) : undefined;
                 requestSaleCustomerPrefill({
-                    customerName: action.customerName,
-                    customerPhone: action.customerPhone || '',
-                    vehicleNumber: action.vehicleNumber,
-                    vehicleModel: action.vehicleModel,
-                    saleCategory: action.saleCategory,
+                    customerId: matchedMaster?.id,
+                    customerName: matchedMaster?.name ?? action.customerName,
+                    customerPhone: matchedMaster?.phone || action.customerPhone || '',
+                    customerGst: matchedMaster?.gstin,
+                    billingAddress: matchedMaster?.address,
+                    vehicleNumber: action.vehicleNumber ?? matchedMaster?.vehicleNumber,
+                    vehicleModel: action.vehicleModel ?? matchedMaster?.vehicleModel,
+                    saleCategory: action.saleCategory ?? matchedMaster?.saleCategory,
                 });
             }
             requestOpenSale();

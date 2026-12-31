@@ -1,19 +1,26 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { Customer, ServiceJob } from '../types.ts';
+import { useMasterData } from '../context/MasterDataContext.tsx';
+import { Customer, Page } from '../types.ts';
 import { CustomerDetailModal } from './CustomerDetailModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { EmptyState } from './EmptyState.tsx';
+import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { IconCustomers } from './icons.tsx';
+import { useToast } from '../context/ToastContext.tsx';
+import { IconCustomers, IconPlus } from './icons.tsx';
+import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
+import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
+import { computeCustomerFinancials } from '../utils/customerStats.ts';
+import { legacyCustomerKey, normalizeCustomerPhone } from '../utils/customerMigration.ts';
 
 // A simple card for displaying customer info
 const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ customer, onClick }) => {
     const { defaultFirm, config } = useConfig();
     const tiers = config.preferences.loyaltyProgram.tiers;
-    
+
     let badge = null;
     if (customer.totalSpent >= tiers.platinum) {
         badge = <span className="badge badge-purple">Platinum</span>;
@@ -22,6 +29,10 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
     } else {
         badge = <span className="badge bg-bg-tertiary text-text-muted border border-border-color">Silver</span>;
     }
+
+    const lastSeenLabel = customer.lastSeen && !Number.isNaN(new Date(customer.lastSeen).getTime())
+        ? new Date(customer.lastSeen).toLocaleDateString()
+        : 'New';
 
     return (
         <div
@@ -40,21 +51,30 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
         >
             <div className="absolute top-0 right-0 p-2 flex items-center gap-1">
                 <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-status-blue-bg text-status-blue-text border border-status-blue-text/20">
-                     {customer.loyaltyPoints} Pts
+                    {customer.loyaltyPoints} Pts
                 </span>
                 {badge}
             </div>
             <div className="flex justify-between items-start mt-4">
                 <div>
                     <h3 className="font-bold text-text-primary group-hover:text-brand-red transition-colors">{customer.name}</h3>
-                    <p className="text-xs text-text-muted mt-0.5">Last seen: {new Date(customer.lastSeen).toLocaleDateString()}</p>
+                    <p className="text-xs text-text-muted mt-0.5">
+                        {customer.transactionIds.length > 0 || customer.serviceJobIds.length > 0
+                            ? `Last seen: ${lastSeenLabel}`
+                            : `Added: ${lastSeenLabel}`}
+                    </p>
                 </div>
             </div>
             <p className="text-sm text-text-secondary mt-2 font-mono">
                 {customer.phone ? (
                     <a href={`tel:${customer.phone}`} onClick={e => e.stopPropagation()} className="hover:text-brand-red">{customer.phone}</a>
-                ) : '—'}
+                ) : 'No phone'}
             </p>
+            {(customer.gstin || customer.vehicleNumber) && (
+                <p className="text-xs text-text-muted mt-1 truncate">
+                    {[customer.gstin ? `GST: ${customer.gstin}` : null, customer.vehicleModel, customer.vehicleNumber].filter(Boolean).join(' · ')}
+                </p>
+            )}
             <div className="flex justify-between items-end mt-4 pt-3 border-t border-border-color/50">
                 <div>
                     <p className="text-xs text-text-muted">Total Spent</p>
@@ -66,7 +86,7 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
                         <p className="font-semibold text-negative">{defaultFirm?.financials.currencySymbol || '₹'}{customer.totalDue.toLocaleString('en-IN')}</p>
                     </div>
                 ) : customer.totalDue < 0 && (
-                     <div>
+                    <div>
                         <p className="text-xs text-text-muted text-right">Advance/Credit</p>
                         <p className="font-semibold text-positive">{defaultFirm?.financials.currencySymbol || '₹'}{Math.abs(customer.totalDue).toLocaleString('en-IN')}</p>
                     </div>
@@ -76,123 +96,339 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
     );
 };
 
-import { Page } from '../types.ts';
-import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
-import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
-import { computeCustomerFinancials } from '../utils/customerStats.ts';
+const AddCustomerModal: React.FC<{
+    onClose: () => void;
+    onCreated: (customerId: string) => void;
+}> = ({ onClose, onCreated }) => {
+    const { addCustomer, customers } = useMasterData();
+    const { config } = useConfig();
+    const { addToast } = useToast();
+    const saleCategories = config.preferences.saleCategories ?? [];
+
+    const [name, setName] = useState('');
+    const [phone, setPhone] = useState('');
+    const [address, setAddress] = useState('');
+    const [gstin, setGstin] = useState('');
+    const [vehicleNumber, setVehicleNumber] = useState('');
+    const [vehicleModel, setVehicleModel] = useState('');
+    const [saleCategory, setSaleCategory] = useState('');
+    const [creditLimit, setCreditLimit] = useState('');
+    const [notes, setNotes] = useState('');
+    const [phoneError, setPhoneError] = useState('');
+
+    const isDirty = Boolean(
+        name.trim() || phone.trim() || address.trim() || gstin.trim() ||
+        vehicleNumber.trim() || vehicleModel.trim() || saleCategory || creditLimit.trim() || notes.trim()
+    );
+
+    const handleSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmedName = name.trim();
+        if (!trimmedName) {
+            addToast('Customer name is required.', 'warning');
+            return;
+        }
+        const normalizedPhone = normalizeCustomerPhone(phone);
+        if (normalizedPhone && !/^\d{10}$/.test(normalizedPhone)) {
+            setPhoneError('Phone number must be 10 digits.');
+            return;
+        }
+        if (normalizedPhone) {
+            const duplicate = customers.find(c => normalizeCustomerPhone(c.phone) === normalizedPhone);
+            if (duplicate) {
+                addToast(`A customer (${duplicate.name}) already uses phone ${normalizedPhone}.`, 'warning');
+                return;
+            }
+        }
+        setPhoneError('');
+        const created = addCustomer({
+            name: trimmedName,
+            phone: normalizedPhone,
+            address: address.trim() || undefined,
+            gstin: gstin.trim().toUpperCase() || undefined,
+            vehicleNumber: vehicleNumber.trim() || undefined,
+            vehicleModel: vehicleModel.trim() || undefined,
+            saleCategory: saleCategory || undefined,
+            creditLimit: creditLimit ? Number(creditLimit) : undefined,
+            notes: notes.trim() || undefined,
+        });
+        onCreated(created.id);
+        onClose();
+    };
+
+    return (
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel="Add New Customer"
+            isDirty={isDirty}
+            dirtyTitle="Discard New Customer?"
+            dirtyMessage="You have entered customer details that have not been saved. Discard them?"
+        >
+            <ModalHeader title="Add Customer" subtitle="Create a master customer profile" onClose={onClose} />
+            <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden">
+                <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-name">
+                                Customer Name <span className="text-red-500">*</span>
+                            </label>
+                            <input
+                                id="new-cust-name"
+                                type="text"
+                                value={name}
+                                onChange={e => setName(e.target.value)}
+                                className="form-input"
+                                placeholder="e.g. Rajesh Kumar"
+                                required
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-phone">
+                                Phone Number (10 digits)
+                            </label>
+                            <input
+                                id="new-cust-phone"
+                                type="tel"
+                                value={phone}
+                                onChange={e => {
+                                    setPhone(e.target.value);
+                                    if (phoneError) setPhoneError('');
+                                }}
+                                className={`form-input ${phoneError ? 'has-error' : ''}`}
+                                placeholder="Optional 10-digit mobile"
+                                maxLength={15}
+                            />
+                            {phoneError && <p className="text-xs text-red-500 mt-1">{phoneError}</p>}
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-gstin">
+                                GSTIN (Optional)
+                            </label>
+                            <input
+                                id="new-cust-gstin"
+                                type="text"
+                                value={gstin}
+                                onChange={e => setGstin(e.target.value.toUpperCase())}
+                                className="form-input uppercase"
+                                placeholder="15-character GSTIN"
+                                maxLength={15}
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-credit">
+                                Credit Limit (₹)
+                            </label>
+                            <input
+                                id="new-cust-credit"
+                                type="number"
+                                min="0"
+                                value={creditLimit}
+                                onChange={e => setCreditLimit(e.target.value)}
+                                className="form-input"
+                                placeholder="Leave empty for no limit"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-address">
+                            Billing Address
+                        </label>
+                        <textarea
+                            id="new-cust-address"
+                            value={address}
+                            onChange={e => setAddress(e.target.value)}
+                            className="form-input"
+                            rows={2}
+                            placeholder="Street, locality, city..."
+                        />
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-cat">
+                                Default Category
+                            </label>
+                            <select
+                                id="new-cust-cat"
+                                value={saleCategory}
+                                onChange={e => setSaleCategory(e.target.value)}
+                                className="form-input"
+                            >
+                                <option value="">Select Category</option>
+                                {saleCategories.map(cat => (
+                                    <option key={cat} value={cat}>{cat}</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-vno">
+                                Vehicle / Equipment No.
+                            </label>
+                            <input
+                                id="new-cust-vno"
+                                type="text"
+                                value={vehicleNumber}
+                                onChange={e => setVehicleNumber(e.target.value)}
+                                className="form-input"
+                                placeholder="e.g. DL-01-AB-1234"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-vmodel">
+                                Vehicle / Model
+                            </label>
+                            <input
+                                id="new-cust-vmodel"
+                                type="text"
+                                value={vehicleModel}
+                                onChange={e => setVehicleModel(e.target.value)}
+                                className="form-input"
+                                placeholder="e.g. Maruti Swift"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-notes">
+                            Notes
+                        </label>
+                        <textarea
+                            id="new-cust-notes"
+                            value={notes}
+                            onChange={e => setNotes(e.target.value)}
+                            className="form-input"
+                            rows={2}
+                            placeholder="Internal notes about this customer..."
+                        />
+                    </div>
+                </div>
+                <ModalFooter>
+                    <div className="flex gap-3 ml-auto">
+                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <button type="submit" className="btn-primary">Save Customer</button>
+                    </div>
+                </ModalFooter>
+            </form>
+        </Modal>
+    );
+};
 
 export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
     const { transactions, serviceJobs, warrantyLogs, paymentVouchers } = useAppData();
+    const { customers: masterCustomers } = useMasterData();
     const { config } = useConfig();
     const [searchQuery, setSearchQuery] = useState('');
-    const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+    const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+    const [isAddModalOpen, setAddModalOpen] = useState(false);
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(25);
 
     const customers = useMemo<Customer[]>(() => {
-        const customerMap = new Map<string, Customer>();
         const loyaltySettings = config.preferences.loyaltyProgram;
 
-        // Group transactions per customer, then derive ALL financials through
-        // the shared helper so this page and the sales form can never
-        // disagree (returns reverse spend/due/points; quotations are skipped;
-        // voucher receipts settle dues).
-        const txnsByCustomer = new Map<string, { name: string; phone: string; txns: typeof transactions }>();
+        // Index transactions, service jobs, and vouchers by stable customerId
+        // (with legacy name|phone fallback for any not-yet-linked records).
+        const legacyKeyToMasterId = new Map<string, string>();
+        masterCustomers.forEach(c => {
+            legacyKeyToMasterId.set(legacyCustomerKey(c.name, c.phone), c.id);
+        });
+
+        const txnsByCustomerId = new Map<string, typeof transactions>();
         transactions.forEach(t => {
-            const name = t.customerName;
-            const phone = t.customerPhone;
-            if (!name || name === 'Walk-in' || !phone) return;
-            const id = `${name.toLowerCase().trim()}|${phone.trim()}`;
-            const entry = txnsByCustomer.get(id) || { name, phone: phone.trim(), txns: [] };
-            entry.txns.push(t);
-            txnsByCustomer.set(id, entry);
+            const cid = t.customerId || legacyKeyToMasterId.get(legacyCustomerKey(t.customerName, t.customerPhone));
+            if (!cid) return;
+            const list = txnsByCustomerId.get(cid) || [];
+            list.push(t);
+            txnsByCustomerId.set(cid, list);
         });
 
-        txnsByCustomer.forEach((entry, id) => {
-            const financials = computeCustomerFinancials(entry.txns, [], loyaltySettings);
-
-            const existing = customerMap.get(id) || {
-                id, name: entry.name, phone: entry.phone,
-                totalSpent: 0, totalDue: 0, loyaltyPoints: 0,
-                firstSeen: entry.txns[0].date, lastSeen: entry.txns[0].date,
-                transactionIds: [], serviceJobIds: []
-            };
-
-            existing.totalSpent += financials.totalSpent;
-            existing.totalDue += financials.totalDue;
-            existing.loyaltyPoints += financials.loyaltyPoints;
-
-            entry.txns.forEach(t => {
-                if (new Date(t.date) < new Date(existing.firstSeen)) existing.firstSeen = t.date;
-                if (new Date(t.date) > new Date(existing.lastSeen)) existing.lastSeen = t.date;
-                if (!existing.transactionIds.includes(t.id)) existing.transactionIds.push(t.id);
-            });
-
-            customerMap.set(id, existing);
+        const jobsByCustomerId = new Map<string, typeof serviceJobs>();
+        serviceJobs.forEach(j => {
+            const cid = j.customerId || legacyKeyToMasterId.get(legacyCustomerKey(j.customerName, j.customerPhone));
+            if (!cid) return;
+            const list = jobsByCustomerId.get(cid) || [];
+            list.push(j);
+            jobsByCustomerId.set(cid, list);
         });
 
-        const processService = (j: ServiceJob) => {
-             const name = j.customerName;
-             const phone = j.customerPhone;
-             if (!name || !phone) return;
-             const id = `${name.toLowerCase().trim()}|${phone.trim()}`;
-             
-             const existing: Customer = customerMap.get(id) || {
-                 id, name, phone, 
-                 totalSpent: 0, totalDue: 0, loyaltyPoints: 0,
-                 firstSeen: j.receivedDate, lastSeen: j.receivedDate,
-                 transactionIds: [], serviceJobIds: []
-             };
-
-             const jobSpent = j.chargeAmount || 0;
-             existing.totalSpent += jobSpent;
-             
-             // Optional: Earn points on service? Let's say yes for simplicity if program enabled
-             if (loyaltySettings.enabled && loyaltySettings.earnRate > 0) {
-                 const pointsEarned = Math.floor(jobSpent / loyaltySettings.earnRate);
-                 existing.loyaltyPoints += pointsEarned;
-             }
-
-             if (new Date(j.receivedDate) < new Date(existing.firstSeen)) existing.firstSeen = j.receivedDate;
-             if (new Date(j.receivedDate) > new Date(existing.lastSeen)) existing.lastSeen = j.receivedDate;
-             if (!existing.serviceJobIds.includes(j.id)) existing.serviceJobIds.push(j.id);
-
-             customerMap.set(id, existing);
-        };
-
-        serviceJobs.forEach(j => processService(j));
-        
-        // 2. Process Banking Vouchers (Standalone Receipts)
-        // These reduce total due (Credit the customer ledger)
+        const vouchersByCustomerId = new Map<string, typeof paymentVouchers>();
         paymentVouchers.forEach(v => {
-            if (v.partyType === 'Customer' && v.partyId) {
-                // partyId for customers is "Name|Phone"
-                const customer = customerMap.get(v.partyId);
-                if (customer) {
-                    if (v.type === 'Receipt') {
-                        customer.totalDue -= v.amount; // Customer paid us, due decreases
-                    } else if (v.type === 'Payment') {
-                        customer.totalDue += v.amount; // We refunded customer? (Rare but possible)
-                    }
-                }
-            }
+            if (v.partyType !== 'Customer' || !v.partyId) return;
+            const cid = masterCustomers.some(c => c.id === v.partyId)
+                ? v.partyId
+                : legacyKeyToMasterId.get(v.partyId.toLowerCase());
+            if (!cid) return;
+            const list = vouchersByCustomerId.get(cid) || [];
+            list.push(v);
+            vouchersByCustomerId.set(cid, list);
         });
-        
-        // Ensure points don't go below zero (due to data anomalies or deleted transactions)
-        for (const customer of customerMap.values()) {
-            customer.loyaltyPoints = Math.max(0, customer.loyaltyPoints);
-        }
 
-        return Array.from(customerMap.values()).sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
+        return masterCustomers
+            .map<Customer>(master => {
+                const custTxns = txnsByCustomerId.get(master.id) || [];
+                const custJobs = jobsByCustomerId.get(master.id) || [];
+                const custVouchers = vouchersByCustomerId.get(master.id) || [];
 
-    }, [transactions, serviceJobs, config.preferences.loyaltyProgram, paymentVouchers]);
-    
+                const financials = computeCustomerFinancials(custTxns, custVouchers, loyaltySettings);
+
+                let totalSpent = financials.totalSpent;
+                let loyaltyPoints = financials.loyaltyPoints;
+                let firstSeen = master.createdAt || new Date().toISOString();
+                let lastSeen = master.updatedAt || master.createdAt || new Date().toISOString();
+
+                const transactionIds: string[] = [];
+                custTxns.forEach(t => {
+                    if (new Date(t.date) < new Date(firstSeen)) firstSeen = t.date;
+                    if (new Date(t.date) > new Date(lastSeen)) lastSeen = t.date;
+                    if (!transactionIds.includes(t.id)) transactionIds.push(t.id);
+                });
+
+                const serviceJobIds: string[] = [];
+                custJobs.forEach(j => {
+                    const jobSpent = j.chargeAmount || 0;
+                    totalSpent += jobSpent;
+                    if (loyaltySettings.enabled && loyaltySettings.earnRate > 0) {
+                        loyaltyPoints += Math.floor(jobSpent / loyaltySettings.earnRate);
+                    }
+                    if (new Date(j.receivedDate) < new Date(firstSeen)) firstSeen = j.receivedDate;
+                    if (new Date(j.receivedDate) > new Date(lastSeen)) lastSeen = j.receivedDate;
+                    if (!serviceJobIds.includes(j.id)) serviceJobIds.push(j.id);
+                });
+
+                return {
+                    ...master,
+                    totalSpent,
+                    totalDue: financials.totalDue,
+                    loyaltyPoints: Math.max(0, loyaltyPoints),
+                    firstSeen,
+                    lastSeen,
+                    transactionIds,
+                    serviceJobIds,
+                };
+            })
+            .sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
+    }, [masterCustomers, transactions, serviceJobs, paymentVouchers, config.preferences.loyaltyProgram]);
+
+    const selectedCustomer = useMemo(
+        () => (selectedCustomerId ? customers.find(c => c.id === selectedCustomerId) ?? null : null),
+        [customers, selectedCustomerId]
+    );
+
     const filteredCustomers = useMemo(() => {
-        if (!searchQuery) return customers;
-        const lowerQuery = searchQuery.toLowerCase();
-        return customers.filter(c => 
-            c.name.toLowerCase().includes(lowerQuery) || 
-            c.phone.includes(lowerQuery)
+        if (!searchQuery.trim()) return customers;
+        const lowerQuery = searchQuery.toLowerCase().trim();
+        return customers.filter(c =>
+            c.name.toLowerCase().includes(lowerQuery) ||
+            (c.phone && c.phone.includes(lowerQuery)) ||
+            (c.gstin && c.gstin.toLowerCase().includes(lowerQuery)) ||
+            (c.vehicleNumber && c.vehicleNumber.toLowerCase().includes(lowerQuery)) ||
+            (c.vehicleModel && c.vehicleModel.toLowerCase().includes(lowerQuery)) ||
+            (c.address && c.address.toLowerCase().includes(lowerQuery))
         );
     }, [customers, searchQuery]);
 
@@ -214,32 +450,55 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
     }, [filteredCustomers, currentPage, itemsPerPage]);
 
     const handleStartSale = (customer: Customer) => {
-        requestSaleCustomerPrefill({ customerName: customer.name, customerPhone: customer.phone });
+        requestSaleCustomerPrefill({
+            customerId: customer.id,
+            customerName: customer.name,
+            customerPhone: customer.phone,
+            customerGst: customer.gstin,
+            billingAddress: customer.address,
+            vehicleNumber: customer.vehicleNumber,
+            vehicleModel: customer.vehicleModel,
+            saleCategory: customer.saleCategory,
+        });
         requestOpenSale();
-        setSelectedCustomer(null);
+        setSelectedCustomerId(null);
         onNavigate?.('Sales');
     };
 
     return (
         <div className="page-shell">
-            <PageHeader title="Customers" subtitle="View loyalty status, dues, and contact details">
-                <SearchInput
-                    value={searchQuery}
-                    onChange={setSearchQuery}
-                    placeholder="Search by name or phone..."
-                />
+            <PageHeader title="Customers" subtitle="Manage customer profiles, loyalty status, dues, and history">
+                <div className="flex items-center gap-2 flex-wrap">
+                    <SearchInput
+                        value={searchQuery}
+                        onChange={setSearchQuery}
+                        placeholder="Search by name, phone, GSTIN, vehicle..."
+                    />
+                    <button
+                        type="button"
+                        onClick={() => setAddModalOpen(true)}
+                        className="btn-primary flex-shrink-0"
+                    >
+                        <IconPlus className="h-4 w-4" /> Add Customer
+                    </button>
+                </div>
             </PageHeader>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {paginatedCustomers.map(customer => (
-                    <CustomerCard key={customer.id} customer={customer} onClick={() => setSelectedCustomer(customer)} />
+                    <CustomerCard
+                        key={customer.id}
+                        customer={customer}
+                        onClick={() => setSelectedCustomerId(customer.id)}
+                    />
                 ))}
                 {filteredCustomers.length === 0 && (
                     <div className="col-span-full">
                         <EmptyState
                             icon={<IconCustomers />}
                             title={searchQuery ? 'No Customers Found' : 'No Customers Yet'}
-                            message={searchQuery ? 'Try a different name or phone number.' : 'Customers appear here after their first sale or service job.'}
+                            message={searchQuery ? 'Try a different name, phone, GSTIN, or vehicle number.' : 'Add your first customer profile or record a sale.'}
+                            action={!searchQuery ? { label: 'Add Customer', onClick: () => setAddModalOpen(true) } : undefined}
                         />
                     </div>
                 )}
@@ -253,14 +512,29 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                 onItemsPerPageChange={setItemsPerPage}
             />
 
+            {isAddModalOpen && (
+                <AddCustomerModal
+                    onClose={() => setAddModalOpen(false)}
+                    onCreated={(id) => setSelectedCustomerId(id)}
+                />
+            )}
+
             {selectedCustomer && (
-                <CustomerDetailModal 
-                    customer={selectedCustomer} 
+                <CustomerDetailModal
+                    customer={selectedCustomer}
                     transactions={transactions.filter(t => selectedCustomer.transactionIds.includes(t.id))}
                     serviceJobs={serviceJobs.filter(j => selectedCustomer.serviceJobIds.includes(j.id))}
-                    warrantyLogs={warrantyLogs.filter(w => w.customerPhone === selectedCustomer.phone && w.customerName === selectedCustomer.name)}
-                    paymentVouchers={paymentVouchers.filter(v => v.partyType === 'Customer' && v.partyId === selectedCustomer.id)}
-                    onClose={() => setSelectedCustomer(null)}
+                    warrantyLogs={warrantyLogs.filter(w =>
+                        w.customerId === selectedCustomer.id ||
+                        (!w.customerId && w.customerPhone === selectedCustomer.phone && w.customerName === selectedCustomer.name)
+                    )}
+                    paymentVouchers={paymentVouchers.filter(v =>
+                        v.partyType === 'Customer' && (
+                            v.partyId === selectedCustomer.id ||
+                            v.partyId === legacyCustomerKey(selectedCustomer.name, selectedCustomer.phone)
+                        )
+                    )}
+                    onClose={() => setSelectedCustomerId(null)}
                     onStartSale={onNavigate ? handleStartSale : undefined}
                 />
             )}

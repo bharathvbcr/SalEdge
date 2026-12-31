@@ -2,7 +2,7 @@
 const LEGACY_KEYS = [
     'inventory', 'scrapInventory', 'serviceJobs', 'transactions', 'warrantyLogs',
     'expenses', 'inventoryLogs', 'purchases', 'paymentVouchers', 'auditLogs',
-    'productTypes', 'suppliers', 'customerProfiles', 'config',
+    'productTypes', 'suppliers', 'customers', 'customerProfiles', 'config',
     'appNotifications', 'notificationSyncKey',
 ] as const;
 

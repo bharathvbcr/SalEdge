@@ -3,9 +3,10 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ServiceJob } from '../types.ts';
 import { IconShieldCheck } from './icons.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { FormField, FormInput, FormSelect, FormTextarea } from './FormField.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
+import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
 import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts';
 import { serviceJobFormSchema, ServiceJobFormValues } from '../utils/formSchemas.ts';
@@ -17,6 +18,7 @@ interface AddServiceJobModalProps {
 
 export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose, onAdd }) => {
     const { transactions, warrantyLogs } = useAppData();
+    const { customers, ensureCustomer } = useMasterData();
     const { t, subtitle } = useTerminology();
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -28,11 +30,13 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         handleSubmit,
         watch,
         setValue,
-        formState: { errors },
+        getValues,
+        formState: { errors, isDirty },
     } = useForm<ServiceJobFormValues>({
         resolver: zodResolver(serviceJobFormSchema),
         mode: 'onBlur',
         defaultValues: {
+            customerId: '',
             customerName: '',
             customerPhone: '',
             vehicleDetails: '',
@@ -48,7 +52,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     });
 
     const isWarrantyClaim = watch('isWarrantyClaim');
-    const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
+    const customerIndex = useMemo(() => buildCustomerIndex(transactions, customers), [transactions, customers]);
 
     // Auto-search effect
     useEffect(() => {
@@ -66,9 +70,9 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
 
         const matchedCustomers = searchCustomers(customerIndex, searchQuery).map(c => ({
             type: 'customer' as const,
-            key: `${c.name}|${c.phone}`,
+            key: c.id || `${c.name}|${c.phone}`,
             data: c,
-            label: `${c.name} (${c.phone})`,
+            label: c.phone ? `${c.name} (${c.phone})` : c.name,
         }));
 
         setSearchResults([...matchedWarranties, ...matchedCustomers]);
@@ -78,10 +82,11 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     const handleSelectResult = (result: any) => {
         if (result.type === 'warranty') {
             const w = result.data;
-            setValue('customerName', w.customerName, { shouldValidate: true });
-            setValue('customerPhone', w.customerPhone, { shouldValidate: true });
+            setValue('customerId', w.customerId ?? '');
+            setValue('customerName', w.customerName, { shouldValidate: true, shouldDirty: true });
+            setValue('customerPhone', w.customerPhone, { shouldValidate: true, shouldDirty: true });
             setValue('vehicleDetails', '');
-            setValue('issueDescription', `Issue with ${w.productName} (SN: ${w.serialNumber})`, { shouldValidate: true });
+            setValue('issueDescription', `Issue with ${w.productName} (SN: ${w.serialNumber})`, { shouldValidate: true, shouldDirty: true });
             setValue('isWarrantyClaim', true);
             setValue('warrantyCompany', w.productName.split(' ')[0]);
 
@@ -98,8 +103,9 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             }
         } else if (result.type === 'customer') {
             const t = result.data;
-            setValue('customerName', t.name ?? t.customerName, { shouldValidate: true });
-            setValue('customerPhone', t.phone ?? t.customerPhone ?? '', { shouldValidate: true });
+            setValue('customerId', t.id ?? '');
+            setValue('customerName', t.name ?? t.customerName, { shouldValidate: true, shouldDirty: true });
+            setValue('customerPhone', t.phone ?? t.customerPhone ?? '', { shouldValidate: true, shouldDirty: true });
             setValue(
                 'vehicleDetails',
                 `${t.saleCategory ? `[${t.saleCategory}] ` : ''}${t.vehicleModel || ''} ${t.vehicleNo || t.vehicleNumber || ''}`.trim()
@@ -108,6 +114,13 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         }
         setShowDropdown(false);
         setSearchQuery('');
+    };
+
+    // Editing the number means a different customer, unless we are filling in a
+    // number for a selected customer who had none on file.
+    const handlePhoneChange = () => {
+        const linked = customers.find(c => c.id === getValues('customerId'));
+        if (linked?.phone) setValue('customerId', '');
     };
 
     const onValid = (values: ServiceJobFormValues) => {
@@ -122,6 +135,8 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             loanerItemDetails: values.loanerItemDetails.trim(),
             loanerStatus: values.loanerStatus,
         };
+        const customerId = values.customerId || ensureCustomer({ name: jobData.customerName, phone: jobData.customerPhone });
+        if (customerId) jobData.customerId = customerId;
         if (!jobData.loanerItemDetails) {
             delete jobData.loanerStatus;
         }
@@ -138,7 +153,14 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     };
 
     return (
-        <Modal onClose={onClose} size="lg" ariaLabel="Add New Service Job">
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel="Add New Service Job"
+            isDirty={isDirty}
+            dirtyTitle="Discard Service Job?"
+            dirtyMessage="You have entered service job details. Closing will discard them."
+        >
             <ModalHeader title="Add New Service Job" onClose={onClose} />
 
             <div className="p-6 pb-0 relative">
@@ -178,10 +200,10 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             <form onSubmit={handleSubmit(onValid)} className="p-6" noValidate>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <FormField label="Customer Name" required error={errors.customerName?.message}>
-                        <FormInput type="text" {...register('customerName')} className="form-input" />
+                        <FormInput type="text" {...register('customerName', { onChange: () => setValue('customerId', '') })} className="form-input" />
                     </FormField>
                     <FormField label="Customer Phone" required error={errors.customerPhone?.message}>
-                        <FormInput type="tel" {...register('customerPhone')} placeholder="10-digit mobile" maxLength={10} className="form-input" />
+                        <FormInput type="tel" {...register('customerPhone', { onChange: handlePhoneChange })} placeholder="10-digit mobile" maxLength={10} className="form-input" />
                     </FormField>
                     <FormField label="Vehicle Details" className="md:col-span-2" error={errors.vehicleDetails?.message}>
                         <FormInput type="text" {...register('vehicleDetails')} placeholder="e.g., Maruti Swift (DL-5C-1234)" className="form-input" />
@@ -231,7 +253,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                 </div>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} />
                         <button type="submit" className="btn-primary">Add Job</button>
                     </div>
                 </ModalFooter>

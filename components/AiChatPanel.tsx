@@ -31,7 +31,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
     const { userRole } = useAuth();
     const { config } = useConfig();
     const { transactions, expenses, purchases, inventory, paymentVouchers, addExpense, addPaymentVoucher } = useAppData();
-    const { productTypes, suppliers } = useMasterData();
+    const { productTypes, suppliers, customers } = useMasterData();
     const aiSettings = config.preferences.aiSettings;
 
     const [isOpen, setIsOpen] = useState(false);
@@ -78,19 +78,20 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
         onNavigate,
         defaultFirmId: config.preferences.defaultFirmId,
         suppliers,
+        customers,
         transactions,
         addExpense,
         addPaymentVoucher,
-    }), [onNavigate, config.preferences.defaultFirmId, suppliers, transactions, addExpense, addPaymentVoucher]);
+    }), [onNavigate, config.preferences.defaultFirmId, suppliers, customers, transactions, addExpense, addPaymentVoucher]);
 
     const getActionWarning = useCallback((action: AiChatAction): string | undefined => {
         if (action.type !== 'add_payment_voucher') return undefined;
-        const party = resolveParty(action.partyType, action.partyName, suppliers, transactions);
+        const party = resolveParty(action.partyType, action.partyName, suppliers, transactions, customers);
         if (!party) {
             return `Could not match ${action.partyType.toLowerCase()} "${action.partyName}". Confirm opens Banking to pick the party.`;
         }
         return undefined;
-    }, [suppliers, transactions]);
+    }, [suppliers, transactions, customers]);
 
     const sendMessage = useCallback(async (text: string) => {
         if (!aiSettings?.enabled || !text.trim() || loading) return;
