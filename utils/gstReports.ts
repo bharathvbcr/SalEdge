@@ -19,14 +19,57 @@ export type Gstr3bSummary = {
     nilRatedSupplies: number;
 };
 
+export type Cmp08Summary = {
+    firmId: string;
+    firmName: string;
+    gstin: string;
+    compositionRate: number;
+    grossOutwardTurnover: number;
+    salesReturns: number;
+    netOutwardTurnover: number;
+    taxPayable: number;
+    cgstPayable: number;
+    sgstPayable: number;
+    inputTaxCredit: number;
+    invoiceCount: number;
+    returnCount: number;
+};
+
+function buildCompositionFirmIds(firms?: Firm[]): Set<string> {
+    const ids = new Set<string>();
+    if (!firms) return ids;
+    for (const firm of firms) {
+        if (firm.financials?.taxRegime === 'Composition') {
+            ids.add(firm.id);
+        }
+    }
+    return ids;
+}
+
+export function isCompositionTransaction(
+    t: Pick<Transaction, 'taxRegime' | 'firmId'>,
+    compositionFirmIds?: Set<string>
+): boolean {
+    if (t.taxRegime === 'Composition') return true;
+    if (compositionFirmIds && compositionFirmIds.has(t.firmId)) return true;
+    return false;
+}
+
 export function computeGstr3b(
     transactions: Transaction[],
-    purchases: Purchase[]
+    purchases: Purchase[],
+    firms?: Firm[]
 ): Gstr3bSummary {
+    const compositionFirmIds = buildCompositionFirmIds(firms);
+
     // Quotations never become supplies; Returns (credit notes) NET against
     // outward taxable supplies instead of being dropped entirely — dropping
     // them overstates the filed liability by the credit-note amount.
-    const billable = transactions.filter(t => isFinalizedSaleTransaction(t));
+    // Under Section 10(4) of the CGST Act, Composition supplies are excluded
+    // from GSTR-3B and reported via CMP-08 instead.
+    const billable = transactions.filter(
+        t => isFinalizedSaleTransaction(t) && !isCompositionTransaction(t, compositionFirmIds)
+    );
 
     let outwardTaxable = 0;
     let outwardTax = 0;
@@ -53,7 +96,11 @@ export function computeGstr3b(
         }
     });
 
-    const receivedPurchases = purchases.filter(p => p.status === 'Received');
+    // Purchases belonging to Composition firms are ineligible for ITC under
+    // Section 10(4) of the CGST Act.
+    const receivedPurchases = purchases.filter(
+        p => p.status === 'Received' && !compositionFirmIds.has(p.firmId)
+    );
     let inputTaxCredit = 0;
     let itcCgst = 0;
     let itcSgst = 0;
@@ -89,6 +136,71 @@ export function computeGstr3b(
         netTaxPayable,
         exemptSupplies: 0,
         nilRatedSupplies: 0,
+    };
+}
+
+export function computeCmp08(
+    transactions: Transaction[],
+    firm: Firm
+): Cmp08Summary {
+    const rate = firm.financials?.gstRate ?? 1;
+    if (firm.financials?.taxRegime !== 'Composition') {
+        return {
+            firmId: firm.id,
+            firmName: firm.shopDetails.name,
+            gstin: firm.shopDetails.gstin || '',
+            compositionRate: rate,
+            grossOutwardTurnover: 0,
+            salesReturns: 0,
+            netOutwardTurnover: 0,
+            taxPayable: 0,
+            cgstPayable: 0,
+            sgstPayable: 0,
+            inputTaxCredit: 0,
+            invoiceCount: 0,
+            returnCount: 0,
+        };
+    }
+
+    const billable = transactions.filter(
+        t => t.firmId === firm.id && isFinalizedSaleTransaction(t)
+    );
+
+    let grossOutwardTurnover = 0;
+    let salesReturns = 0;
+    let invoiceCount = 0;
+    let returnCount = 0;
+
+    billable.forEach(t => {
+        const turnover = t.total - t.taxAmount;
+        if (t.type === 'Return') {
+            salesReturns += turnover;
+            returnCount++;
+        } else {
+            grossOutwardTurnover += turnover;
+            invoiceCount++;
+        }
+    });
+
+    const netOutwardTurnover = roundPaise(grossOutwardTurnover - salesReturns);
+    const taxableTurnover = Math.max(0, netOutwardTurnover);
+    const taxPayable = roundPaise(taxableTurnover * (rate / 100));
+    const split = splitTaxAmount(taxPayable, false);
+
+    return {
+        firmId: firm.id,
+        firmName: firm.shopDetails.name,
+        gstin: firm.shopDetails.gstin || '',
+        compositionRate: rate,
+        grossOutwardTurnover: roundPaise(grossOutwardTurnover),
+        salesReturns: roundPaise(salesReturns),
+        netOutwardTurnover,
+        taxPayable,
+        cgstPayable: split.cgst,
+        sgstPayable: split.sgst,
+        inputTaxCredit: 0,
+        invoiceCount,
+        returnCount,
     };
 }
 
@@ -169,6 +281,23 @@ export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): vo
         { Section: 'ITC SGST', TaxableValue: '', Tax: summary.itcSgst.toFixed(2) },
         { Section: '6.1 Net tax payable', TaxableValue: '', Tax: summary.netTaxPayable.toFixed(2) },
     ], `GSTR3B_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
+}
+
+export function exportCmp08Csv(summary: Cmp08Summary, periodLabel: string): void {
+    const halfRate = (summary.compositionRate / 2).toFixed(2);
+    downloadCSV([
+        { Field: 'Firm', Value: summary.firmName, Amount: '' },
+        { Field: 'GSTIN', Value: summary.gstin || 'N/A', Amount: '' },
+        { Field: 'Tax Regime', Value: `Composition (${summary.compositionRate}%)`, Amount: '' },
+        { Field: 'Outward Supplies (Gross Turnover)', Value: `${summary.invoiceCount} invoices`, Amount: summary.grossOutwardTurnover.toFixed(2) },
+        { Field: 'Less: Sales Returns', Value: `${summary.returnCount} returns`, Amount: (-summary.salesReturns).toFixed(2) },
+        { Field: 'Net Outward Turnover', Value: 'Table 3.1', Amount: summary.netOutwardTurnover.toFixed(2) },
+        { Field: `Composition Tax Payable (@ ${summary.compositionRate}%)`, Value: 'CGST + SGST', Amount: summary.taxPayable.toFixed(2) },
+        { Field: `CGST Payable (@ ${halfRate}%)`, Value: 'Central Tax', Amount: summary.cgstPayable.toFixed(2) },
+        { Field: `SGST Payable (@ ${halfRate}%)`, Value: 'State/UT Tax', Amount: summary.sgstPayable.toFixed(2) },
+        { Field: 'Input Tax Credit (ITC)', Value: 'Ineligible u/s 10(4) CGST Act', Amount: '0.00' },
+        { Field: 'Net Tax Payable (Cash)', Value: 'Table 3.3', Amount: summary.taxPayable.toFixed(2) },
+    ], `CMP08_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
 }
 
 // ---------------------------------------------------------------------------

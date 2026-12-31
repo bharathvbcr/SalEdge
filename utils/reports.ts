@@ -1,4 +1,4 @@
-import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
+import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType, Firm } from '../types.ts';
 import { roundPaise } from '../indianGST.ts';
 import { resolveTransactionTaxLines } from './gstBackfill.ts';
 import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.ts';
@@ -121,12 +121,23 @@ export type HsnSummaryRow = {
 export function computeHsnSummary(
     transactions: Transaction[],
     productTypes: ProductType[],
-    defaultGstRate: number
+    defaultGstRate: number,
+    firms?: Firm[]
 ): HsnSummaryRow[] {
     const hsnMap: Record<string, HsnSummaryRow & { _fromBuyback?: boolean }> = {};
+    const compositionFirmIds = new Set(
+        (firms ?? [])
+            .filter(f => f.financials?.taxRegime === 'Composition')
+            .map(f => f.id)
+    );
 
     transactions
-        .filter(t => isFinalizedSaleTransaction(t) && t.taxRegime !== 'Composition')
+        .filter(
+            t =>
+                isFinalizedSaleTransaction(t) &&
+                t.taxRegime !== 'Composition' &&
+                !compositionFirmIds.has(t.firmId)
+        )
         .forEach(t => {
             const direction = t.type === 'Return' ? -1 : 1;
             const { lines } = resolveTransactionTaxLines(t, productTypes, defaultGstRate);
