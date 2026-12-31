@@ -1,3 +1,4 @@
+import { escapeHtml } from './escapeHtml.ts';
 import type { InventoryItem, ProductType } from '../types.ts';
 
 export type LabelLayoutPreset = 'thermal-50x25' | 'a4-3col';
@@ -35,6 +36,8 @@ export interface BuildBarcodePrintHtmlParams {
 }
 
 export const MAX_COPIES_PER_ENTRY = 500;
+
+export { escapeHtml };
 
 export function resolveLabelSku(
     product: Pick<ProductType, 'barcode'> | null | undefined,
@@ -118,15 +121,6 @@ export function buildBarcodeLabelEntry(
         warrantyText: formatWarrantySummary(product),
         copies: stockCopies > 0 ? stockCopies : 1,
     };
-}
-
-export function escapeHtml(value: string): string {
-    return value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
 }
 
 export function getPrintableLabelCount(entries: BarcodeLabelEntry[]): number {
