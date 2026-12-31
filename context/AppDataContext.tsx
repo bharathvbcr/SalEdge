@@ -3,7 +3,8 @@
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimStatus, WarrantyClaimType, OemApprovalOutcome, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill } from '../types.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimStatus, WarrantyClaimType, OemApprovalOutcome, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill, ReminderLog } from '../types.ts';
+import { appendReminderLog, pruneReminderLogs } from '../utils/reminderLogs.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { backfillTransactionsTaxLines, needsTaxLineBackfill } from '../utils/gstBackfill.ts';
@@ -12,6 +13,17 @@ import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
 import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
+import {
+    normalizeInventoryRecords,
+    validateAndCanonicalizeSaleItems,
+    applySaleToInventory,
+    applyStockAdjustments,
+    computeStockAdjustments,
+    computeTransactionUpdateStockPlan,
+    applyPurchaseStockToInventory,
+    applyPurchasesBatchToInventory,
+    PendingInventoryLog,
+} from '../utils/inventoryMutations.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
 import { reconcileTransactionWarrantyLogs } from '../utils/warrantyLookup.ts';
@@ -31,8 +43,15 @@ import {
     unlinkDeletedServiceInvoice,
 } from '../utils/serviceDelivery.ts';
 import { canStartWarrantyClaim, applyCounterSwapTransition, applyProRataSaleCompletion, revertClaimsForDeletedTransaction, revertWarrantyLogsForDeletedTransaction } from '../utils/warrantyClaims.ts';
-import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
-import { applyTransactionInventoryDelta, applyUpdatedTransactionInventoryDelta, buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
+import {
+    parseAuditSnapshot,
+    validateExpenseRestore,
+    validatePaymentVoucherRestore,
+    validatePurchaseRestore,
+    validateTransactionRestore,
+} from '../utils/auditRestore.ts';
+import { isFinalizedSaleStatus, isNonSaleStatus, isQuotationStatus } from '../utils/transactionStatus.ts';
+import { buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
 
 export interface StandbyCheckoutInput {
@@ -61,6 +80,7 @@ export interface StandbyReturnInput {
 // so rolling logs are hard-capped.
 const MAX_INVENTORY_LOGS = 1000;
 const MAX_AUDIT_LOGS_DISPLAYED = 200;
+const UNDO_TOAST_DURATION_MS = 10_000;
 
 interface AppDataContextType {
     isLoading: boolean;
@@ -91,9 +111,10 @@ interface AppDataContextType {
     /** The only path to Delivered: bills the job at most once and consumes any deposit held for it. */
     deliverServiceJob: (jobId: string, confirmation: ServiceDeliveryConfirmation) => ServiceJob | null;
     transactions: Transaction[];
-    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
-    convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Transaction;
-    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => void;
+    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction | null;
+    convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Transaction | null;
+    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => boolean;
+    cancelTransaction: (transactionId: string, reason: string, userRole: UserRole, username?: string) => boolean;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
@@ -172,6 +193,7 @@ interface AppDataContextType {
     addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => PaymentVoucher;
     deletePaymentVoucher: (id: string) => void;
     auditLogs: AuditLog[];
+    restoreFromAuditSnapshot: (entry: AuditLog, snapshotJson: string) => { ok: boolean; error?: string };
     dailyCloses: DailyClose[];
     saveDailyClose: (close: Omit<DailyClose, 'id' | 'closedAt'>) => DailyClose;
     reopenDailyClose: (date: string, firmId?: string) => void;
@@ -181,6 +203,8 @@ interface AppDataContextType {
     yearlyCloses: YearlyClose[];
     saveYearlyClose: (close: Omit<YearlyClose, 'id' | 'closedAt'>) => YearlyClose;
     reopenYearlyClose: (year: number) => void;
+    reminderLogs: ReminderLog[];
+    logReminder: (entry: Omit<ReminderLog, 'id' | 'sentAt' | 'sentByRole'> & { sentByRole?: UserRole }) => ReminderLog;
 }
 
 const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
@@ -189,7 +213,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const { addToast } = useToast();
     const { productTypes } = useMasterData();
     const { config } = useConfig();
-    const { userRole } = useAuth();
+    const { user, userRole } = useAuth();
 
     const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
     const [scrapInventory, setScrapInventory, scrapLoading] = useApiStorage<ScrapItem[]>('scrapInventory', []);
@@ -206,6 +230,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const [dailyCloses, setDailyCloses, dcLoading] = useApiStorage<DailyClose[]>('dailyCloses', []);
     const [monthlyCloses, setMonthlyCloses, mcLoading] = useApiStorage<MonthlyClose[]>('monthlyCloses', []);
     const [yearlyCloses, setYearlyCloses, ycLoading] = useApiStorage<YearlyClose[]>('yearlyCloses', []);
+    const [reminderLogs, setReminderLogs, remLoading] = useApiStorage<ReminderLog[]>('reminderLogs', []);
     const [heldBills, setHeldBills, heldBillsLoading] = useApiStorage<HeldBill[]>('heldBills', loadLocalHeldBills());
 
     // Audit trail lives server-side in an append-only table (tamper-proof,
@@ -224,14 +249,16 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                     entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
                     entityId: e.entityId || '',
                     userRole: (e.userRole || 'staff') as AuditLog['userRole'],
+                    username: e.username,
                     details: e.details || '',
+                    hasSnapshot: Boolean(e.hasSnapshot),
                 })));
             })
             .catch(() => { /* viewer falls back to "no entries" */ });
         return () => { cancelled = true; };
     }, [userRole]);
 
-    const isLoading = invLoading || scrapLoading || standbyLoading || jobsLoading || txLoading || wtyLoading || wtyClaimsLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading || heldBillsLoading;
+    const isLoading = invLoading || scrapLoading || standbyLoading || jobsLoading || txLoading || wtyLoading || wtyClaimsLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading || heldBillsLoading || remLoading;
 
     // Mirror held bills to localStorage for offline resilience and prune expired drafts on load.
     useEffect(() => {
@@ -260,21 +287,31 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [txLoading, setTransactions, productTypes, config.firms]);
 
     const addAuditLog = useCallback((log: Omit<AuditLog, 'id' | 'date'>) => {
+        const tempId = `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const entry: AuditLog = {
-            id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            id: tempId,
             date: new Date().toISOString(),
             ...log,
+            username: log.username ?? user?.username,
+            hasSnapshot: Boolean(log.snapshot),
         };
         setAuditLogs(prev => [entry, ...prev].slice(0, MAX_AUDIT_LOGS_DISPLAYED));
-        api.postAuditLog({
+        void api.postAuditLog({
             action: entry.action,
             entityType: entry.entityType,
             entityId: entry.entityId,
             userRole: entry.userRole,
             details: entry.details,
             snapshot: entry.snapshot,
+        }).then(res => {
+            if (res && typeof res.id === 'number') {
+                const serverId = `SRV-${res.id}`;
+                setAuditLogs(prev => prev.map(item =>
+                    item.id === tempId ? { ...item, id: serverId } : item
+                ));
+            }
         });
-    }, []);
+    }, [user?.username]);
 
     useEffect(() => {
         const needsSharedFirm = inventory.some(item => item.firmId !== SHARED_INVENTORY_FIRM_ID);
@@ -288,24 +325,26 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return product ? `${product.brandName} ${product.name}` : 'Unknown Product';
     }, [productTypes]);
 
-    const normalizeInventoryRecords = useCallback((items: InventoryItem[]): InventoryItem[] =>
-        items
-            .map(item => isSerialTrackedItem(item) ? { ...item, stock: clampSerialStock(item.stock) } : item)
-            .filter(item => item.stock > 0 || isSerialTrackedItem(item)), []);
-
     /**
      * Side-effect-free logging helper: appends through a functional update only
      * (never call this from inside another setState updater — StrictMode
      * double-invocation would duplicate entries).
      */
-    const addInventoryLog = useCallback((logData: Omit<InventoryLog, 'id' | 'date'>) => {
-        const newLog: InventoryLog = {
-            id: `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            date: new Date().toISOString(),
-            ...logData
-        };
-        setInventoryLogs(prev => [newLog, ...prev].slice(0, MAX_INVENTORY_LOGS));
+    const addInventoryLogs = useCallback((logs: PendingInventoryLog[]) => {
+        if (logs.length === 0) return;
+        const now = Date.now();
+        const timestamp = new Date(now).toISOString();
+        const created: InventoryLog[] = logs.map((logData, idx) => ({
+            id: `LOG-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            date: timestamp,
+            ...logData,
+        }));
+        setInventoryLogs(prev => [...created.reverse(), ...prev].slice(0, MAX_INVENTORY_LOGS));
     }, [setInventoryLogs]);
+
+    const addInventoryLog = useCallback((logData: Omit<InventoryLog, 'id' | 'date'>) => {
+        addInventoryLogs([logData]);
+    }, [addInventoryLogs]);
 
     const addStock = useCallback((newItem: Omit<InventoryItem, 'id'>, options?: { referenceId?: string; reason?: string }): boolean => {
         const serialNumber = normalizeSerial(newItem.serialNumber);
@@ -797,21 +836,36 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
     }, [setWarrantyLogs]);
 
-    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction => {
-        const newTransaction: Transaction = { ...newTransactionData, id: `TRN${Date.now()}` };
-        const isReturn = newTransaction.type === 'Return';
+    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction | null => {
+        const isQuotation = isNonSaleStatus(newTransactionData.status);
+        const isReturn = newTransactionData.type === 'Return';
 
-        if (!isNonSaleStatus(newTransaction.status)) {
+        const validation = validateAndCanonicalizeSaleItems(newTransactionData.items, inventory, {
+            isQuotation,
+            isReturn,
+        });
+        if (validation.ok === false) {
+            addToast(validation.error, 'error');
+            return null;
+        }
+
+        const newTransaction: Transaction = {
+            ...newTransactionData,
+            items: validation.items,
+            id: `TRN${Date.now()}`,
+        };
+
+        if (!isQuotation) {
             // Compute stock changes from the current array OUTSIDE setState so
             // the accompanying inventory logs are emitted exactly once.
-            const { updatedInventory, pendingLogs } = applyTransactionInventoryDelta(
-                inventory,
+            const { inventory: updatedInventory, logs: pendingLogs } = applySaleToInventory(
                 newTransaction,
+                inventory,
                 getProductName,
             );
             if (pendingLogs.length > 0) {
                 setInventory(updatedInventory);
-                pendingLogs.forEach(addInventoryLog);
+                addInventoryLogs(pendingLogs);
             }
 
             if (isReturn && newTransaction.originalTransactionId) {
@@ -835,26 +889,36 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
         setTransactions(prev => [newTransaction, ...prev]);
         return newTransaction;
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLogs, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
 
-    const convertQuotationToSale = useCallback((quotation: Transaction, saleData: Omit<Transaction, 'id'>): Transaction => {
+    const convertQuotationToSale = useCallback((quotation: Transaction, saleData: Omit<Transaction, 'id'>): Transaction | null => {
+        const validation = validateAndCanonicalizeSaleItems(saleData.items, inventory, {
+            isQuotation: false,
+            isReturn: false,
+        });
+        if (validation.ok === false) {
+            addToast(validation.error, 'error');
+            return null;
+        }
+
         const newInvoice: Transaction = {
             ...saleData,
+            items: validation.items,
             id: `TRN${Date.now()}`,
             type: 'Sale',
             status: isFinalizedSaleStatus(saleData.status) ? saleData.status : 'Paid',
             validUntil: undefined,
         };
 
-        const { updatedInventory, pendingLogs } = applyTransactionInventoryDelta(
-            inventory,
+        const { inventory: updatedInventory, logs: pendingLogs } = applySaleToInventory(
             newInvoice,
+            inventory,
             getProductName,
             'Sale from Quotation',
         );
         if (pendingLogs.length > 0) {
             setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
+            addInventoryLogs(pendingLogs);
         }
 
         buildBuybackScrapItems(newInvoice).forEach(addScrapItem);
@@ -871,24 +935,36 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         addToast(`Quotation ${quotation.invoiceNumber || quotation.id} converted to invoice ${newInvoice.invoiceNumber || newInvoice.id}!`, 'success');
         return newInvoice;
-    }, [inventory, setInventory, setTransactions, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [inventory, setInventory, setTransactions, addInventoryLogs, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
 
-    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>) => {
+    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>): boolean => {
+        if (originalTransaction.status === 'Cancelled') {
+            addToast('Cancelled invoices are read-only.', 'error');
+            return false;
+        }
         const wasQuotation = isNonSaleStatus(originalTransaction.status);
         const isNowSale = isFinalizedSaleStatus(updatedTransactionData.status);
-
-        const { updatedInventory, pendingLogs } = applyUpdatedTransactionInventoryDelta(
-            inventory,
+        const plan = computeTransactionUpdateStockPlan(
             originalTransaction,
             updatedTransactionData,
+            inventory,
             getProductName,
         );
-        if (pendingLogs.length > 0) {
-            setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
+        if (plan.ok === false) {
+            addToast(plan.error, 'error');
+            return false;
         }
 
-        const updatedTransaction: Transaction = { ...updatedTransactionData, id: originalTransaction.id };
+        if (plan.hasStockChanges) {
+            setInventory(plan.inventory);
+            addInventoryLogs(plan.logs);
+        }
+
+        const updatedTransaction: Transaction = {
+            ...updatedTransactionData,
+            items: plan.items,
+            id: originalTransaction.id,
+        };
         setTransactions(prev => prev.map(t => t.id === originalTransaction.id ? updatedTransaction : t));
 
         if (wasQuotation && isNowSale) {
@@ -901,7 +977,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, serviceJobs, setInventory, setTransactions, setWarrantyLogs, setServiceJobs, addInventoryLog, addScrapItem, getProductName, addToast]);
+        return true;
+    }, [inventory, serviceJobs, setInventory, setTransactions, setWarrantyLogs, setServiceJobs, addInventoryLogs, addScrapItem, getProductName, addToast]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
@@ -920,34 +997,51 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return { ok: warnings.length === 0, warnings };
     }, [inventory]);
 
-    const reverseTransactionStock = useCallback((transaction: Transaction) => {
+    /** Undoes every side effect of a finalized bill: stock, buyback scrap, warranty cover and claims, and service billing. */
+    const reverseTransactionEffects = useCallback((transaction: Transaction, reasonPrefix: string) => {
         if (isNonSaleStatus(transaction.status)) return;
-        const isReturn = transaction.type === 'Return';
-
-        const pendingLogs: Omit<InventoryLog, 'id' | 'date'>[] = [];
-        const updatedInventory = normalizeInventoryRecords(inventory.map(invItem => {
-            const itemInTx = transaction.items.find(i => i.id === invItem.id && !i.isCustom && !i.isBuyback);
-            if (!itemInTx) return invItem;
-            const quantityChange = isReturn ? -itemInTx.quantity : itemInTx.quantity;
-            const newStock = isSerialTrackedItem(invItem)
-                ? clampSerialStock(invItem.stock + quantityChange)
-                : invItem.stock + quantityChange;
-            pendingLogs.push({
-                inventoryItemId: invItem.id,
-                productName: getProductName(invItem.productTypeId),
-                change: newStock - invItem.stock,
-                newQuantity: newStock,
-                reason: `Delete reversal: ${transaction.id}`,
-                referenceId: transaction.id,
-            });
-            return { ...invItem, stock: newStock };
-        }));
-
-        if (pendingLogs.length > 0) {
+        const { inventory: updatedInventory, logs } = applyStockAdjustments(
+            inventory,
+            computeStockAdjustments(transaction, { status: 'Cancelled', items: [] }),
+            getProductName,
+            `${reasonPrefix}: ${transaction.invoiceNumber || transaction.id}`,
+            transaction.id,
+        );
+        if (logs.length > 0) {
             setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
+            addInventoryLogs(logs);
         }
-    }, [inventory, setInventory, addInventoryLog, getProductName]);
+        // Scrap already sold on is real income and stays; unsold scrap goes back to the customer.
+        setScrapInventory(prev => prev.filter(s => s.sourceTransactionId !== transaction.id || s.status === 'Sold'));
+        const original = transaction.type === 'Return'
+            ? transactions.find(t => t.id === transaction.originalTransactionId && isFinalizedSaleStatus(t.status))
+            : undefined;
+        const returned = new Set(transaction.items.flatMap(i => parseTransactionSerials(i.serialNumbers)));
+        setWarrantyLogs(prev => revertWarrantyLogsForDeletedTransaction(prev, warrantyClaims, transaction.id).filter(log =>
+            !(original && log.transactionId === original.id && returned.has(log.serialNumber))));
+        if (warrantyClaims.some(c => c.proRata?.transactionId === transaction.id)) {
+            const nowIso = new Date().toISOString();
+            setWarrantyClaims(prev => revertClaimsForDeletedTransaction(prev, transaction.id, nowIso));
+        }
+        if (serviceJobs.some(j => j.transactionId === transaction.id)) {
+            setServiceJobs(prev => prev.map(j => unlinkDeletedServiceInvoice(j, transaction.id)));
+            setPaymentVouchers(prev => prev.filter(v => v.appliedToTransactionId !== transaction.id));
+        }
+        if (original) {
+            manageWarrantyLogs({
+                ...original,
+                items: original.items.map(i => ({
+                    ...i,
+                    serialNumbers: parseTransactionSerials(i.serialNumbers).filter(sn => returned.has(sn)).join(', '),
+                })),
+            });
+        }
+    }, [transactions, inventory, warrantyClaims, serviceJobs, setInventory, setScrapInventory, setWarrantyLogs, setWarrantyClaims, setServiceJobs, setPaymentVouchers, addInventoryLogs, manageWarrantyLogs, getProductName]);
+
+    /** A bill with a live credit note cannot be voided: its goods and tax were already reversed there. */
+    const findLiveReturnFor = useCallback((transactionId: string) => transactions.find(t =>
+        t.type === 'Return' && t.originalTransactionId === transactionId && isFinalizedSaleStatus(t.status)
+    ), [transactions]);
 
     const getTransactionDeleteWarnings = useCallback((transactionId: string): { ok: boolean; warnings: string[] } | null => {
         const transaction = transactions.find(t => t.id === transactionId);
@@ -955,7 +1049,70 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return checkStockReversalForDelete(transaction);
     }, [transactions, checkStockReversalForDelete]);
 
-    const deleteTransaction = useCallback((transactionId: string, userRole: UserRole, skipConfirm = false): boolean => {
+    const cancelTransaction = useCallback((
+        transactionId: string,
+        reason: string,
+        role: UserRole,
+        username?: string
+    ): boolean => {
+        const transaction = transactions.find(t => t.id === transactionId);
+        if (!transaction) {
+            addToast('Transaction not found.', 'error');
+            return false;
+        }
+        if (transaction.status === 'Cancelled') {
+            addToast('Transaction is already cancelled.', 'info');
+            return false;
+        }
+        if (isQuotationStatus(transaction.status)) {
+            addToast('Quotations can be deleted directly rather than cancelled.', 'warning');
+            return false;
+        }
+        const trimmedReason = reason.trim();
+        if (!trimmedReason) {
+            addToast('Please provide a cancellation reason.', 'error');
+            return false;
+        }
+
+        const linkedReturn = findLiveReturnFor(transactionId);
+        if (linkedReturn) {
+            addToast(`Cancel credit note ${linkedReturn.invoiceNumber || linkedReturn.id} before cancelling this invoice.`, 'error');
+            return false;
+        }
+
+        if (serviceJobs.some(j => j.standbyLoaner?.chargesTransactionId === transactionId)) {
+            addToast('This invoice records a settled standby deposit and cannot be cancelled. Edit it instead.', 'error');
+            return false;
+        }
+
+        reverseTransactionEffects(transaction, 'Cancel reversal');
+
+        const cancelledAt = new Date().toISOString();
+        const cancelledBy = username || user?.username || role;
+        const cancelledTx: Transaction = {
+            ...transaction,
+            status: 'Cancelled',
+            cancelledAt,
+            cancelReason: trimmedReason,
+            cancelledBy,
+        };
+
+        setTransactions(prev => prev.map(t => t.id === transactionId ? cancelledTx : t));
+
+        addAuditLog({
+            action: 'CANCEL',
+            entityType: 'Transaction',
+            entityId: transactionId,
+            userRole: role,
+            details: `Cancelled ${transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}. Reason: ${trimmedReason}`,
+            snapshot: JSON.stringify(transaction),
+        });
+
+        addToast(`${transaction.type === 'Return' ? 'Credit note' : 'Invoice'} ${transaction.invoiceNumber || transactionId} cancelled. Stock reversed and GST number preserved.`, 'warning');
+        return true;
+    }, [transactions, serviceJobs, user?.username, findLiveReturnFor, reverseTransactionEffects, setTransactions, addAuditLog, addToast]);
+
+    const deleteTransaction = useCallback((transactionId: string, role: UserRole, skipConfirm = false): boolean => {
         const transaction = transactions.find(t => t.id === transactionId);
         if (!transaction) {
             addToast('Transaction not found.', 'error');
@@ -969,30 +1126,50 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         if (!skipConfirm) return false;
 
-        reverseTransactionStock(transaction);
-        if (serviceJobs.some(j => j.transactionId === transactionId)) {
-            setServiceJobs(prev => prev.map(j => unlinkDeletedServiceInvoice(j, transactionId)));
-            setPaymentVouchers(prev => prev.filter(v => v.appliedToTransactionId !== transactionId));
+        const linkedReturn = findLiveReturnFor(transactionId);
+        if (linkedReturn) {
+            addToast(`Delete credit note ${linkedReturn.invoiceNumber || linkedReturn.id} before deleting this invoice.`, 'error');
+            return false;
         }
-        setWarrantyLogs(prev => revertWarrantyLogsForDeletedTransaction(prev, warrantyClaims, transactionId));
-        if (warrantyClaims.some(c => c.proRata?.transactionId === transactionId)) {
-            const nowIso = new Date().toISOString();
-            setWarrantyClaims(prev => revertClaimsForDeletedTransaction(prev, transactionId, nowIso));
-        }
+
+        reverseTransactionEffects(transaction, 'Delete reversal');
         setTransactions(prev => prev.filter(t => t.id !== transactionId));
 
         addAuditLog({
             action: 'DELETE',
             entityType: 'Transaction',
             entityId: transactionId,
-            userRole,
-            details: `Deleted ${transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}`,
+            userRole: role,
+            details: `Deleted ${isQuotationStatus(transaction.status) ? 'Quotation' : transaction.type} ${transaction.invoiceNumber || transactionId} for ${transaction.customerName}`,
             snapshot: JSON.stringify(transaction),
         });
 
-        addToast('Transaction deleted.', 'warning');
+        if (isQuotationStatus(transaction.status)) {
+            addToast(`Quotation ${transaction.invoiceNumber || transaction.id} deleted.`, 'warning', {
+                durationMs: UNDO_TOAST_DURATION_MS,
+                action: {
+                    label: 'Undo',
+                    onClick: () => {
+                        setTransactions(prev => {
+                            if (prev.some(t => t.id === transaction.id)) return prev;
+                            return [transaction, ...prev];
+                        });
+                        addAuditLog({
+                            action: 'RESTORE',
+                            entityType: 'Transaction',
+                            entityId: transaction.id,
+                            userRole: role,
+                            details: `Undid deletion of Quotation ${transaction.invoiceNumber || transaction.id} for ${transaction.customerName}`,
+                        });
+                        addToast(`Quotation ${transaction.invoiceNumber || transaction.id} restored.`, 'success');
+                    },
+                },
+            });
+        } else {
+            addToast('Transaction deleted.', 'warning');
+        }
         return true;
-    }, [transactions, warrantyClaims, serviceJobs, setWarrantyLogs, setWarrantyClaims, setServiceJobs, setPaymentVouchers, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+    }, [transactions, serviceJobs, setTransactions, findLiveReturnFor, reverseTransactionEffects, addAuditLog, addToast]);
 
     /** Books a standby deposit release: which firm holds the deposit, and how to post against it. */
     const standbyPosting = useCallback((job: ServiceJob, nowIso: string) => {
@@ -1001,7 +1178,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             depositFirmId: receipt?.firmId ?? config.preferences.defaultFirmId ?? config.firms[0]?.id ?? 'FIRM001',
             nowIso,
             newVoucherId: () => `VCH${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            postTransaction: (transaction: Omit<Transaction, 'id'>) => addTransaction(transaction).id,
+            postTransaction: (transaction: Omit<Transaction, 'id'>) => {
+                const posted = addTransaction(transaction);
+                if (!posted) throw new Error('The service invoice could not be posted.');
+                return posted.id;
+            },
         };
     }, [paymentVouchers, config, addTransaction]);
 
@@ -1023,7 +1204,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return null;
         }
 
-        const { loaner, vouchers } = settleStandbyLoaner({ job, loaner: job.standbyLoaner, firm, request: input, ...posting });
+        let settled: ReturnType<typeof settleStandbyLoaner>;
+        try {
+            settled = settleStandbyLoaner({ job, loaner: job.standbyLoaner, firm, request: input, ...posting });
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Could not settle the standby deposit.', 'error');
+            return null;
+        }
+        const { loaner, vouchers } = settled;
         const loanerFields: Pick<ServiceJob, 'loanerStatus' | 'standbyLoaner'> = { loanerStatus: 'Returned', standbyLoaner: loaner };
 
         if (vouchers.length > 0) setPaymentVouchers(prev => [...vouchers, ...prev]);
@@ -1064,9 +1252,16 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return null;
         }
 
-        const { job: delivered, vouchers } = settleServiceDelivery({
-            job, firm, confirmation, ...standbyPosting(job, new Date().toISOString()),
-        });
+        let settled: ReturnType<typeof settleServiceDelivery>;
+        try {
+            settled = settleServiceDelivery({
+                job, firm, confirmation, ...standbyPosting(job, new Date().toISOString()),
+            });
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Could not bill this delivery.', 'error');
+            return null;
+        }
+        const { job: delivered, vouchers } = settled;
         if (vouchers.length > 0) setPaymentVouchers(prev => [...vouchers, ...prev]);
         setServiceJobs(prev => prev.map(j => j.id === jobId ? delivered : j));
         addToast(`Job ${jobId} delivered!`, 'success');
@@ -1091,9 +1286,42 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [setExpenses, addToast]);
 
     const deleteExpense = useCallback((expenseId: string) => {
+        const expense = expenses.find(exp => exp.id === expenseId);
+        if (!expense) {
+            addToast('Expense not found.', 'error');
+            return;
+        }
+        const role: UserRole = userRole || 'staff';
         setExpenses(prev => prev.filter(exp => exp.id !== expenseId));
-        addToast('Expense deleted!', 'warning');
-    }, [setExpenses, addToast]);
+        addAuditLog({
+            action: 'DELETE',
+            entityType: 'Expense',
+            entityId: expense.id,
+            userRole: role,
+            details: `Deleted expense "${expense.description}" (${expense.category}) of ₹${expense.amount.toFixed(2)}`,
+            snapshot: JSON.stringify(expense),
+        });
+        addToast(`Expense "${expense.description}" deleted.`, 'warning', {
+            durationMs: UNDO_TOAST_DURATION_MS,
+            action: {
+                label: 'Undo',
+                onClick: () => {
+                    setExpenses(prev => {
+                        if (prev.some(e => e.id === expense.id)) return prev;
+                        return [expense, ...prev].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+                    });
+                    addAuditLog({
+                        action: 'RESTORE',
+                        entityType: 'Expense',
+                        entityId: expense.id,
+                        userRole: role,
+                        details: `Undid deletion of expense "${expense.description}" of ₹${expense.amount.toFixed(2)}`,
+                    });
+                    addToast(`Expense "${expense.description}" restored.`, 'success');
+                },
+            },
+        });
+    }, [expenses, userRole, setExpenses, addAuditLog, addToast]);
 
     const findBatchesForPurchaseItem = (purchase: Purchase, item: PurchaseItem, currentInventory: InventoryItem[]): InventoryItem[] => {
         if (item.serialNumbers && item.serialNumbers.length > 0) {
@@ -1113,32 +1341,27 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         );
     };
 
-    const applyPurchaseStock = useCallback((purchase: Purchase) => {
-        if (purchase.status !== 'Received') return;
+    const applyPurchaseStock = useCallback((purchase: Purchase, baseInventory?: InventoryItem[]): InventoryItem[] => {
+        const sourceInventory = baseInventory ?? inventory;
+        if (purchase.status !== 'Received') return sourceInventory;
 
-        purchase.items.forEach(item => {
-            const stockOptions = { referenceId: purchase.id, reason: `Purchase ${purchase.supplierInvoiceNumber || purchase.id}` };
+        const { inventory: updatedInventory, logs, duplicateSerials } = applyPurchaseStockToInventory(
+            purchase,
+            sourceInventory,
+            getProductName,
+        );
+        if (duplicateSerials.length > 0) {
+            addToast(`Skipped duplicate serial(s) already in stock: ${duplicateSerials.join(', ')}`, 'error');
+        }
+        if (logs.length > 0) {
+            setInventory(updatedInventory);
+            addInventoryLogs(logs);
+        }
+        return updatedInventory;
+    }, [inventory, setInventory, addInventoryLogs, getProductName, addToast]);
 
-            const serials = (item.serialNumbers ?? []).map(normalizeSerial).filter(Boolean);
-            serials.forEach(sn => {
-                addStock({
-                    firmId: sharedInventoryFirmId(),
-                    productTypeId: item.productTypeId,
-                    type: item.type,
-                    serialNumber: sn,
-                    batchNumber: item.batchNumber,
-                    purchaseDate: purchase.date,
-                    purchasePrice: item.unitPrice,
-                    mrp: item.mrp,
-                    supplierId: purchase.supplierId,
-                    stock: 1,
-                }, stockOptions);
-            });
-        });
-    }, [addStock]);
-
-    const revertPurchaseStock = useCallback((purchase: Purchase): boolean => {
-        if (purchase.status !== 'Received') return true;
+    const revertPurchaseStock = useCallback((purchase: Purchase): { ok: boolean; inventory: InventoryItem[] } => {
+        if (purchase.status !== 'Received') return { ok: true, inventory };
 
         const purchaseLogs = inventoryLogs.filter(l => l.referenceId === purchase.id);
 
@@ -1147,7 +1370,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 const invItem = inventory.find(i => i.id === log.inventoryItemId);
                 if (!invItem || invItem.stock < log.change) {
                     addToast('Cannot update purchase: stock from this bill has been partially sold or transferred.', 'error');
-                    return false;
+                    return { ok: false, inventory };
                 }
             }
 
@@ -1172,9 +1395,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                     }
                 }
             }
-            setInventory(working.filter(i => i.stock > 0 || !i.serialNumber));
-            pendingLogs.forEach(addInventoryLog);
-            return true;
+            const nextInventory = working.filter(i => i.stock > 0 || !i.serialNumber);
+            setInventory(nextInventory);
+            addInventoryLogs(pendingLogs);
+            return { ok: true, inventory: nextInventory };
         }
 
         for (const item of purchase.items) {
@@ -1183,7 +1407,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             const available = batches.reduce((sum, b) => sum + b.stock, 0);
             if (available < qtyToRevert) {
                 addToast('Cannot update purchase: matching stock is no longer available.', 'error');
-                return false;
+                return { ok: false, inventory };
             }
         }
 
@@ -1214,10 +1438,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 remaining -= reduction;
             }
         });
-        setInventory(working.filter(i => i.stock > 0 || !i.serialNumber));
-        pendingLogs.forEach(addInventoryLog);
-        return true;
-    }, [inventory, inventoryLogs, setInventory, addInventoryLog, getProductName, addToast]);
+        const nextInventory = working.filter(i => i.stock > 0 || !i.serialNumber);
+        setInventory(nextInventory);
+        addInventoryLogs(pendingLogs);
+        return { ok: true, inventory: nextInventory };
+    }, [inventory, inventoryLogs, setInventory, addInventoryLogs, getProductName, addToast]);
 
     const purchaseItemsEqual = (a: PurchaseItem[], b: PurchaseItem[]) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -1243,10 +1468,23 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             id: `PUR${Date.now()}-${idx}`,
         }));
         setPurchases(prev => [...imported, ...prev]);
-        imported.filter(p => p.status === 'Received').forEach(applyPurchaseStock);
+
+        const { inventory: updatedInventory, logs, duplicateSerials } = applyPurchasesBatchToInventory(
+            imported,
+            inventory,
+            getProductName,
+        );
+        if (duplicateSerials.length > 0) {
+            addToast(`Skipped duplicate serial(s) already in stock: ${duplicateSerials.join(', ')}`, 'error');
+        }
+        if (logs.length > 0) {
+            setInventory(updatedInventory);
+            addInventoryLogs(logs);
+        }
+
         addToast(`Imported ${imported.length} purchase bill${imported.length === 1 ? '' : 's'}.`, 'success');
         return imported.length;
-    }, [setPurchases, applyPurchaseStock, addToast]);
+    }, [inventory, setInventory, setPurchases, addInventoryLogs, getProductName, addToast]);
 
     const addPurchaseInvoiceUpload = useCallback((upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => {
         const entry: PurchaseInvoiceUpload = {
@@ -1271,19 +1509,22 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
 
         const stockAffecting = isStockAffectingPurchaseChange(original, updatedPurchase);
+        let workingInventory = inventory;
 
         if (original.status === 'Received' && stockAffecting) {
-            if (!revertPurchaseStock(original)) return;
+            const reverted = revertPurchaseStock(original);
+            if (!reverted.ok) return;
+            workingInventory = reverted.inventory;
         }
 
         setPurchases(prev => prev.map(p => p.id === updatedPurchase.id ? updatedPurchase : p));
 
         if (updatedPurchase.status === 'Received' && (stockAffecting || original.status !== 'Received')) {
-            applyPurchaseStock(updatedPurchase);
+            applyPurchaseStock(updatedPurchase, workingInventory);
         }
 
         addToast('Purchase details updated', 'info');
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
+    }, [inventory, purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
 
     const deletePurchase = useCallback((purchaseId: string, userRole: UserRole, skipConfirm = false): boolean => {
         const purchase = purchases.find(p => p.id === purchaseId);
@@ -1292,13 +1533,16 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return false;
         }
 
+        let workingInventory = inventory;
         if (purchase.status === 'Received') {
-            if (!revertPurchaseStock(purchase)) return false;
+            const reverted = revertPurchaseStock(purchase);
+            if (!reverted.ok) return false;
+            workingInventory = reverted.inventory;
         }
 
         if (!skipConfirm) {
             if (purchase.status === 'Received') {
-                applyPurchaseStock(purchase);
+                applyPurchaseStock(purchase, workingInventory);
             }
             return false;
         }
@@ -1314,7 +1558,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         });
         addToast('Purchase deleted.', 'warning');
         return true;
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
+    }, [inventory, purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
 
     const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>): PaymentVoucher => {
         const newVoucher: PaymentVoucher = { ...voucher, id: `VCH${Date.now()}` };
@@ -1714,13 +1958,170 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     const deletePaymentVoucher = useCallback((id: string) => {
         const voucher = paymentVouchers.find(v => v.id === id);
-        if (voucher && isStandbyDepositVoucher(voucher)) {
+        if (!voucher) {
+            addToast('Voucher not found.', 'error');
+            return;
+        }
+        if (isStandbyDepositVoucher(voucher)) {
             addToast('Standby deposit vouchers are managed from the service job and cannot be deleted here.', 'error');
             return;
         }
+        const role: UserRole = userRole || 'staff';
         setPaymentVouchers(prev => prev.filter(v => v.id !== id));
-        addToast('Voucher deleted', 'warning');
-    }, [paymentVouchers, setPaymentVouchers, addToast]);
+        addAuditLog({
+            action: 'DELETE',
+            entityType: 'PaymentVoucher',
+            entityId: voucher.id,
+            userRole: role,
+            details: `Deleted ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
+            snapshot: JSON.stringify(voucher),
+        });
+        addToast(`${voucher.type} voucher for ${voucher.partyName} deleted.`, 'warning', {
+            durationMs: UNDO_TOAST_DURATION_MS,
+            action: {
+                label: 'Undo',
+                onClick: () => {
+                    setPaymentVouchers(prev => {
+                        if (prev.some(v => v.id === voucher.id)) return prev;
+                        return [voucher, ...prev];
+                    });
+                    addAuditLog({
+                        action: 'RESTORE',
+                        entityType: 'PaymentVoucher',
+                        entityId: voucher.id,
+                        userRole: role,
+                        details: `Undid deletion of ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
+                    });
+                    addToast(`${voucher.type} voucher restored.`, 'success');
+                },
+            },
+        });
+    }, [paymentVouchers, userRole, setPaymentVouchers, addAuditLog, addToast]);
+
+    const restoreFromAuditSnapshot = useCallback((entry: AuditLog, snapshotJson: string): { ok: boolean; error?: string } => {
+        if (userRole !== 'admin') {
+            const error = 'Only administrators can restore records from audit snapshots.';
+            addToast(error, 'error');
+            return { ok: false, error };
+        }
+
+        const parsed = parseAuditSnapshot(snapshotJson);
+        if (!parsed.ok) {
+            const parseError = (parsed as { ok: false; error: string }).error;
+            addToast(parseError, 'error');
+            return { ok: false, error: parseError };
+        }
+
+        if (entry.entityType === 'Transaction') {
+            const tx = parsed.data as unknown as Transaction;
+            const check = validateTransactionRestore(tx, transactions, inventory);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore transaction.', 'error');
+                return check;
+            }
+
+            if (!isNonSaleStatus(tx.status)) {
+                const isReturn = tx.type === 'Return';
+                const { inventory: updatedInventory, logs } = applySaleToInventory(
+                    tx, inventory, getProductName, `Restored from audit: ${tx.invoiceNumber || tx.id}`,
+                );
+                if (logs.length > 0) {
+                    setInventory(updatedInventory);
+                    addInventoryLogs(logs);
+                }
+                if (isReturn && tx.originalTransactionId) {
+                    const returned = new Set(tx.items.flatMap(i => parseTransactionSerials(i.serialNumbers)));
+                    setWarrantyLogs(prev => prev.filter(log =>
+                        !(log.transactionId === tx.originalTransactionId && returned.has(log.serialNumber))));
+                }
+                const soldScrap = scrapInventory.filter(sc => sc.sourceTransactionId === tx.id).length;
+                if (soldScrap === 0) buildBuybackScrapItems(tx).forEach(addScrapItem);
+                if (!isReturn) {
+                    manageWarrantyLogs(tx);
+                }
+            }
+
+            setTransactions(prev => [tx, ...prev]);
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'Transaction',
+                entityId: tx.id,
+                userRole: 'admin',
+                details: `Restored ${isQuotationStatus(tx.status) ? 'Quotation' : tx.type} ${tx.invoiceNumber || tx.id} for ${tx.customerName} from audit log ${entry.id}`,
+            });
+            addToast(`Transaction ${tx.invoiceNumber || tx.id} restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        if (entry.entityType === 'Purchase') {
+            const purchase = parsed.data as unknown as Purchase;
+            const check = validatePurchaseRestore(purchase, purchases, inventory);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore purchase.', 'error');
+                return check;
+            }
+            setPurchases(prev => [purchase, ...prev]);
+            if (purchase.status === 'Received') {
+                applyPurchaseStock(purchase);
+            }
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'Purchase',
+                entityId: purchase.id,
+                userRole: 'admin',
+                details: `Restored purchase ${purchase.supplierInvoiceNumber || purchase.id} from audit log ${entry.id}`,
+            });
+            addToast(`Purchase ${purchase.supplierInvoiceNumber || purchase.id} restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        if (entry.entityType === 'Expense') {
+            const expense = parsed.data as unknown as Expense;
+            const check = validateExpenseRestore(expense, expenses);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore expense.', 'error');
+                return check;
+            }
+            setExpenses(prev => [expense, ...prev].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'Expense',
+                entityId: expense.id,
+                userRole: 'admin',
+                details: `Restored expense "${expense.description}" of ₹${expense.amount.toFixed(2)} from audit log ${entry.id}`,
+            });
+            addToast(`Expense "${expense.description}" restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        if (entry.entityType === 'PaymentVoucher') {
+            const voucher = parsed.data as unknown as PaymentVoucher;
+            const check = validatePaymentVoucherRestore(voucher, paymentVouchers);
+            if (!check.ok) {
+                addToast(check.error || 'Cannot restore payment voucher.', 'error');
+                return check;
+            }
+            setPaymentVouchers(prev => [voucher, ...prev]);
+            addAuditLog({
+                action: 'RESTORE',
+                entityType: 'PaymentVoucher',
+                entityId: voucher.id,
+                userRole: 'admin',
+                details: `Restored ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)} from audit log ${entry.id}`,
+            });
+            addToast(`${voucher.type} voucher restored from audit snapshot.`, 'success');
+            return { ok: true };
+        }
+
+        const error = `Restoring entity type "${entry.entityType}" is not supported.`;
+        addToast(error, 'error');
+        return { ok: false, error };
+    }, [
+        userRole, transactions, purchases, expenses, paymentVouchers, inventory,
+        setTransactions, setPurchases, setExpenses, setPaymentVouchers, setInventory,
+        scrapInventory, setWarrantyLogs, addScrapItem, addInventoryLogs, manageWarrantyLogs, applyPurchaseStock,
+        addAuditLog, addToast, getProductName,
+    ]);
 
     const saveDailyClose = useCallback((close: Omit<DailyClose, 'id' | 'closedAt'>): DailyClose => {
         const entry: DailyClose = {
@@ -1778,6 +2179,31 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setYearlyCloses(prev => prev.filter(c => c.year !== year));
         addToast(`Reopened year ${year} for edits`, 'info');
     }, [setYearlyCloses, addToast]);
+
+    const logReminder = useCallback((
+        entry: Omit<ReminderLog, 'id' | 'sentAt' | 'sentByRole'> & { sentByRole?: UserRole }
+    ): ReminderLog => {
+        const record: ReminderLog = {
+            id: `REM-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            customerId: entry.customerId,
+            transactionId: entry.transactionId,
+            sentAt: new Date().toISOString(),
+            amountDue: entry.amountDue,
+            channel: entry.channel,
+            sentByRole: entry.sentByRole ?? userRole ?? 'staff',
+        };
+        setReminderLogs(prev => appendReminderLog(prev, record));
+        return record;
+    }, [setReminderLogs, userRole]);
+
+    // Prune stale reminder logs once loaded to keep the JSON blob bounded.
+    useEffect(() => {
+        if (remLoading) return;
+        setReminderLogs(prev => {
+            const pruned = pruneReminderLogs(prev);
+            return pruned.length === prev.length ? prev : pruned;
+        });
+    }, [remLoading, setReminderLogs]);
 
     const holdBill = useCallback((billData: Omit<HeldBill, 'id' | 'savedAt' | 'expiresAt'> & { id?: string; expiresAt?: string }): HeldBill => {
         const now = new Date();
@@ -1837,7 +2263,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         scrapInventory, addScrapItem, markScrapSold,
         standbyBatteries, addStandbyBattery, updateStandbyBattery, retireStandbyBattery,
         serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn, deliverServiceJob,
-        transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        transactions, addTransaction, convertQuotationToSale, updateTransaction, cancelTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,
         warrantyClaims, createWarrantyClaim, updateWarrantyClaim, executeCounterSwap, completeProRataClaimSale, reconcileOemReplacementStock, reconcileOemCreditNote,
@@ -1846,17 +2272,18 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         purchases, addPurchase, importPurchases, updatePurchase, deletePurchase,
         purchaseInvoiceQueue, addPurchaseInvoiceUpload, removePurchaseInvoiceUpload,
         paymentVouchers, addPaymentVoucher, deletePaymentVoucher,
-        auditLogs,
+        auditLogs, restoreFromAuditSnapshot,
         dailyCloses, saveDailyClose, reopenDailyClose,
         monthlyCloses, saveMonthlyClose, reopenMonthlyClose,
         yearlyCloses, saveYearlyClose, reopenYearlyClose,
+        reminderLogs, logReminder,
     }), [
         isLoading,
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         standbyBatteries, addStandbyBattery, updateStandbyBattery, retireStandbyBattery,
         serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn, deliverServiceJob,
-        transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
+        transactions, addTransaction, convertQuotationToSale, updateTransaction, cancelTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,
         warrantyClaims, createWarrantyClaim, updateWarrantyClaim, executeCounterSwap, completeProRataClaimSale, reconcileOemReplacementStock, reconcileOemCreditNote,
@@ -1865,10 +2292,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         purchases, addPurchase, importPurchases, updatePurchase, deletePurchase,
         purchaseInvoiceQueue, addPurchaseInvoiceUpload, removePurchaseInvoiceUpload,
         paymentVouchers, addPaymentVoucher, deletePaymentVoucher,
-        auditLogs,
+        auditLogs, restoreFromAuditSnapshot,
         dailyCloses, saveDailyClose, reopenDailyClose,
         monthlyCloses, saveMonthlyClose, reopenMonthlyClose,
         yearlyCloses, saveYearlyClose, reopenYearlyClose,
+        reminderLogs, logReminder,
     ]);
 
     return (

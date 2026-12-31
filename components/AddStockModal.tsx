@@ -1,11 +1,13 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { InventoryItem, ProductType } from '../types.ts';
-import { IconPlus, IconTrash, IconChevronDown } from './icons.tsx';
+import { IconPlus, IconTrash, IconChevronDown, IconScan } from './icons.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
+import { filterVisibleBatches, validateBatchPrices } from '../utils/inventoryForms.ts';
 
 interface ManageStockModalProps {
     productType: ProductType;
@@ -21,6 +23,7 @@ const ExistingBatchRow: React.FC<{
     onUpdateDetails: ManageStockModalProps['onUpdateBatchDetails'];
     onDelete: ManageStockModalProps['onDeleteBatch'];
 }> = ({ batch, onUpdateDetails, onDelete }) => {
+    const { addToast } = useToast();
     const [details, setDetails] = useState({
         batchNumber: batch.batchNumber || '',
         purchasePrice: batch.purchasePrice.toString(),
@@ -32,10 +35,15 @@ const ExistingBatchRow: React.FC<{
     };
 
     const handleSaveDetails = () => {
+        const validation = validateBatchPrices(details.purchasePrice, details.mrp);
+        if ('error' in validation) {
+            addToast(validation.error, 'warning');
+            return;
+        }
         onUpdateDetails(batch.id, {
             batchNumber: details.batchNumber,
-            purchasePrice: parseFloat(details.purchasePrice),
-            mrp: parseFloat(details.mrp)
+            purchasePrice: validation.purchasePrice,
+            mrp: validation.mrp
         });
     };
 
@@ -48,8 +56,8 @@ const ExistingBatchRow: React.FC<{
             <td className="p-2 align-middle font-mono text-xs">{batch.serialNumber || '—'}</td>
             <td className="p-2 align-middle">{new Date(batch.purchaseDate).toLocaleDateString()}</td>
             <td className="p-2 align-middle"><input type="text" name="batchNumber" value={details.batchNumber} onChange={handleDetailChange} className="form-input text-xs p-1"/></td>
-            <td className="p-2 align-middle"><input type="number" name="purchasePrice" value={details.purchasePrice} onChange={handleDetailChange} className="form-input text-xs p-1 w-24 text-right" /></td>
-            <td className="p-2 align-middle"><input type="number" name="mrp" value={details.mrp} onChange={handleDetailChange} className="form-input text-xs p-1 w-24 text-right" /></td>
+            <td className="p-2 align-middle"><input type="number" min="0" step="any" name="purchasePrice" value={details.purchasePrice} onChange={handleDetailChange} className="form-input text-xs p-1 w-24 text-right" /></td>
+            <td className="p-2 align-middle"><input type="number" min="0" step="any" name="mrp" value={details.mrp} onChange={handleDetailChange} className="form-input text-xs p-1 w-24 text-right" /></td>
             <td className="p-2 align-middle text-center font-bold">{batch.stock}</td>
              <td className="p-2 align-middle">
                 <div className="flex items-center justify-center gap-1">
@@ -81,6 +89,8 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         supplierId: '',
     });
     const [addedCount, setAddedCount] = useState(0);
+    const [showSoldRows, setShowSoldRows] = useState(false);
+    const [isScannerOpen, setIsScannerOpen] = useState(false);
     
     const [supplierSearch, setSupplierSearch] = useState('');
     const [showSupplierDropdown, setShowSupplierDropdown] = useState(false);
@@ -111,6 +121,40 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         setNewBatchData(prev => ({ ...prev, [name]: value }));
     };
 
+    const canRapidScan = useMemo(
+        () => validateBatchPrices(newBatchData.purchasePrice, newBatchData.mrp).ok,
+        [newBatchData.purchasePrice, newBatchData.mrp]
+    );
+
+    const handleCameraScan = (scannedCode: string) => {
+        const serial = scannedCode.trim();
+        if (!serial) return;
+        const validation = validateBatchPrices(newBatchData.purchasePrice, newBatchData.mrp);
+        if ('error' in validation) {
+            setNewBatchData(prev => ({ ...prev, serialNumber: serial }));
+            addToast('Serial scanned. Enter dealer price and MRP to add.', 'info');
+            return;
+        }
+        const added = onAddBatch({
+            ...newBatchData,
+            serialNumber: serial,
+            firmId,
+            purchasePrice: validation.purchasePrice,
+            mrp: validation.mrp,
+            stock: 1,
+        });
+        if (!added) {
+            setNewBatchData(prev => ({ ...prev, serialNumber: serial }));
+            return;
+        }
+        setAddedCount(c => c + 1);
+        setNewBatchData(prev => ({
+            ...prev,
+            serialNumber: '',
+            batchNumber: '',
+        }));
+    };
+
     const handleNewBatchSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         const serial = newBatchData.serialNumber.trim();
@@ -118,11 +162,17 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
             addToast('Enter the battery serial number.', 'warning');
             return;
         }
+        const validation = validateBatchPrices(newBatchData.purchasePrice, newBatchData.mrp);
+        if ('error' in validation) {
+            addToast(validation.error, 'warning');
+            return;
+        }
         const added = onAddBatch({
             ...newBatchData,
+            serialNumber: serial,
             firmId,
-            purchasePrice: parseFloat(newBatchData.purchasePrice),
-            mrp: parseFloat(newBatchData.mrp),
+            purchasePrice: validation.purchasePrice,
+            mrp: validation.mrp,
             stock: 1,
         });
         if (!added) return;
@@ -134,9 +184,14 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         }));
     };
 
-    const inStockSerials = useMemo(
-        () => existingBatches.filter(b => b.stock > 0 && b.serialNumber).length,
+    const inStockCount = useMemo(
+        () => existingBatches.filter(b => b.stock > 0).length,
         [existingBatches]
+    );
+    const soldCount = existingBatches.length - inStockCount;
+    const visibleBatches = useMemo(
+        () => filterVisibleBatches(existingBatches, showSoldRows),
+        [existingBatches, showSoldRows]
     );
 
     return (
@@ -146,8 +201,19 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
                 <main className="p-6 space-y-6 flex-1 overflow-y-auto max-h-[70vh]">
                     {existingBatches.length > 0 && (
                         <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                                <h3 className="font-bold text-text-primary">In Stock ({inStockSerials})</h3>
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                                <div className="flex items-center gap-3">
+                                    <h3 className="font-bold text-text-primary">In Stock ({inStockCount})</h3>
+                                    {soldCount > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowSoldRows(v => !v)}
+                                            className="text-xs font-medium text-text-muted hover:text-text-primary underline"
+                                        >
+                                            {showSoldRows ? 'Hide sold (0 stock)' : `Show sold (${soldCount})`}
+                                        </button>
+                                    )}
+                                </div>
                                 {addedCount > 0 && (
                                     <span className="text-sm text-green-600 font-medium">{addedCount} added this session</span>
                                 )}
@@ -166,14 +232,20 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {existingBatches.map(batch => (
+                                        {visibleBatches.length > 0 ? visibleBatches.map(batch => (
                                             <ExistingBatchRow
                                                 key={batch.id}
                                                 batch={batch}
                                                 onUpdateDetails={onUpdateBatchDetails}
                                                 onDelete={onDeleteBatch}
                                             />
-                                        ))}
+                                        )) : (
+                                            <tr>
+                                                <td colSpan={7} className="p-4 text-center text-xs text-text-muted">
+                                                    No units currently in stock. Toggle &ldquo;Show sold&rdquo; to view or delete sold records.
+                                                </td>
+                                            </tr>
+                                        )}
                                     </tbody>
                                 </table>
                             </div>
@@ -236,17 +308,43 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 items-end">
                                 <div className="md:col-span-2">
                                     <label className="block text-xs font-medium text-text-muted mb-1">Serial Number *</label>
-                                    <input type="text" name="serialNumber" placeholder="Scan or enter serial" value={newBatchData.serialNumber} onChange={handleNewBatchInputChange} className="form-input font-mono" required autoFocus />
+                                    <div className="flex gap-2">
+                                        <input type="text" name="serialNumber" placeholder="Scan or enter serial" value={newBatchData.serialNumber} onChange={handleNewBatchInputChange} className="form-input font-mono flex-1" required autoFocus />
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsScannerOpen(v => !v)}
+                                            className={`btn-secondary flex-shrink-0 ${isScannerOpen ? 'border-brand-red text-brand-red' : ''}`}
+                                            aria-label={isScannerOpen ? 'Close camera scanner' : 'Scan serial with camera'}
+                                            title={isScannerOpen ? 'Close camera scanner' : 'Scan serial with camera'}
+                                        >
+                                            <IconScan className="h-4 w-4" />
+                                            <span>{isScannerOpen ? 'Close' : 'Scan'}</span>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label className="block text-xs font-medium text-text-muted mb-1">Dealer Price (Cost)</label>
-                                    <input type="number" name="purchasePrice" placeholder="e.g., 11500" value={newBatchData.purchasePrice} onChange={handleNewBatchInputChange} className="form-input" required />
+                                    <input type="number" min="0" step="any" name="purchasePrice" placeholder="e.g., 11500" value={newBatchData.purchasePrice} onChange={handleNewBatchInputChange} className="form-input" required />
                                 </div>
                                 <div>
                                     <label className="block text-xs font-medium text-text-muted mb-1">MRP</label>
-                                    <input type="number" name="mrp" placeholder="e.g., 14500" value={newBatchData.mrp} onChange={handleNewBatchInputChange} className="form-input" required />
+                                    <input type="number" min="0" step="any" name="mrp" placeholder="e.g., 14500" value={newBatchData.mrp} onChange={handleNewBatchInputChange} className="form-input" required />
                                 </div>
                             </div>
+                            {isScannerOpen && (
+                                <div className="space-y-2">
+                                    <BarcodeScanner
+                                        onScan={handleCameraScan}
+                                        onClose={() => setIsScannerOpen(false)}
+                                        pauseOnScan={!canRapidScan}
+                                    />
+                                    <p className="text-xs text-text-muted">
+                                        {canRapidScan
+                                            ? 'Rapid scan active: each scanned serial is added immediately.'
+                                            : 'Enter Dealer Price and MRP for rapid consecutive scanning, or scan once to fill the serial.'}
+                                    </p>
+                                </div>
+                            )}
                              <div className="flex justify-end pt-2">
                                 <button type="submit" className="btn-primary"><IconPlus className="h-4 w-4"/> Add Battery</button>
                             </div>

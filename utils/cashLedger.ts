@@ -23,7 +23,7 @@ export type CashMovements = {
 /**
  * Shared cash-movement reducer used by both Banking Balances and Day Book /
  * Daily Close so cash drawer and bank deltas follow one canonical set of rules:
- * - Quotations are excluded entirely.
+ * - Quotations and Cancelled transactions are excluded entirely.
  * - Return (credit note) payments are negated (money leaves drawer / bank).
  * - Receipt vouchers add, Payment vouchers subtract.
  * - Contra vouchers transfer between drawer and bank (method Cash = drawer → bank;

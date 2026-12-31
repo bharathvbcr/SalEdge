@@ -4,9 +4,9 @@ import {
     ServiceJob,
     ServiceJobStatus,
     StandbyBattery,
-} from '../types.ts';
-import { roundPaise } from '../indianGST.ts';
-import { normalizeSerial } from './serialNumbers.ts';
+} from '../types.js';
+import { roundPaise } from '../indianGST.js';
+import { normalizeSerial } from './serialNumbers.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 

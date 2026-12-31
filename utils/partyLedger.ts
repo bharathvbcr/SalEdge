@@ -1,6 +1,7 @@
 import type { PaymentVoucher, Purchase, Supplier, Transaction } from '../types.js';
 import { roundPaise } from '../indianGST.js';
 import { isExcludedFromTotals, toLocalDateKey } from './transactionStatus.js';
+import { isStandbyDepositVoucher } from './standbyPool.js';
 import { escapeCsvCell } from './exportEscaping.js';
 
 export type PartyType = 'Customer' | 'Supplier';
@@ -261,7 +262,7 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
                         date: t.date,
                         sortTime,
                         sortOrder: 1,
-                        description: `Refund (${p.method}) for #${refLabel}`,
+                        description: `Refund (${p.method}${p.referenceNumber ? ` [Ref: ${p.referenceNumber}]` : ''}) for #${refLabel}`,
                         voucherType: 'Payment',
                         ref: t.id,
                         debit: p.amount,
@@ -286,7 +287,7 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
                         date: t.date,
                         sortTime,
                         sortOrder: 1,
-                        description: `Payment (${p.method}) for #${refLabel}`,
+                        description: `Payment (${p.method}${p.referenceNumber ? ` [Ref: ${p.referenceNumber}]` : ''}) for #${refLabel}`,
                         voucherType: 'Receipt',
                         ref: t.id,
                         debit: 0,
@@ -299,7 +300,8 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
 
     for (const v of options.paymentVouchers) {
         if (firmFilter && v.firmId !== firmFilter) continue;
-        if (v.partyType !== 'Customer') continue;
+        // Refundable standby deposits are held money, not payment of a bill, so they stay out of dues.
+        if (v.partyType !== 'Customer' || isStandbyDepositVoucher(v)) continue;
         const vKey = (v.partyId || '').toLowerCase().trim();
         if (vKey !== normalizedId) continue;
 

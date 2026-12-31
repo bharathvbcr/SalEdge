@@ -6,6 +6,11 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
+import {
+    buildStockTakeAdjustments,
+    buildStockTakeRows,
+    filterStockTakeRows,
+} from '../utils/inventoryForms.ts';
 
 interface StockTakeModalProps {
     onClose: () => void;
@@ -33,34 +38,29 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
 
     const currencySymbol = config.firms[0]?.financials.currencySymbol || '₹';
 
-    const rows = useMemo(() => {
-        return stockInventory
-            .map(item => {
-                const pt = productTypes.find(p => p.id === item.productTypeId);
-                const name = pt ? `${pt.brandName} ${pt.name}` : 'Unknown';
-                const counted = parseInt(counts[item.id] ?? item.stock.toString(), 10);
-                const variance = (isNaN(counted) ? item.stock : counted) - item.stock;
-                return { item, name, counted: isNaN(counted) ? item.stock : counted, variance };
-            })
-            .filter(row => {
-                if (!search) return true;
-                const q = search.toLowerCase();
-                return (
-                    row.name.toLowerCase().includes(q) ||
-                    row.item.serialNumber?.toLowerCase().includes(q) ||
-                    row.item.batchNumber?.toLowerCase().includes(q)
-                );
-            })
-            .sort((a, b) => a.name.localeCompare(b.name));
-    }, [stockInventory, productTypes, counts, search]);
+    const allRows = useMemo(
+        () => buildStockTakeRows(stockInventory, productTypes, counts),
+        [stockInventory, productTypes, counts]
+    );
 
-    const varianceCount = rows.filter(r => r.variance !== 0).length;
+    const filteredRows = useMemo(
+        () => filterStockTakeRows(allRows, search),
+        [allRows, search]
+    );
+
+    const varianceCount = useMemo(
+        () => allRows.filter(r => r.variance !== 0).length,
+        [allRows]
+    );
+    const visibleVarianceCount = useMemo(
+        () => filteredRows.filter(r => r.variance !== 0).length,
+        [filteredRows]
+    );
+    const hiddenVarianceCount = varianceCount - visibleVarianceCount;
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        const adjustments = rows
-            .filter(r => r.variance !== 0)
-            .map(r => ({ inventoryItemId: r.item.id, countedQty: r.counted }));
+        const adjustments = buildStockTakeAdjustments(allRows);
 
         if (adjustments.length === 0) {
             setConfirmState({
@@ -99,7 +99,10 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
                         className="form-input"
                     />
                     {varianceCount > 0 && (
-                        <p className="text-sm text-orange-600 mt-2 font-medium">{varianceCount} variance(s) detected</p>
+                        <p className="text-sm text-orange-600 mt-2 font-medium">
+                            {varianceCount} variance(s) detected
+                            {hiddenVarianceCount > 0 && ` (${hiddenVarianceCount} hidden by filter)`}
+                        </p>
                     )}
                 </div>
 
@@ -116,11 +119,11 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
                                 </tr>
                             </thead>
                             <tbody>
-                                {rows.length === 0 ? (
+                                {filteredRows.length === 0 ? (
                                     <tr>
                                         <td colSpan={5} className="p-8 text-center text-text-muted">No inventory batches found.</td>
                                     </tr>
-                                ) : rows.map(({ item, name, counted, variance }) => (
+                                ) : filteredRows.map(({ item, name, variance }) => (
                                     <tr key={item.id} className={`border-b border-border-color ${variance !== 0 ? 'bg-orange-50 dark:bg-orange-900/10' : ''}`}>
                                         <td className="p-3 font-medium text-text-primary">{name}</td>
                                         <td className="p-3 text-text-muted text-xs">
@@ -147,7 +150,12 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
                     </div>
 
                     <ModalFooter>
-                        <p className="text-sm text-text-muted">{rows.length} batch(es) • {varianceCount} variance(s)</p>
+                        <p className="text-sm text-text-muted">
+                            {filteredRows.length === allRows.length
+                                ? `${allRows.length} batch(es)`
+                                : `${filteredRows.length} of ${allRows.length} batch(es)`}{' '}
+                            • {varianceCount} variance(s)
+                        </p>
                         <div className="flex gap-3 ml-auto">
                             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
                             <button type="submit" className="btn-primary">Complete Stock Take</button>

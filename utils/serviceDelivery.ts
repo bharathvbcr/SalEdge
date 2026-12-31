@@ -10,7 +10,7 @@ import { backfillTransactionTaxLines } from './gstBackfill.ts';
 import { extractGstFromFinal } from './salePricing.ts';
 import { calculateStandbySettlement } from './standbyPool.ts';
 
-export type ServicePaymentMethod = 'Cash' | 'Card' | 'UPI';
+export type ServicePaymentMethod = 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
 export type ServicePaymentStatus = 'Paid' | 'Due';
 
 /** Default SAC code for battery charging & repair services (18% GST under Regular regime). */
@@ -185,7 +185,7 @@ export function buildServiceTransaction(
     const fromDeposit = roundPaise(Math.min(amount, Math.max(0, input.depositApplied?.amount ?? 0)));
     const balance = roundPaise(amount - fromDeposit);
     const payments: Transaction['payments'] = [];
-    if (fromDeposit > 0) payments.push({ method: toInvoiceMethod(input.depositApplied!.method), amount: fromDeposit });
+    if (fromDeposit > 0) payments.push({ method: input.depositApplied!.method, amount: fromDeposit });
     if (balance > 0 && paymentStatus === 'Paid') payments.push({ method: paymentMethod, amount: balance });
 
     return buildServiceSale({
@@ -203,11 +203,6 @@ export function buildServiceTransaction(
         paymentDueDate,
         notes: trimmedNotes ? `Service Job ${job.id} — ${trimmedNotes}` : `Service Job ${job.id}`,
     });
-}
-
-/** Invoice payments have no 'Bank Transfer'; UPI is the bank-side equivalent. */
-export function toInvoiceMethod(method: PaymentMethod): ServicePaymentMethod {
-    return method === 'Bank Transfer' ? 'UPI' : method;
 }
 
 /** Deposit promised to the service charge but not yet consumed by an invoice. */
@@ -285,7 +280,7 @@ export function settleStandbyLoaner(
     ].filter(line => line.amount > 0);
 
     const vouchers: PaymentVoucher[] = [];
-    const depositMethod = toInvoiceMethod(loaner.depositPaymentMethod);
+    const depositMethod = loaner.depositPaymentMethod;
     let chargesTransactionId: string | undefined;
     if (lines.length > 0) {
         const total = roundPaise(lines.reduce((acc, line) => acc + line.amount, 0));
@@ -403,7 +398,7 @@ export function settleServiceDelivery(
         if (applied > 0 && transactionId) {
             updatedLoaner.depositAppliedTransactionId = transactionId;
             vouchers.push(buildDepositVoucher(job, loaner, {
-                id: newVoucherId(), date: nowIso, firmId: depositFirmId, amount: applied, method: toInvoiceMethod(loaner.depositPaymentMethod), appliedToTransactionId: transactionId,
+                id: newVoucherId(), date: nowIso, firmId: depositFirmId, amount: applied, method: loaner.depositPaymentMethod, appliedToTransactionId: transactionId,
             }));
         }
         if (excess > 0) {

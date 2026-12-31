@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useMemo, useCallback, Reac
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { AppConfig, Firm, AppPreferences } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
+import { resolveInvoiceTemplate } from '../utils/invoiceTemplate.ts';
+import { DEFAULT_WHATSAPP_TEMPLATES, mergeWhatsAppTemplates } from '../utils/whatsappShare.ts';
 
 const DEFAULT_TIER_DISCOUNTS = {
     silver: 0,
@@ -70,10 +72,11 @@ export const INITIAL_CONFIG: AppConfig = {
             ollamaVisionModel: 'auto',
             ollamaTextModel: 'auto',
         },
+        whatsappTemplates: { ...DEFAULT_WHATSAPP_TEMPLATES.english },
     },
 };
 
-function mergeFirmWithDefaults(firm: Firm): Firm {
+export function mergeFirmWithDefaults(firm: Firm): Firm {
     const defaults = INITIAL_CONFIG.firms.find(d => d.id === firm.id);
     return {
         ...firm,
@@ -87,6 +90,7 @@ function mergeFirmWithDefaults(firm: Firm): Firm {
             ...firm.financials,
             upiId: firm.financials?.upiId || '',
         },
+        invoiceTemplate: resolveInvoiceTemplate(firm.invoiceTemplate ?? defaults?.invoiceTemplate),
     };
 }
 
@@ -148,6 +152,7 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                     ...INITIAL_CONFIG.preferences.aiSettings!,
                     ...(config.preferences?.aiSettings || {}),
                 },
+                whatsappTemplates: mergeWhatsAppTemplates(config.preferences?.whatsappTemplates),
             },
         };
     }, [config]);

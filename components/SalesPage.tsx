@@ -15,8 +15,9 @@ import { IconPlus, IconScan, IconClock } from './icons.tsx';
 import { consumeOpenSaleRequest, getSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { consumeViewReceiptRequest, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { clearSaleDraft } from '../utils/saleDraft.ts';
-import { getEffectiveQuotationStatus, isNonSaleTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
+import { getEffectiveQuotationStatus, isQuotationTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
@@ -29,11 +30,11 @@ const DEFAULT_ITEMS_PER_PAGE = 25;
 export const SalesPage: React.FC = () => {
     const {
         inventory, transactions, addTransaction, convertQuotationToSale, updateTransaction,
-        deleteTransaction, getTransactionDeleteWarnings, completeProRataClaimSale,
+        cancelTransaction, deleteTransaction, getTransactionDeleteWarnings, completeProRataClaimSale,
         heldBills, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
     } = useAppData();
     const { productTypes } = useMasterData();
-    const { userRole } = useAuth();
+    const { user, userRole } = useAuth();
     const { config, defaultFirm } = useConfig();
     const { addToast } = useToast();
     const saleCategories = config.preferences.saleCategories ?? [];
@@ -52,6 +53,9 @@ export const SalesPage: React.FC = () => {
     const [isQuickPrint, setIsQuickPrint] = useState(false);
     const [transactionToDelete, setTransactionToDelete] = useState<Transaction | null>(null);
     const [stockDeleteWarnings, setStockDeleteWarnings] = useState<string[] | null>(null);
+    const [transactionToCancel, setTransactionToCancel] = useState<Transaction | null>(null);
+    const [cancelReason, setCancelReason] = useState('');
+    const [cancelStockWarnings, setCancelStockWarnings] = useState<string[] | null>(null);
     const [queueCount, setQueueCount] = useState(0);
 
     const [searchQuery, setSearchQuery] = useState('');
@@ -110,7 +114,7 @@ export const SalesPage: React.FC = () => {
     const quotationCounts = useMemo(() => {
         const counts = { all: 0, Open: 0, Converted: 0, Expired: 0 };
         transactions.forEach(t => {
-            if (!isNonSaleTransaction(t)) return;
+            if (!isQuotationTransaction(t)) return;
             counts.all += 1;
             const status = getEffectiveQuotationStatus(t);
             if (status) counts[status] += 1;
@@ -120,11 +124,11 @@ export const SalesPage: React.FC = () => {
 
     const filteredAndSortedTransactions = useMemo(() => {
         const sourceTransactions = activeTab === 'sales'
-            ? transactions.filter(t => !isNonSaleTransaction(t) && t.type !== 'Return')
+            ? transactions.filter(t => !isQuotationTransaction(t) && t.type !== 'Return')
             : activeTab === 'returns'
                 ? transactions.filter(t => t.type === 'Return')
                 : transactions.filter(t => {
-                    if (!isNonSaleTransaction(t)) return false;
+                    if (!isQuotationTransaction(t)) return false;
                     if (quotationStatusFilter === 'all') return true;
                     return getEffectiveQuotationStatus(t) === quotationStatusFilter;
                 });
@@ -188,8 +192,9 @@ export const SalesPage: React.FC = () => {
                 t => t.id.toLowerCase() === needle || (t.invoiceNumber?.trim().toLowerCase() === needle),
             );
             if (tx) {
-                setActiveTab('sales');
+                setActiveTab(isQuotationTransaction(tx) ? 'quotations' : tx.type === 'Return' ? 'returns' : 'sales');
                 openReceiptForTransaction(tx);
+                setIsQuickPrint(false);
             } else {
                 addToast(`Receipt "${receiptRequest.transactionId}" not found.`, 'error');
             }
@@ -205,8 +210,9 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => {
+    const handleAddSale = (saleData: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null): boolean => {
         const created = addTransaction(saleData);
+        if (!created) return false;
         if (proRataContext?.claimId && saleData.status !== 'Quotation' && saleData.type !== 'Return') {
             const stockLines = created.items.filter(i => !i.isCustom && !i.isBuyback);
             const replacementLine = stockLines.find(i => i.id === proRataContext.replacementInventoryId)
@@ -225,7 +231,7 @@ export const SalesPage: React.FC = () => {
         setQuotationToRevise(null);
         setHeldBillToResume(null);
         refreshQueueCount();
-        if (isNonSaleTransaction(saleData)) {
+        if (isQuotationTransaction(saleData)) {
             setActiveTab('quotations');
         } else if (saleData.type === 'Return') {
             setActiveTab('returns');
@@ -233,27 +239,32 @@ export const SalesPage: React.FC = () => {
             setActiveTab('sales');
             openReceiptForTransaction(created);
         }
+        return true;
     };
 
-    const handleConvertQuotationSubmit = (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => {
+    const handleConvertQuotationSubmit = (quotation: Transaction, saleData: Omit<Transaction, 'id'>): boolean => {
         const createdInvoice = convertQuotationToSale(quotation, saleData);
+        if (!createdInvoice) return false;
         setQuotationToConvert(null);
         setFormOpen(false);
         setIsViewMode(false);
         setActiveTab('sales');
         openReceiptForTransaction(createdInvoice);
+        return true;
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>): boolean => {
+        const updated = updateTransaction(originalTransaction, updatedSaleData);
+        if (!updated) return false;
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
-        if (isNonSaleTransaction(updatedSaleData)) {
+        if (isQuotationTransaction(updatedSaleData)) {
             setActiveTab('quotations');
         } else {
             setActiveTab('sales');
         }
+        return true;
     };
 
     const handleEditClick = (transaction: Transaction) => {
@@ -351,11 +362,33 @@ export const SalesPage: React.FC = () => {
 
     const confirmDeleteTransaction = () => {
         if (!transactionToDelete) return;
-        if (deleteTransaction(transactionToDelete.id, userRole!, true)) {
+        if (deleteTransaction(transactionToDelete.id, userRole || 'staff', true)) {
             setSelectedTransaction(null);
         }
         setTransactionToDelete(null);
         setStockDeleteWarnings(null);
+    };
+
+    const handleCancelTransaction = (transaction: Transaction) => {
+        const warnings = getTransactionDeleteWarnings(transaction.id);
+        setCancelStockWarnings(warnings && !warnings.ok ? warnings.warnings : null);
+        setCancelReason('');
+        setTransactionToCancel(transaction);
+    };
+
+    const confirmCancelTransaction = () => {
+        if (!transactionToCancel || !cancelReason.trim()) return;
+        const ok = cancelTransaction(
+            transactionToCancel.id,
+            cancelReason.trim(),
+            userRole || 'staff',
+            user?.username
+        );
+        if (ok) {
+            setTransactionToCancel(null);
+            setCancelReason('');
+            setCancelStockWarnings(null);
+        }
     };
 
     const closeForm = () => {
@@ -454,6 +487,7 @@ export const SalesPage: React.FC = () => {
                 transactions={paginatedTransactions}
                 onViewDetails={handleViewDetails}
                 onViewReceipt={handleViewReceipt}
+                onCancel={handleCancelTransaction}
                 onDelete={handleDeleteTransaction}
                 onAddTransaction={tryOpenNewSale}
                 searchQuery={searchQuery}
@@ -527,7 +561,8 @@ export const SalesPage: React.FC = () => {
                         setSelectedTransaction(null);
                         setIsQuickPrint(false);
                     }}
-                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : handleEditClick}
+                    onEdit={selectedTransaction.type === 'Sale' && !isQuotationTransaction(selectedTransaction) ? handleReturnClick : handleEditClick}
+                    onCancel={handleCancelTransaction}
                     onConvert={handleConvertQuotationClick}
                     onRevise={handleReviseQuotationClick}
                     onViewLinkedTransaction={handleViewLinkedInvoice}
@@ -549,12 +584,69 @@ export const SalesPage: React.FC = () => {
 
             {transactionToDelete && !stockDeleteWarnings && (
                 <ConfirmationModal
-                    title="Delete Transaction"
-                    message={`Delete transaction ${transactionToDelete.invoiceNumber || transactionToDelete.id}? This cannot be undone.`}
+                    title={isQuotationTransaction(transactionToDelete) ? 'Delete Quotation' : 'Delete Transaction'}
+                    message={`Delete ${isQuotationTransaction(transactionToDelete) ? 'quotation' : 'transaction'} ${transactionToDelete.invoiceNumber || transactionToDelete.id}?${isQuotationTransaction(transactionToDelete) ? ' You can undo this within 10 seconds.' : ''}`}
                     confirmText="Delete"
                     onConfirm={confirmDeleteTransaction}
                     onCancel={() => setTransactionToDelete(null)}
                 />
+            )}
+
+            {transactionToCancel && (
+                <Modal
+                    onClose={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                    size="sm"
+                    ariaLabel="Cancel Invoice"
+                >
+                    <ModalHeader
+                        title={`Cancel ${transactionToCancel.type === 'Return' ? 'Return' : 'Invoice'} ${transactionToCancel.invoiceNumber || transactionToCancel.id}`}
+                        onClose={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                    />
+                    <div className="p-5 space-y-4">
+                        <p className="text-sm text-text-secondary">
+                            This will mark <span className="font-mono font-semibold text-text-primary">{transactionToCancel.invoiceNumber || transactionToCancel.id}</span> as <span className="font-semibold text-red-600">Cancelled</span>, preserve the GST invoice sequence, reverse inventory stock, void warranty logs, and exclude it from all reports and balances.
+                        </p>
+                        {cancelStockWarnings && cancelStockWarnings.length > 0 && (
+                            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-700 text-xs text-amber-800 dark:text-amber-200">
+                                <p className="font-bold mb-1">Stock Warning:</p>
+                                <ul className="list-disc pl-4 space-y-0.5">
+                                    {cancelStockWarnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                                </ul>
+                            </div>
+                        )}
+                        <div>
+                            <label htmlFor="cancel-reason-input" className="block text-sm font-semibold text-text-primary mb-1">
+                                Cancellation Reason <span className="text-red-500">*</span>
+                            </label>
+                            <textarea
+                                id="cancel-reason-input"
+                                value={cancelReason}
+                                onChange={e => setCancelReason(e.target.value)}
+                                rows={3}
+                                placeholder="e.g., Incorrect customer GSTIN, duplicate billing, customer cancelled order"
+                                className="form-input w-full text-sm"
+                                autoFocus
+                            />
+                        </div>
+                    </div>
+                    <ModalFooter>
+                        <button
+                            type="button"
+                            onClick={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                            className="btn-secondary"
+                        >
+                            Keep Invoice
+                        </button>
+                        <button
+                            type="button"
+                            onClick={confirmCancelTransaction}
+                            disabled={!cancelReason.trim()}
+                            className="btn-danger disabled:opacity-50"
+                        >
+                            Confirm Cancellation
+                        </button>
+                    </ModalFooter>
+                </Modal>
             )}
         </div>
     );

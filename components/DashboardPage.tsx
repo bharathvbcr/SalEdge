@@ -80,6 +80,7 @@ const TopProductsWidget: React.FC<{ transactions: Transaction[] }> = ({ transact
         const productStats: Record<string, { name: string; qty: number; revenue: number }> = {};
         
         transactions.forEach(t => {
+            if (isExcludedFromTotals(t)) return;
             t.items.forEach(item => {
                 if (!item.isBuyback && !item.isCustom) {
                     if (!productStats[item.id]) {
@@ -671,10 +672,11 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
     const { filteredTransactions, previousPeriodTransactions, filteredExpenses, previousPeriodExpenses } = useMemo(() => {
         const currentRange = getReportDateRange(filter);
         const previousRange = getPreviousPeriodDateRange(filter);
+        const activeTransactions = transactions.filter(t => !isExcludedFromTotals(t));
 
         return {
-            filteredTransactions: filterByDateRange(transactions, currentRange),
-            previousPeriodTransactions: filterByDateRange(transactions, previousRange),
+            filteredTransactions: filterByDateRange(activeTransactions, currentRange),
+            previousPeriodTransactions: filterByDateRange(activeTransactions, previousRange),
             filteredExpenses: filterByDateRange(expenses, currentRange),
             previousPeriodExpenses: filterByDateRange(expenses, previousRange),
         };

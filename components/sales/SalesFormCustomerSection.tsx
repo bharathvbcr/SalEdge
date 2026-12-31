@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { IconAlertTriangle, IconChevronDown } from '../icons.tsx';
 import { INDIAN_STATES, getStateCodeFromGSTIN } from '../../indianGST.ts';
 import { CustomerRecord } from '../../utils/customerLookup.ts';
@@ -33,6 +33,7 @@ interface SalesFormCustomerSectionProps {
     setCustomerGst: (v: string) => void;
     placeOfSupply: string;
     setPlaceOfSupply: (v: string) => void;
+    isInterstate?: boolean;
     billingAddress: string;
     setBillingAddress: (v: string) => void;
     selectedCustomerData: CustomerData | null;
@@ -49,15 +50,21 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     onSelectCustomer, customerSuggestions, showSuggestions, setShowSuggestions,
     phoneError, customerNameError, saleCategory, setSaleCategory, saleCategories, categoryLabels,
     vehicleNumber, setVehicleNumber, vehicleModel, setVehicleModel,
-    customerGst, setCustomerGst, placeOfSupply, setPlaceOfSupply,
+    customerGst, setCustomerGst, placeOfSupply, setPlaceOfSupply, isInterstate = false,
     billingAddress, setBillingAddress, selectedCustomerData, creditLimitWarning,
     currencySymbol, isReturnMode, onWalkInPreset, compact = false,
 }) => {
-    const [showAdvanced, setShowAdvanced] = useState(false);
+    const [showAdvanced, setShowAdvanced] = useState(() => Boolean(customerGst.trim() || isInterstate));
     const { highlightIndex, setHighlightIndex, resetHighlight, handleKeyDown } = useSuggestionList(
         customerSuggestions,
         (c) => { if (c) { onSelectCustomer(c); resetHighlight(); } }
     );
+
+    useEffect(() => {
+        if (customerGst.trim() || isInterstate) {
+            setShowAdvanced(true);
+        }
+    }, [customerGst, isInterstate]);
 
     const showGstFields = showAdvanced;
     const customerError = customerNameError || phoneError || undefined;

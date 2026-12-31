@@ -348,9 +348,17 @@ export function appendAuditLog(entry: AuditEntryInput): number {
 
 export function listAuditLogs(limit: number, offset: number): Record<string, unknown>[] {
     return db.prepare(`
-        SELECT id, ts, username, role, action, entity_type, entity_id, details
+        SELECT id, ts, username, role, action, entity_type, entity_id, details,
+               CASE WHEN snapshot IS NOT NULL AND length(snapshot) > 0 THEN 1 ELSE 0 END AS has_snapshot
         FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?
     `).all(limit, offset) as Record<string, unknown>[];
+}
+
+export function getAuditLogById(id: number): Record<string, unknown> | undefined {
+    return db.prepare(`
+        SELECT id, ts, username, role, action, entity_type, entity_id, details, snapshot
+        FROM audit_log WHERE id = ?
+    `).get(id) as Record<string, unknown> | undefined;
 }
 
 // ---------------------------------------------------------------------------

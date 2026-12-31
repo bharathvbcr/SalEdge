@@ -50,6 +50,8 @@
     "tests",
     "src-tauri/**/target/**",
     "utils/localDate.ts",
+    "utils/serialNumbers.ts",
+    "utils/standbyPool.ts",
     "utils/reportPeriods.ts",
     "utils/forecasting.ts",
     "components/sales/types.ts",

@@ -1,5 +1,6 @@
 import type { Firm, Transaction } from '../types.js';
-import { isExcludedFromTotals, isNonSaleStatus } from './transactionStatus.js';
+import { getReceiptDocumentTitle, resolveGstMetadata } from '../indianGST.js';
+import { isExcludedFromTotals, isNonSaleStatus, isQuotationStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
@@ -44,18 +45,19 @@ export function extractStateCode(value?: string | null): string | null {
 /**
  * Resolves seller and buyer GST state codes from seller GSTIN, customer GSTIN,
  * and Place of Supply, and determines whether the supply is interstate.
+ * Delegates to `resolveGstMetadata` so POS, receipts and compliance checks agree:
+ * an explicit Place of Supply wins over the buyer GSTIN prefix.
  */
 export function resolveSupplyStateCodes(params: {
     sellerGstin?: string | null;
     customerGst?: string | null;
     placeOfSupply?: string | null;
 }): SupplyStateResolution {
-    const sellerStateCode = extractStateCode(params.sellerGstin);
-    const buyerStateCode =
-        extractStateCode(params.customerGst) ?? extractStateCode(params.placeOfSupply);
-    const isInterstate = Boolean(
-        sellerStateCode && buyerStateCode && sellerStateCode !== buyerStateCode
-    );
+    const { sellerStateCode = null, isInterstate } = resolveGstMetadata(params);
+    const buyerStateCode = resolveGstMetadata({
+        placeOfSupply: params.placeOfSupply,
+        customerGst: params.customerGst,
+    }).placeOfSupply ?? null;
     return { sellerStateCode, buyerStateCode, isInterstate };
 }
 
@@ -108,19 +110,10 @@ export function isInterstateCompositionSupply(params: {
 export function isBillOfSupply(
     transaction: Pick<Transaction, 'taxRegime' | 'status'>
 ): boolean {
-    return !isNonSaleStatus(transaction.status) && transaction.taxRegime === 'Composition';
+    return !isQuotationStatus(transaction.status) && transaction.taxRegime === 'Composition';
 }
 
-/**
- * Returns the compliant receipt document title for a transaction.
- */
-export function getReceiptDocumentTitle(
-    transaction: Pick<Transaction, 'taxRegime' | 'status'>
-): 'Quotation' | 'Bill of Supply' | 'Tax Invoice' {
-    if (isNonSaleStatus(transaction.status)) return 'Quotation';
-    if (transaction.taxRegime === 'Composition') return 'Bill of Supply';
-    return 'Tax Invoice';
-}
+export { getReceiptDocumentTitle };
 
 /**
  * Composition dealers are exempt from E-Invoicing (IRN) under CGST Rule 48(4).

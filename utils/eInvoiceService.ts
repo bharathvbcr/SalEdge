@@ -1,3 +1,4 @@
+import { isNonSaleTransaction } from './transactionStatus.ts';
 import { Transaction } from '../types.ts';
 import { api } from './api.ts';
 import { isEInvoiceEligible, isEInvoiceRequired } from './gstCompliance.ts';
@@ -119,5 +120,5 @@ export function requiresEInvoice(transaction: Transaction, mandateApplied = fals
 }
 
 export function requiresEWayBill(transaction: Transaction): boolean {
-    return transaction.total >= 50000 && transaction.type === 'Sale';
+    return transaction.total >= 50000 && transaction.type === 'Sale' && !isNonSaleTransaction(transaction);
 }

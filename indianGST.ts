@@ -163,6 +163,86 @@ export function getStateCodeFromGSTIN(gstin: string): string | null {
     return gstin.substring(0, 2);
 }
 
+const VALID_INDIAN_STATE_CODES = new Set(INDIAN_STATES.map(s => s.code));
+
+export function isValidIndianStateCode(code?: string | null): code is string {
+    return typeof code === 'string' && VALID_INDIAN_STATE_CODES.has(code.trim());
+}
+
+export function normalizeIndianStateCode(code?: string | null): string | undefined {
+    if (typeof code !== 'string') return undefined;
+    const trimmed = code.trim();
+    return VALID_INDIAN_STATE_CODES.has(trimmed) ? trimmed : undefined;
+}
+
+export interface ResolveGstMetadataInput {
+    placeOfSupply?: string | null;
+    customerGst?: string | null;
+    sellerGstin?: string | null;
+}
+
+export interface ResolvedGstMetadata {
+    placeOfSupply?: string;
+    sellerStateCode?: string;
+    isInterstate: boolean;
+}
+
+/**
+ * Shared GST metadata resolver for desktop and mobile POS flows.
+ * Precedence for effective Place of Supply:
+ *   1. Explicit valid `placeOfSupply` state code
+ *   2. Valid 2-digit state code prefix from `customerGst`
+ *   3. Valid 2-digit state code prefix from `sellerGstin`
+ */
+export function resolveGstMetadata({
+    placeOfSupply,
+    customerGst,
+    sellerGstin,
+}: ResolveGstMetadataInput): ResolvedGstMetadata {
+    const sellerStateCode = normalizeIndianStateCode(
+        sellerGstin ? getStateCodeFromGSTIN(sellerGstin.trim()) : null
+    );
+    const explicitPos = normalizeIndianStateCode(placeOfSupply);
+    const buyerGstState = normalizeIndianStateCode(
+        customerGst ? getStateCodeFromGSTIN(customerGst.trim()) : null
+    );
+    const effectivePlaceOfSupply = explicitPos ?? buyerGstState ?? sellerStateCode;
+    const isInterstate = Boolean(
+        sellerStateCode &&
+        effectivePlaceOfSupply &&
+        isInterstateTransaction(sellerStateCode, effectivePlaceOfSupply)
+    );
+
+    return {
+        placeOfSupply: effectivePlaceOfSupply,
+        sellerStateCode,
+        isInterstate,
+    };
+}
+
+/** Convenience accessor for the Place of Supply part of `resolveGstMetadata`. */
+export function resolvePlaceOfSupply(
+    placeOfSupply?: string,
+    customerGst?: string,
+    sellerGstinOrState?: string,
+): string | undefined {
+    return resolveGstMetadata({ placeOfSupply, customerGst, sellerGstin: sellerGstinOrState }).placeOfSupply;
+}
+
+/**
+ * Return the GST-compliant document heading for a transaction receipt.
+ */
+export function getReceiptDocumentTitle(tx: {
+    status?: string;
+    type?: string;
+    taxRegime?: 'Regular' | 'Composition';
+}): 'Quotation' | 'Credit Note' | 'Bill of Supply' | 'Tax Invoice' {
+    if (tx.status === 'Quotation' || tx.status === 'Converted' || tx.status === 'Expired') return 'Quotation';
+    if (tx.type === 'Return') return 'Credit Note';
+    if (tx.taxRegime === 'Composition') return 'Bill of Supply';
+    return 'Tax Invoice';
+}
+
 // Utility: Check if transaction is interstate
 export function isInterstateTransaction(sellerStateCode: string, buyerStateCode: string): boolean {
     return sellerStateCode !== buyerStateCode;

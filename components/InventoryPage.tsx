@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { AddStockModal } from './AddStockModal.tsx';
@@ -22,19 +22,22 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { FormField } from './FormField.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
+import { BarcodeLabelEntry, buildBarcodeLabelEntry } from '../utils/barcodeLabels.ts';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { consumeInventorySearchRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
+import { filterInventoryProducts, isBatterySpecRequired } from '../utils/inventoryForms.ts';
 
 // --- Product Form Modal Component ---
 const ProductFormModal: React.FC<{
     product?: ProductType | null;
-    onSave: (data: Omit<ProductType, 'id'> | ProductType) => void;
+    onSave: (data: Omit<ProductType, 'id'> | ProductType, options?: { openAddStock?: boolean }) => void;
     onClose: () => void;
 }> = ({ product, onSave, onClose }) => {
     const { config } = useConfig();
     const { t, subtitle, formatTechnology } = useTerminology();
+    const openAddStockOnSubmitRef = useRef(false);
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : ['Inverter', '2-Wheeler', '3-Wheeler', '4-Wheeler', 'Truck', 'Generator', 'Solar', 'E-Rickshaw', 'Other'];
@@ -71,12 +74,15 @@ const ProductFormModal: React.FC<{
             defaultGuaranteeMonths: Number(formData.defaultGuaranteeMonths),
             defaultWarrantyMonths: Number(formData.defaultWarrantyMonths),
         }
-        onSave(product ? { ...saveData, id: product.id } : saveData);
+        const openAddStock = openAddStockOnSubmitRef.current;
+        openAddStockOnSubmitRef.current = false;
+        onSave(product ? { ...saveData, id: product.id } : saveData, { openAddStock });
     };
 
     const categories = productCategories;
     const technologies = ['Tubular', 'Flat Plate', 'SMF', 'Gel', 'Lithium'];
     const cRatings = ['C20', 'C10', 'C5', 'N/A'];
+    const specsRequired = isBatterySpecRequired(formData.category);
 
     return (
         <Modal onClose={onClose} size="lg" ariaLabel={product ? 'Edit Product Type' : 'Add New Product Type'}>
@@ -131,11 +137,11 @@ const ProductFormModal: React.FC<{
                                     {cRatings.map(r => <option key={r} value={r}>{r}</option>)}
                                 </select>
                             </FormField>
-                            <FormField label="Capacity">
-                                <input type="text" placeholder="e.g. 150Ah" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className="form-input" required />
+                            <FormField label={specsRequired ? 'Capacity' : 'Capacity (Optional)'}>
+                                <input type="text" placeholder="e.g. 150Ah" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className="form-input" required={specsRequired} />
                             </FormField>
-                            <FormField label="Voltage">
-                                <input type="text" placeholder="e.g. 12V" value={formData.voltage} onChange={e => setFormData({...formData, voltage: e.target.value})} className="form-input" required />
+                            <FormField label={specsRequired ? 'Voltage' : 'Voltage (Optional)'}>
+                                <input type="text" placeholder="e.g. 12V" value={formData.voltage} onChange={e => setFormData({...formData, voltage: e.target.value})} className="form-input" required={specsRequired} />
                             </FormField>
                         </div>
                     </div>
@@ -158,7 +164,22 @@ const ProductFormModal: React.FC<{
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
                             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-                            <button type="submit" className="btn-primary">Save Product</button>
+                            <button
+                                type="submit"
+                                onClick={() => { openAddStockOnSubmitRef.current = false; }}
+                                className={product ? 'btn-primary' : 'btn-secondary'}
+                            >
+                                Save Product
+                            </button>
+                            {!product && (
+                                <button
+                                    type="submit"
+                                    onClick={() => { openAddStockOnSubmitRef.current = true; }}
+                                    className="btn-primary"
+                                >
+                                    Save &amp; Add Stock
+                                </button>
+                            )}
                         </div>
                     </ModalFooter>
                 </form>
@@ -210,7 +231,8 @@ export const InventoryPage: React.FC = () => {
     const [itemsPerPage, setItemsPerPage] = useState(25);
     const [itemToAdjust, setItemToAdjust] = useState<InventoryItem | null>(null);
     const [itemForHistory, setItemForHistory] = useState<InventoryItem | null>(null);
-    const [itemToPrintBarcode, setItemToPrintBarcode] = useState<InventoryItem | null>(null);
+    const [barcodePrintQueue, setBarcodePrintQueue] = useState<BarcodeLabelEntry[] | null>(null);
+    const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(() => new Set());
     const [isStockTakeOpen, setStockTakeOpen] = useState(false);
     const [activeTab, setActiveTab] = useState<'stock' | 'scrap' | 'suppliers'>('stock');
     const { addToast } = useToast();
@@ -227,10 +249,51 @@ export const InventoryPage: React.FC = () => {
 
     usePageIntent(applyInventorySearchIntent);
 
-    useBarcodeWedge(activeTab === 'stock' && !isManageStockModalOpen && !isProductFormOpen && !isStockTakeOpen, (code) => {
+    useBarcodeWedge(activeTab === 'stock' && !isManageStockModalOpen && !isProductFormOpen && !isStockTakeOpen && !barcodePrintQueue, (code) => {
         setSearchQuery(code);
         addToast(`Looking up: ${code}`, 'info');
     });
+
+    useEffect(() => {
+        setSelectedBatchIds(new Set());
+    }, [expandedProductId, activeTab]);
+
+    const openBarcodePrintQueue = useCallback((items: InventoryItem[], product?: ProductType) => {
+        const entries = items.map(item =>
+            buildBarcodeLabelEntry(
+                item,
+                product ?? productTypes.find(pt => pt.id === item.productTypeId),
+            ),
+        );
+        if (entries.length === 0) return;
+        setBarcodePrintQueue(entries);
+    }, [productTypes]);
+
+    const toggleBatchSelection = useCallback((itemId: string) => {
+        setSelectedBatchIds(prev => {
+            const next = new Set(prev);
+            if (next.has(itemId)) {
+                next.delete(itemId);
+            } else {
+                next.add(itemId);
+            }
+            return next;
+        });
+    }, []);
+
+    const toggleSelectAllBatches = useCallback((items: InventoryItem[]) => {
+        const itemIds = items.map(i => i.id);
+        setSelectedBatchIds(prev => {
+            const allSelected = itemIds.length > 0 && itemIds.every(id => prev.has(id));
+            const next = new Set(prev);
+            if (allSelected) {
+                itemIds.forEach(id => next.delete(id));
+            } else {
+                itemIds.forEach(id => next.add(id));
+            }
+            return next;
+        });
+    }, []);
 
     const stockInventory = useMemo(() => inventory, [inventory]);
 
@@ -254,38 +317,7 @@ export const InventoryPage: React.FC = () => {
     }, [stockInventory, productTypes]);
 
     const filteredAndSortedProducts = useMemo(() => {
-        // ... (sorting logic same as before)
-        let products = productTypes.map(pt => {
-            let relevantInventory = stockInventory.filter(inv => inv.productTypeId === pt.id);
-
-            if (searchQuery) {
-                const lowerQuery = searchQuery.toLowerCase();
-                const productMatches = pt.name.toLowerCase().includes(lowerQuery) ||
-                                       pt.brandName.toLowerCase().includes(lowerQuery) ||
-                                       pt.category.toLowerCase().includes(lowerQuery);
-                
-                if (!productMatches) {
-                     relevantInventory = relevantInventory.filter(i => 
-                        (i.serialNumber && i.serialNumber.toLowerCase().includes(lowerQuery)) ||
-                        (i.batchNumber && i.batchNumber.toLowerCase().includes(lowerQuery))
-                    );
-                }
-            }
-
-            const totalStock = relevantInventory.reduce((sum, item) => sum + item.stock, 0);
-            const lowStockThreshold = pt.lowStockThreshold || 0;
-            return { ...pt, totalStock, inventoryItems: relevantInventory, lowStockThreshold };
-        });
-
-        if (searchQuery) {
-            const lowerQuery = searchQuery.toLowerCase();
-            products = products.filter(p => {
-                 const productMatches = p.name.toLowerCase().includes(lowerQuery) ||
-                                        p.brandName.toLowerCase().includes(lowerQuery) ||
-                                        p.category.toLowerCase().includes(lowerQuery);
-                 return productMatches || p.inventoryItems.length > 0;
-            });
-        }
+        let products = filterInventoryProducts(productTypes, stockInventory, searchQuery);
 
         if (lowStockOnly) {
             products = products.filter(p =>
@@ -349,14 +381,22 @@ export const InventoryPage: React.FC = () => {
         return `${currency}${min.toLocaleString('en-IN')} - ${currency}${max.toLocaleString('en-IN')}`;
     };
 
-    const handleSaveProduct = (data: Omit<ProductType, 'id'> | ProductType) => {
+    const handleSaveProduct = (
+        data: Omit<ProductType, 'id'> | ProductType,
+        options?: { openAddStock?: boolean }
+    ) => {
+        let savedProduct: ProductType;
         if ('id' in data) {
             updateProductType(data);
+            savedProduct = data;
         } else {
-            addProductType(data);
+            savedProduct = addProductType(data);
         }
         setProductFormOpen(false);
         setProductToEdit(null);
+        if (options?.openAddStock) {
+            handleOpenManageStock(savedProduct);
+        }
     };
 
     const handleOpenProductForm = (product?: ProductType) => {
@@ -423,7 +463,7 @@ export const InventoryPage: React.FC = () => {
                             <SearchInput
                               value={searchQuery}
                               onChange={setSearchQuery}
-                              placeholder="Search by name, serial..."
+                              placeholder="Search by name, barcode, serial..."
                             />
                             <button
                                 type="button"
@@ -508,7 +548,7 @@ export const InventoryPage: React.FC = () => {
                                             </td>
                                             <td className="p-4"><span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs rounded-full">{p.category}</span></td>
                                             <td className="p-4 text-xs text-text-muted">
-                                                <div>{p.specifications.capacity} / {p.specifications.voltage}</div>
+                                                <div>{[p.specifications.capacity, p.specifications.voltage].filter(Boolean).join(' / ') || '—'}</div>
                                                 {p.specifications.technology && <div>{formatTechnology(p.specifications.technology)}</div>}
                                                 {p.specifications.cRating && p.specifications.cRating !== 'N/A' && <div className="font-semibold text-brand-red">{p.specifications.cRating}</div>}
                                             </td>
@@ -530,7 +570,12 @@ export const InventoryPage: React.FC = () => {
                                                 </div>
                                             </td>
                                         </tr>
-                                        {isExpanded && (
+                                        {isExpanded && (() => {
+                                            const inStockItems = p.inventoryItems.filter(i => i.stock > 0);
+                                            const selectedInStockItems = inStockItems.filter(i => selectedBatchIds.has(i.id));
+                                            const allInStockSelected = inStockItems.length > 0 && selectedInStockItems.length === inStockItems.length;
+
+                                            return (
                                             <tr className="bg-bg-primary/50 shadow-inner">
                                                 <td colSpan={userRole === 'admin' ? 8 : 7} className="p-0">
                                                     <div className="p-4 md:p-6">
@@ -541,7 +586,7 @@ export const InventoryPage: React.FC = () => {
                                                                     Batch Inventory
                                                                 </h4>
                                                                 <p className="text-sm text-text-muted mt-1">
-                                                                    In stock: <span className="font-medium text-text-secondary">{p.inventoryItems.filter(i => i.stock > 0).length}</span>
+                                                                    In stock: <span className="font-medium text-text-secondary">{inStockItems.length}</span>
                                                                     {p.inventoryItems.some(i => i.stock === 0 && i.serialNumber) && (
                                                                         <> · Sold: <span className="font-medium text-text-secondary">{p.inventoryItems.filter(i => i.stock === 0 && i.serialNumber).length}</span></>
                                                                     )}
@@ -551,18 +596,49 @@ export const InventoryPage: React.FC = () => {
                                                                     {p.defaultWarrantyMonths ? ` + ${p.defaultWarrantyMonths} mo warranty` : ''}
                                                                 </p>
                                                             </div>
-                                                            <div className="flex gap-2">
-                                                                 <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="btn-info">
+                                                            <div className="flex flex-wrap gap-2">
+                                                                {inStockItems.length > 0 && (
+                                                                    <>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => { e.stopPropagation(); openBarcodePrintQueue(selectedInStockItems, p); }}
+                                                                            disabled={selectedInStockItems.length === 0}
+                                                                            className="btn-secondary"
+                                                                        >
+                                                                            <IconPrint className="h-4 w-4" />
+                                                                            Print Selected{selectedInStockItems.length > 0 ? ` (${selectedInStockItems.length})` : ''}
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => { e.stopPropagation(); openBarcodePrintQueue(inStockItems, p); }}
+                                                                            className="btn-secondary"
+                                                                        >
+                                                                            <IconPrint className="h-4 w-4" />
+                                                                            Print All In-Stock Serials
+                                                                        </button>
+                                                                    </>
+                                                                )}
+                                                                <button onClick={(e) => { e.stopPropagation(); handleOpenManageStock(p); }} className="btn-info">
                                                                     <IconPlus className="h-4 w-4" /> Add Stock
-                                                                 </button>
+                                                                </button>
                                                             </div>
                                                         </div>
 
-                                                        {p.inventoryItems.filter(i => i.stock > 0).length > 0 ? (
+                                                        {inStockItems.length > 0 ? (
                                                             <div className="bg-bg-secondary rounded-lg border border-border-color overflow-hidden">
                                                                 <table className="w-full text-sm">
                                                                     <thead className="bg-bg-tertiary border-b border-border-color text-xs uppercase text-text-muted font-semibold tracking-wider">
                                                                         <tr>
+                                                                            <th className="p-4 w-10 text-center">
+                                                                                <input
+                                                                                    type="checkbox"
+                                                                                    checked={allInStockSelected}
+                                                                                    onChange={() => toggleSelectAllBatches(inStockItems)}
+                                                                                    onClick={(e) => e.stopPropagation()}
+                                                                                    aria-label={`Select all in-stock items for ${p.brandName} ${p.name}`}
+                                                                                    className="rounded border-border-color cursor-pointer"
+                                                                                />
+                                                                            </th>
                                                                             <th className="p-4 text-left">Serial / Batch</th>
                                                                             <th className="p-4 text-left">Dates & Age</th>
                                                                             {userRole === 'admin' && <th className="p-4 text-right">Cost Price</th>}
@@ -572,10 +648,21 @@ export const InventoryPage: React.FC = () => {
                                                                         </tr>
                                                                     </thead>
                                                                     <tbody className="divide-y divide-border-color">
-                                                                        {p.inventoryItems.filter(item => item.stock > 0).map(item => {
+                                                                        {inStockItems.map(item => {
                                                                             const ageInDays = Math.floor((Date.now() - new Date(item.purchaseDate).getTime()) / (1000 * 60 * 60 * 24));
+                                                                            const isRowSelected = selectedBatchIds.has(item.id);
                                                                             return (
-                                                                            <tr key={item.id} className="hover:bg-bg-tertiary/40 transition-colors group">
+                                                                            <tr key={item.id} className={`hover:bg-bg-tertiary/40 transition-colors group ${isRowSelected ? 'bg-brand-red/5' : ''}`}>
+                                                                                <td className="p-4 w-10 text-center">
+                                                                                    <input
+                                                                                        type="checkbox"
+                                                                                        checked={isRowSelected}
+                                                                                        onChange={() => toggleBatchSelection(item.id)}
+                                                                                        onClick={(e) => e.stopPropagation()}
+                                                                                        aria-label={`Select ${item.serialNumber || item.batchNumber || item.id}`}
+                                                                                        className="rounded border-border-color cursor-pointer"
+                                                                                    />
+                                                                                </td>
                                                                                 <td className="p-4">
                                                                                     <div className="flex flex-col gap-1">
                                                                                         <div className="font-mono font-medium text-text-primary">
@@ -612,7 +699,7 @@ export const InventoryPage: React.FC = () => {
                                                                                 </td>
                                                                                 <td className="p-4">
                                                                                     <div className="flex justify-center items-center gap-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
-                                                                                         <button onClick={(e) => {e.stopPropagation(); setItemToPrintBarcode(item)}} title="Print Barcodes" className="btn-icon" aria-label="Print barcodes">
+                                                                                         <button onClick={(e) => {e.stopPropagation(); openBarcodePrintQueue([item], p)}} title="Print Barcodes" className="btn-icon" aria-label="Print barcodes">
                                                                                              <IconPrint className="h-4 w-4"/>
                                                                                          </button>
                                                                                         <button onClick={(e) => {e.stopPropagation(); handleOpenAdjustModal(item)}} title="Adjust Stock" className="btn-icon text-yellow-600 hover:bg-yellow-500/10" aria-label="Adjust stock"><IconAdjustments className="h-4 w-4" /></button>
@@ -636,7 +723,8 @@ export const InventoryPage: React.FC = () => {
                                                     </div>
                                                 </td>
                                             </tr>
-                                        )}
+                                            );
+                                        })()}
                                     </React.Fragment>
                                 )}) : (
                                     <tr><td colSpan={userRole === 'admin' ? 8 : 7}><EmptyState icon={<IconBox/>} title="No Products Found" message="Add your first product to get started." action={{label: 'Add New Product', onClick: () => handleOpenProductForm()}} /></td></tr>
@@ -715,18 +803,12 @@ export const InventoryPage: React.FC = () => {
             
             {itemToAdjust && <StockAdjustmentModal item={itemToAdjust} productType={productTypes.find(p => p.id === itemToAdjust.productTypeId)!} onClose={() => setItemToAdjust(null)} />}
             {itemForHistory && <InventoryHistoryModal item={itemForHistory} productType={productTypes.find(p => p.id === itemForHistory.productTypeId)!} onClose={() => setItemForHistory(null)} />}
-            {itemToPrintBarcode && (() => {
-                const pt = productTypes.find(p => p.id === itemToPrintBarcode.productTypeId);
-                const fullName = pt ? `${pt.brandName} ${pt.name}` : 'Unknown';
-                return (
-                    <BarcodeModal
-                        batch={itemToPrintBarcode}
-                        productName={fullName}
-                        sku={pt?.id || itemToPrintBarcode.batchNumber}
-                        onClose={() => setItemToPrintBarcode(null)}
-                    />
-                );
-            })()}
+            {barcodePrintQueue && barcodePrintQueue.length > 0 && (
+                <BarcodeModal
+                    entries={barcodePrintQueue}
+                    onClose={() => setBarcodePrintQueue(null)}
+                />
+            )}
             {isStockTakeOpen && <StockTakeModal onClose={() => setStockTakeOpen(false)} />}
         </div>
     );

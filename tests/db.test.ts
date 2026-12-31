@@ -27,6 +27,7 @@ const {
     setData,
     appendAuditLog,
     listAuditLogs,
+    getAuditLogById,
     createDataSnapshot,
     getAllDataVersions,
 } = await import('../server/db.ts');
@@ -74,6 +75,42 @@ describe('append-only audit trail', () => {
         assert.ok(id > 0);
         const rows = listAuditLogs(10, 0);
         assert.ok(rows.some(r => r.id === id && r.action === 'DATA_RESET' && typeof r.ts === 'string'));
+    });
+
+    it('listAuditLogs exposes has_snapshot without returning raw snapshot, while getAuditLogById returns snapshot', () => {
+        const snap = JSON.stringify({ id: 'EXP-1', description: 'Diesel', amount: 500 });
+        const withSnapId = appendAuditLog({
+            username: 'admin',
+            role: 'admin',
+            action: 'DELETE',
+            entityType: 'Expense',
+            entityId: 'EXP-1',
+            details: 'Deleted expense',
+            snapshot: snap,
+        });
+        const withoutSnapId = appendAuditLog({
+            username: 'admin',
+            role: 'admin',
+            action: 'RESTORE',
+            entityType: 'Expense',
+            entityId: 'EXP-1',
+            details: 'Restored expense',
+        });
+
+        const rows = listAuditLogs(10, 0);
+        const withSnapRow = rows.find(r => r.id === withSnapId);
+        const withoutSnapRow = rows.find(r => r.id === withoutSnapId);
+
+        assert.ok(withSnapRow);
+        assert.equal(withSnapRow.has_snapshot, 1);
+        assert.equal('snapshot' in withSnapRow, false);
+
+        assert.ok(withoutSnapRow);
+        assert.equal(withoutSnapRow.has_snapshot, 0);
+
+        const full = getAuditLogById(withSnapId);
+        assert.ok(full);
+        assert.equal(full.snapshot, snap);
     });
 
     it('UPDATE on audit_log is aborted by trigger', () => {

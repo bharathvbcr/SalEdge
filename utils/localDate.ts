@@ -17,3 +17,16 @@ export function toDateKeyLocal(date: Date): string {
 export function todayKeyLocal(): string {
     return toDateKeyLocal(new Date());
 }
+
+/**
+ * Adds a number of calendar days to a YYYY-MM-DD local date key (falling back
+ * to today if the input is empty or malformed) and returns a YYYY-MM-DD key.
+ */
+export function addDaysToDateKey(baseDateKey: string, days: number): string {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseDateKey.trim());
+    const base = match
+        ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+        : new Date();
+    base.setDate(base.getDate() + days);
+    return toDateKeyLocal(base);
+}

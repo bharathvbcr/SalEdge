@@ -131,7 +131,7 @@ export interface ServiceJob {
     // Delivery & POS Billing Fields (optional for backward compatibility with legacy jobs)
     firmId?: string;
     deliveredDate?: string;
-    paymentMethod?: 'Cash' | 'Card' | 'UPI';
+    paymentMethod?: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
     paymentStatus?: 'Paid' | 'Due';
     transactionId?: string;
     sacCode?: string;
@@ -270,10 +270,14 @@ export interface Transaction {
     taxBuckets?: TransactionTaxBucket[];
     total: number;
     payments: {
-        method: 'Cash' | 'Card' | 'UPI';
+        method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
         amount: number;
+        referenceNumber?: string;
     }[];
-    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired';
+    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired' | 'Cancelled';
+    cancelledAt?: string;
+    cancelReason?: string;
+    cancelledBy?: string;
     validUntil?: string; // Quotation validity date (YYYY-MM-DD or ISO)
     convertedToTransactionId?: string; // Invoice ID created when a quotation is converted
     revisedFromTransactionId?: string; // Original quotation ID when a quote is revised
@@ -612,6 +616,41 @@ export interface FinancialSettings {
     upiId?: string; // New: For QR Code generation
 }
 
+export type InvoiceTheme = 'classic-gst' | 'compact-modern' | 'thermal-80mm' | 'thermal-58mm';
+
+export type InvoicePaperSize = 'a4' | 'a5' | 'thermal-80mm' | 'thermal-58mm';
+
+export interface InvoiceBankDetails {
+    bankName: string;
+    accountHolderName: string;
+    accountNumber: string;
+    ifscCode: string;
+    branchName: string;
+}
+
+export interface InvoiceFieldVisibility {
+    showLogo: boolean;
+    showHsnSac: boolean;
+    showItemDiscount: boolean;
+    showSerialNumbers: boolean;
+    showVehicleDetails: boolean;
+    showUpiQr: boolean;
+    showBankDetails: boolean;
+    showSignature: boolean;
+    showAmountInWords: boolean;
+    showTerms: boolean;
+}
+
+export interface InvoiceTemplateConfig {
+    theme: InvoiceTheme;
+    paperSize: InvoicePaperSize;
+    accentColor: string;
+    bankDetails: InvoiceBankDetails;
+    signatoryImage?: string;
+    signatoryLabel: string;
+    fields: InvoiceFieldVisibility;
+}
+
 export interface LoyaltySettings {
     enabled: boolean;
     earnRate: number; // Amount spent to earn 1 point
@@ -844,6 +883,34 @@ export interface AiChatResult {
     meta?: AiResponseMeta;
 }
 
+export type WhatsAppTemplatePreset = 'english' | 'hinglish';
+
+export type WhatsAppTemplateKey =
+    | 'invoice'
+    | 'quotation'
+    | 'paymentReminder'
+    | 'ledgerStatement'
+    | 'serviceReceipt';
+
+export interface WhatsAppTemplatesConfig {
+    preset: WhatsAppTemplatePreset;
+    invoice: string;
+    quotation: string;
+    paymentReminder: string;
+    ledgerStatement: string;
+    serviceReceipt: string;
+}
+
+export interface ReminderLog {
+    id: string;
+    customerId: string;
+    transactionId?: string;
+    sentAt: string; // ISO string
+    amountDue: number;
+    channel: 'whatsapp' | 'web_share';
+    sentByRole: UserRole;
+}
+
 export interface AppPreferences {
     defaultDashboardView: ReportPeriodPreference;
     defaultLowStockAlert: number;
@@ -859,12 +926,14 @@ export interface AppPreferences {
     /** True when the firm's aggregate turnover crosses the e-invoicing mandate threshold. */
     eInvoiceMandateApplied?: boolean;
     aiSettings?: AiSettings;
+    whatsappTemplates?: WhatsAppTemplatesConfig;
 }
 
 export interface Firm {
     id: string;
     shopDetails: ShopDetails;
     financials: FinancialSettings;
+    invoiceTemplate?: InvoiceTemplateConfig;
 }
 
 export interface AppConfig {
@@ -886,12 +955,14 @@ export interface InventoryLog {
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'WarrantyClaim' | 'AppData' | 'Database';
+    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'CANCEL' | 'RESTORE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
+    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'PaymentVoucher' | 'ServiceJob' | 'WarrantyClaim' | 'AppData' | 'Database';
     entityId: string;
     userRole: UserRole;
+    username?: string;
     details: string;
     snapshot?: string; // JSON snapshot of deleted entity
+    hasSnapshot?: boolean;
 }
 
 export interface AppNotification {
