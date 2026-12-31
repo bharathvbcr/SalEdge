@@ -7,14 +7,24 @@
     "emitDeclarationOnly": true,
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "DOM"],
     "rootDir": ".",
     "outDir": "./.tsbuild/shared",
     "tsBuildInfoFile": "./.tsbuild/shared.tsbuildinfo"
   },
   "files": [
     "types.ts",
+    "indianGST.ts",
     "utils/transactionStatus.ts",
-    "utils/gstCompliance.ts"
+    "utils/gstCompliance.ts",
+    "utils/gstReports.ts",
+    "utils/gstBackfill.ts",
+    "utils/salePricing.ts",
+    "utils/exportEscaping.ts",
+    "components/sales/types.ts",
+    "utils/reports.ts",
+    "utils/reportPeriods.ts",
+    "utils/partyLedger.ts",
+    "utils/accountingExports.ts"
   ]
 }

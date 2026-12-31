@@ -1,6 +1,6 @@
 import type { AiBusinessSnapshot, Expense, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.ts';
 import { computeMomGrowth, computeMonthlySales } from './forecasting.ts';
-import { isNonSaleTransaction } from './transactionStatus.ts';
+import { isExcludedFromTotals } from './transactionStatus.ts';
 import {
     computePayablesAging,
     computeProfitLoss,
@@ -46,7 +46,7 @@ export function buildAiBusinessSnapshot(
     const pl = computeProfitLoss(periodTransactions, periodExpenses);
 
     const completedSales = periodTransactions.filter(
-        t => t.type !== 'Return' && !isNonSaleTransaction(t),
+        t => t.type !== 'Return' && !isExcludedFromTotals(t),
     );
 
     // Product ranking is line-grain and excludes tax/discounts/buyback/custom.

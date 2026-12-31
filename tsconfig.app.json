@@ -30,7 +30,6 @@
     "App.tsx",
     "index.tsx",
     "constants.ts",
-    "indianGST.ts",
     "vite-env.d.ts",
     "components/**/*.ts",
     "components/**/*.tsx",
@@ -49,8 +48,17 @@
     "server",
     "tests",
     "src-tauri/**/target/**",
+    "utils/transactionStatus.ts",
     "utils/gstCompliance.ts",
-    "utils/transactionStatus.ts"
+    "utils/gstReports.ts",
+    "utils/gstBackfill.ts",
+    "utils/salePricing.ts",
+    "utils/exportEscaping.ts",
+    "components/sales/types.ts",
+    "utils/reports.ts",
+    "utils/reportPeriods.ts",
+    "utils/partyLedger.ts",
+    "utils/accountingExports.ts"
   ],
   "references": [
     { "path": "./tsconfig.shared.json" }

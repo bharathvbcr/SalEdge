@@ -1,4 +1,4 @@
-import { LineTaxBreakdown, ProductType, TransactionTaxBucket } from '../../types.ts';
+import { LineTaxBreakdown, ProductType, TransactionTaxBucket } from '../../types.js';
 
 export interface CartItem {
     itemId: string;

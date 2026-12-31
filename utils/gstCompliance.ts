@@ -1,5 +1,5 @@
 import type { Firm, Transaction } from '../types.js';
-import { isNonSaleStatus } from './transactionStatus.js';
+import { isExcludedFromTotals, isNonSaleStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
@@ -131,7 +131,7 @@ export function isEInvoiceEligible(
     return (
         transaction.taxRegime !== 'Composition' &&
         transaction.type === 'Sale' &&
-        !isNonSaleStatus(transaction.status)
+        !isExcludedFromTotals(transaction)
     );
 }
 

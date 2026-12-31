@@ -1,11 +1,6 @@
 import { ProductType, Purchase, Supplier } from '../types.ts';
 import { LEGACY_CSV_HEADERS } from './purchaseImport.ts';
-
-function escapeCsv(value: string | number | undefined): string {
-    const str = value === undefined ? '' : String(value);
-    if (/[",\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-    return str;
-}
+import { escapeCsvCell } from './exportEscaping.ts';
 
 export function exportPurchasesCsv(
     purchases: Purchase[],
@@ -40,7 +35,7 @@ export function exportPurchasesCsv(
                 (item.serialNumbers ?? []).join('|'),
                 purchase.isInterstate !== undefined ? String(purchase.isInterstate) : '',
                 purchase.placeOfSupply ?? '',
-            ].map(escapeCsv).join(','));
+            ].map(escapeCsvCell).join(','));
         }
     }
 

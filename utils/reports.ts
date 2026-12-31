@@ -1,7 +1,7 @@
-import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType, Firm } from '../types.ts';
-import { roundPaise } from '../indianGST.ts';
-import { resolveTransactionTaxLines } from './gstBackfill.ts';
-import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.ts';
+import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType, Firm } from '../types.js';
+import { roundPaise } from '../indianGST.js';
+import { resolveTransactionTaxLines } from './gstBackfill.js';
+import { isExcludedFromTotals, isFinalizedSaleTransaction } from './transactionStatus.js';
 
 export type AgingBucket = {
     count: number;
@@ -38,7 +38,7 @@ export function computeReceivablesAging(transactions: Transaction[]): {
     const customerDue: Record<string, { name: string; phone: string; amount: number; oldestDays: number }> = {};
 
     transactions
-        .filter(t => t.status === 'Due')
+        .filter(t => t.status === 'Due' && t.type !== 'Return')
         .forEach(t => {
             const dueDate = t.paymentDueDate ? new Date(t.paymentDueDate) : new Date(t.date);
             const daysPast = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
@@ -198,7 +198,7 @@ export function computeProfitLoss(
     let cogs = 0;
 
     transactions.forEach(t => {
-        if (isNonSaleTransaction(t)) return;
+        if (isExcludedFromTotals(t)) return;
         if (t.type === 'Return') {
             // Track returns on the SAME ex-tax basis as revenue so
             // netRevenue reconciles; COGS reversal nets the original sale.
@@ -262,7 +262,7 @@ export function computeInventoryTurnover(
     const stockByProduct: Record<string, number> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -307,7 +307,7 @@ export function computeSlowMovingStock(
     const lastSaleByProduct: Record<string, string> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -381,7 +381,7 @@ export function computeSalesByCategory(transactions: Transaction[]): SalesCatego
     const map: Record<string, { count: number; revenue: number }> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             const cat = t.saleCategory || 'Uncategorized';
             if (!map[cat]) map[cat] = { count: 0, revenue: 0 };

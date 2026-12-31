@@ -31,7 +31,7 @@ import {
     buildGstr1Report,
     computeCmp08,
     computeGstr3b,
-    exportAgingCsv,
+    downloadCSV as saveCsv,
     exportCmp08Csv,
     exportGstr1CsvBundle,
     exportGstr1Json,
@@ -39,6 +39,9 @@ import {
     exportProfitLossCsv,
     Gstr1Report,
 } from '../utils/gstReports.ts';
+import { computeStockValuation } from '../utils/accountingExports.ts';
+import { isExcludedFromTotals } from '../utils/transactionStatus.ts';
+import { api } from '../utils/api.ts';
 import { findLegacyRegimeMismatches } from '../utils/gstCompliance.ts';
 import {
     computeMonthlySales,
@@ -67,6 +70,7 @@ export const ReportsPage: React.FC = () => {
     const { t, subtitle, isSimpleMode } = useTerminology();
     const [filter, setFilter] = useState<FilterPeriod>('last7');
     const [firmFilter, setFirmFilter] = useState<string>('all');
+    const [exportingAction, setExportingAction] = useState<string | null>(null);
     const [showLegacyMismatchList, setShowLegacyMismatchList] = useState(false);
 
     const applyReportsFilterIntent = useCallback(() => {
@@ -96,60 +100,49 @@ export const ReportsPage: React.FC = () => {
         };
     }, [transactions, purchases, expenses, filter, firmFilter]);
 
+    const countedTransactions = useMemo(
+        () => filteredTransactions.filter(t => !isExcludedFromTotals(t)),
+        [filteredTransactions]
+    );
+
     const salesReport = useMemo(() => {
-        const totalRevenue = filteredTransactions.reduce((sum, t) => sum + t.total, 0);
-        const totalDiscount = filteredTransactions.reduce((sum, t) => {
-            const preDiscountTotal = t.subtotal;
-            const postDiscountTotal = t.total - t.taxAmount;
-            return sum + (preDiscountTotal - postDiscountTotal);
-        }, 0);
-
-        const totalTax = filteredTransactions.reduce((sum, t) => sum + t.taxAmount, 0);
-        const numTransactions = filteredTransactions.length;
-
-        return { totalRevenue, totalDiscount, totalTax, numTransactions };
-    }, [filteredTransactions]);
-
-    const profitReport = useMemo(() => {
         let totalRevenue = 0;
-        let totalCOGS = 0;
+        let totalDiscount = 0;
+        let totalTax = 0;
+        countedTransactions.forEach(t => {
+            // Credit notes are stored as positive magnitudes and reduce every total.
+            const direction = t.type === 'Return' ? -1 : 1;
+            totalRevenue += direction * t.total;
+            totalDiscount += direction * (t.subtotal - (t.total - t.taxAmount));
+            totalTax += direction * t.taxAmount;
+        });
+        return { totalRevenue, totalDiscount, totalTax, numTransactions: countedTransactions.length };
+    }, [countedTransactions]);
+
+    const topProfitableItems = useMemo(() => {
         const profitByItem: { [key: string]: { name: string; profit: number; count: number } } = {};
 
-        filteredTransactions.forEach(t => {
-            if (t.type === 'Return') return; // Exclude returns from simple profit calc for now or handle them
-
+        countedTransactions.forEach(t => {
+            const direction = t.type === 'Return' ? -1 : 1;
             t.items.forEach(item => {
-                if (!item.isBuyback) {
-                    const itemTotal = item.price * item.quantity;
-                    const itemDiscountAmount = item.discount ? (item.discount.type === 'percentage' ? itemTotal * (item.discount.value / 100) : item.discount.value * item.quantity) : 0;
-                    const itemRevenue = itemTotal - itemDiscountAmount;
-                    totalRevenue += itemRevenue;
+                if (item.isBuyback || !item.purchasePrice) return;
+                const itemTotal = item.price * item.quantity;
+                const itemDiscountAmount = item.discount ? (item.discount.type === 'percentage' ? itemTotal * (item.discount.value / 100) : item.discount.value * item.quantity) : 0;
+                const itemProfit = itemTotal - itemDiscountAmount - item.purchasePrice * item.quantity;
 
-                    if (item.purchasePrice) {
-                        const itemCOGS = item.purchasePrice * item.quantity;
-                        const itemProfit = itemRevenue - itemCOGS;
-                        totalCOGS += itemCOGS;
-
-                        if (!profitByItem[item.id]) {
-                            profitByItem[item.id] = { name: item.name, profit: 0, count: 0 };
-                        }
-                        profitByItem[item.id].profit += itemProfit;
-                        profitByItem[item.id].count += item.quantity;
-                    }
+                if (!profitByItem[item.id]) {
+                    profitByItem[item.id] = { name: item.name, profit: 0, count: 0 };
                 }
+                profitByItem[item.id].profit += direction * itemProfit;
+                profitByItem[item.id].count += direction * item.quantity;
             });
         });
 
-        const totalExpenses = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
-        const grossProfit = totalRevenue - totalCOGS;
-        const netProfit = grossProfit - totalExpenses;
-
-        const topProfitableItems = Object.values(profitByItem)
+        return Object.values(profitByItem)
+            .filter(item => item.count > 0)
             .sort((a, b) => b.profit - a.profit)
             .slice(0, 5);
-
-        return { totalRevenue, totalCOGS, grossProfit, totalExpenses, netProfit, topProfitableItems };
-    }, [filteredTransactions, filteredExpenses]);
+    }, [countedTransactions]);
 
     const dayBook = useMemo(() => {
         const todayStr = toDateKey(new Date());
@@ -166,13 +159,13 @@ export const ReportsPage: React.FC = () => {
     const customerReport = useMemo(() => {
         const spendingByCustomer: { [key: string]: { name: string; phone: string; spent: number } } = {};
 
-        filteredTransactions.forEach(t => {
+        countedTransactions.forEach(t => {
             if (t.customerName && t.customerName !== 'Walk-in') {
                 const key = `${t.customerName}|${t.customerPhone}`;
                 if (!spendingByCustomer[key]) {
                     spendingByCustomer[key] = { name: t.customerName, phone: t.customerPhone || '', spent: 0 };
                 }
-                spendingByCustomer[key].spent += t.total;
+                spendingByCustomer[key].spent += (t.type === 'Return' ? -1 : 1) * t.total;
             }
         });
 
@@ -181,15 +174,19 @@ export const ReportsPage: React.FC = () => {
             .slice(0, 5);
 
         return { topCustomers };
-    }, [filteredTransactions]);
+    }, [countedTransactions]);
 
     const shopInventory = useMemo(() => inventory, [inventory]);
 
-    const inventoryValuationReport = useMemo(() => {
-        const totalDealerValue = shopInventory.reduce((sum, item) => sum + (item.purchasePrice * item.stock), 0);
-        const totalMrpValue = shopInventory.reduce((sum, item) => sum + (item.mrp * item.stock), 0);
-        return { totalDealerValue, totalMrpValue };
-    }, [shopInventory]);
+    const stockValuation = useMemo(
+        () => computeStockValuation(shopInventory, productTypes),
+        [shopInventory, productTypes]
+    );
+
+    const inventoryValuationReport = useMemo(() => ({
+        totalDealerValue: stockValuation.totalDealerValue,
+        totalMrpValue: stockValuation.totalMrpValue,
+    }), [stockValuation]);
 
     const firmPurchases = useMemo(() => {
         if (firmFilter === 'all') return purchases;
@@ -211,6 +208,7 @@ export const ReportsPage: React.FC = () => {
         [config.firms, firmFilter]
     );
     const isConsolidated = !selectedFirm;
+    const needsSingleFirmForTally = isConsolidated && config.firms.length > 1;
     const isCompositionFirm = selectedFirm?.financials.taxRegime === 'Composition';
     const isRegularFirm = selectedFirm?.financials.taxRegime === 'Regular';
 
@@ -285,33 +283,14 @@ export const ReportsPage: React.FC = () => {
             addToast('No data to export for the selected period.', 'warning');
             return;
         }
-        const header = Object.keys(data[0]).join(',');
-        const csvRows = data.map(row =>
-            Object.values(row).map(value => {
-                const strValue = String(value);
-                if (strValue.includes(',') || strValue.includes('"') || strValue.includes('\n')) {
-                    return `"${strValue.replace(/"/g, '""')}"`;
-                }
-                return strValue;
-            }).join(',')
-        );
-
-        const csvContent = [header, ...csvRows].join('\n');
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement('a');
-        const url = URL.createObjectURL(blob);
-        link.setAttribute('href', url);
-        link.setAttribute('download', filename);
-        link.style.visibility = 'hidden';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        saveCsv(data, filename);
     };
 
     const handleExport = () => {
-        const flattenedData = filteredTransactions.flatMap(t =>
+        const flattenedData = countedTransactions.flatMap(t =>
             t.items.map(item => ({
                 transaction_id: t.invoiceNumber || t.id,
+                transaction_type: t.type,
                 date: new Date(t.date).toLocaleDateString('en-IN'),
                 customer_name: t.customerName,
                 sale_category: t.saleCategory || '',
@@ -411,12 +390,61 @@ export const ReportsPage: React.FC = () => {
         exportProfitLossCsv(profitLoss, currencySymbol, filter);
     };
 
-    const handleReceivablesExport = () => {
-        exportAgingCsv('Receivables', receivablesAging.aging, filter);
+    const handleReceivablesExport = async () => {
+        setExportingAction('receivables');
+        try {
+            await api.downloadAgingCsv('receivables', firmFilter);
+            addToast('Party-wise receivables aging CSV downloaded.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to export receivables aging.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
     };
 
-    const handlePayablesExport = () => {
-        exportAgingCsv('Payables', payablesAging.aging, filter);
+    const handlePayablesExport = async () => {
+        setExportingAction('payables');
+        try {
+            await api.downloadAgingCsv('payables', firmFilter);
+            addToast('Party-wise payables aging CSV downloaded.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to export payables aging.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
+    };
+
+    const handleStockValuationExport = async () => {
+        setExportingAction('stock');
+        try {
+            await api.downloadStockValuationCsv();
+            addToast('Item-wise stock valuation CSV downloaded.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to export stock valuation.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
+    };
+
+    const handleCaPackExport = async (format: 'xlsx' | 'tally-xml') => {
+        setExportingAction(format);
+        try {
+            await api.downloadCaPack({
+                format,
+                period: filter,
+                firmId: firmFilter,
+            });
+            addToast(
+                format === 'xlsx'
+                    ? 'Multi-sheet CA Excel workbook downloaded.'
+                    : 'TallyPrime XML voucher pack downloaded.',
+                'success'
+            );
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to generate CA accounting export.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
     };
 
     return (
@@ -433,7 +461,28 @@ export const ReportsPage: React.FC = () => {
                             <option key={f.id} value={f.id}>{f.shopDetails.name}</option>
                         ))}
                     </select>
-                    <div className="page-toolbar-actions">
+                    <div className="page-toolbar-actions flex-wrap">
+                        <div className="btn-group">
+                            <button
+                                type="button"
+                                onClick={() => void handleCaPackExport('xlsx')}
+                                disabled={exportingAction !== null}
+                                className="btn-primary text-sm"
+                            >
+                                <IconDownload className="h-4 w-4" />
+                                {exportingAction === 'xlsx' ? 'Building Workbook...' : 'Export CA Workbook'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void handleCaPackExport('tally-xml')}
+                                disabled={exportingAction !== null || needsSingleFirmForTally}
+                                title={needsSingleFirmForTally ? 'Select a single firm: each GSTIN is a separate Tally company' : undefined}
+                                className="btn-secondary text-sm"
+                            >
+                                <IconDownload className="h-4 w-4" />
+                                {exportingAction === 'tally-xml' ? 'Generating XML...' : 'Export Tally XML'}
+                            </button>
+                        </div>
                         {isCompositionFirm ? (
                             <button type="button" onClick={handleCmp08Export} className="btn-secondary text-sm">
                                 <IconDownload className="h-4 w-4" /> CMP-08
@@ -587,18 +636,18 @@ export const ReportsPage: React.FC = () => {
             <div className="card-section-padded">
                 <h3 className="text-lg font-bold text-text-primary mb-4">Profit & Loss Summary</h3>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.grossProfit.toLocaleString('en-IN')}`} subvalue={t('grossProfitSubvalue')} colorClass="text-yellow-500" />
-                    <ReportMetric label="Total Expenses" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.totalExpenses.toLocaleString('en-IN')}`} colorClass="text-red-500" />
-                    <ReportMetric label="Net Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.netProfit.toLocaleString('en-IN')}`} colorClass="text-green-500" />
+                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitLoss.grossProfit.toLocaleString('en-IN')}`} subvalue={t('grossProfitSubvalue')} colorClass="text-yellow-500" />
+                    <ReportMetric label="Total Expenses" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitLoss.expenses.toLocaleString('en-IN')}`} colorClass="text-red-500" />
+                    <ReportMetric label="Net Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitLoss.netProfit.toLocaleString('en-IN')}`} colorClass="text-green-500" />
                 </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="card-section-padded">
                     <h3 className="text-lg font-bold text-text-primary mb-4">Top 5 Profitable Items</h3>
-                    {profitReport.topProfitableItems.length > 0 ? (
+                    {topProfitableItems.length > 0 ? (
                         <ul className="space-y-2">
-                            {profitReport.topProfitableItems.map(item => (
+                            {topProfitableItems.map(item => (
                                 <li key={item.name} className="flex justify-between items-center bg-bg-tertiary p-2 rounded-md text-sm">
                                     <div>
                                         <p className="font-medium text-text-primary">{item.name}</p>
@@ -634,9 +683,22 @@ export const ReportsPage: React.FC = () => {
             </div>
 
             <div className="card-section-padded">
-                <h3 className="text-lg font-bold text-text-primary mb-1">Current Inventory Valuation</h3>
-                <p className="text-sm text-text-muted mb-4">Shop-wide stock — same total regardless of firm filter above.</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="flex flex-wrap justify-between items-start gap-2 mb-4">
+                    <div>
+                        <h3 className="text-lg font-bold text-text-primary mb-1">Current Inventory Valuation</h3>
+                        <p className="text-sm text-text-muted">Shop-wide stock — same total regardless of firm filter above.</p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => void handleStockValuationExport()}
+                        disabled={exportingAction !== null}
+                        className="btn-secondary btn-sm text-sm"
+                    >
+                        <IconDownload className="h-4 w-4" />
+                        {exportingAction === 'stock' ? 'Exporting...' : 'Export CSV'}
+                    </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
                     <ReportMetric
                         label="Total Value (Dealer Price)"
                         value={`${defaultFirm?.financials.currencySymbol || '₹'}${inventoryValuationReport.totalDealerValue.toLocaleString('en-IN')}`}
@@ -650,6 +712,52 @@ export const ReportsPage: React.FC = () => {
                         colorClass="text-green-500"
                     />
                 </div>
+                {stockValuation.items.length > 0 ? (
+                    <div className="table-wrap rounded-lg border border-border-color overflow-hidden max-h-96 overflow-y-auto">
+                        <table className="data-table">
+                            <thead className="sticky top-0 z-10">
+                                <tr>
+                                    <th scope="col">Product</th>
+                                    <th scope="col">Category</th>
+                                    <th scope="col">HSN</th>
+                                    <th scope="col" className="text-right">Qty</th>
+                                    <th scope="col" className="text-right">Avg Dealer</th>
+                                    <th scope="col" className="text-right">Avg MRP</th>
+                                    <th scope="col" className="text-right">Dealer Value</th>
+                                    <th scope="col" className="text-right">MRP Value</th>
+                                    <th scope="col" className="text-right">Margin</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {stockValuation.items.map(item => (
+                                    <tr key={item.productTypeId}>
+                                        <td className="font-medium">{item.displayName}</td>
+                                        <td className="text-text-muted">{item.category}</td>
+                                        <td className="font-mono text-xs">{item.hsnCode}</td>
+                                        <td className="text-right font-mono">{item.stockQty}</td>
+                                        <td className="text-right font-mono">{currencySymbol}{item.avgDealerPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono">{currencySymbol}{item.avgMrp.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono font-semibold text-yellow-600">{currencySymbol}{item.dealerValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono font-semibold text-green-600">{currencySymbol}{item.mrpValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono">{currencySymbol}{item.potentialMargin.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                            <tfoot className="bg-bg-tertiary font-bold">
+                                <tr>
+                                    <td colSpan={3}>Total</td>
+                                    <td className="text-right font-mono">{stockValuation.totalStockQty}</td>
+                                    <td colSpan={2} />
+                                    <td className="text-right font-mono text-yellow-600">{currencySymbol}{stockValuation.totalDealerValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                    <td className="text-right font-mono text-green-600">{currencySymbol}{stockValuation.totalMrpValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                    <td className="text-right font-mono">{currencySymbol}{stockValuation.totalPotentialMargin.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                ) : (
+                    <EmptyState compact icon={<IconCalendar />} title="No Stock in Inventory" message="Add inventory batches to see item-wise stock valuation." />
+                )}
             </div>
 
             {/* Profit & Loss Statement */}

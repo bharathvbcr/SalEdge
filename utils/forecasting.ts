@@ -1,6 +1,6 @@
 import { Transaction } from '../types.ts';
 import { toDateKeyLocal } from './localDate.ts';
-import { isNonSaleTransaction } from './transactionStatus.ts';
+import { isExcludedFromTotals } from './transactionStatus.ts';
 
 export type MonthlySalesRow = {
     month: string; // YYYY-MM
@@ -27,7 +27,7 @@ export function computeMonthlySales(transactions: Transaction[]): MonthlySalesRo
     const map: Record<string, MonthlySalesRow> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             const d = new Date(t.date);
             const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -53,7 +53,7 @@ export function computeSeasonalYoY(transactions: Transaction[]): SeasonalCompari
 
     const byMonthYear: Record<string, number> = {};
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             const d = new Date(t.date);
             const key = `${d.getFullYear()}-${d.getMonth()}`;
@@ -80,7 +80,7 @@ export function computeMovingAverageForecast(
     const dailyRevenue: Record<string, number> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             const key = toDateKeyLocal(new Date(t.date));
             dailyRevenue[key] = (dailyRevenue[key] || 0) + t.total;

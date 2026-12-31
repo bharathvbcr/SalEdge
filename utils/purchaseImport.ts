@@ -3,6 +3,7 @@ import { findProduct, findSupplier } from './purchaseMatching.ts';
 import { validateBatterySerials } from './serialNumbers.ts';
 import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.ts';
 import { resolvePurchaseSupply } from './gstCompliance.ts';
+import { escapeCsvCell, stripFormulaGuard } from './exportEscaping.ts';
 
 export interface PurchaseImportContext {
     suppliers: Supplier[];
@@ -303,13 +304,13 @@ export function parseCsvLine(line: string): string[] {
             continue;
         }
         if (ch === ',' && !inQuotes) {
-            cells.push(current.trim());
+            cells.push(stripFormulaGuard(current.trim()));
             current = '';
             continue;
         }
         current += ch;
     }
-    cells.push(current.trim());
+    cells.push(stripFormulaGuard(current.trim()));
     return cells;
 }
 
@@ -842,12 +843,6 @@ export function validateStagingRows(
         validCount: validRowIds.size,
         invalidCount: invalidRowIds.size,
     };
-}
-
-function escapeCsvCell(value: string | number | undefined): string {
-    const str = value === undefined ? '' : String(value);
-    if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-    return str;
 }
 
 export function exportFailedStagingRowsCsv(
