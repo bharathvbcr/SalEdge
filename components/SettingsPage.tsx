@@ -93,7 +93,7 @@ export const SettingsPage: React.FC = () => {
         setCreatingBackup(true);
         try {
             const { file } = await api.createBackup();
-            addToast(`Backup created: ${file.split('/').pop()}`, 'success');
+            addToast(`Backup created: ${file}`, 'success');
             const { backups: list } = await api.listBackups();
             setBackups(list);
         } catch (err) {

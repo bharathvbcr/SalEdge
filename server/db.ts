@@ -3,11 +3,70 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './passwords.js';
+import { readConfigGeminiKey, stripConfigSecrets } from './security/configSecrets.js';
 
 const MAX_BACKUPS = 10;
 const MAX_SNAPSHOTS = 5;
 const SESSION_PRUNE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_PRUNE_BATCH_SIZE = 500;
+
+export function ensureSecureDir(dirPath: string): void {
+    if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    }
+    try {
+        fs.chmodSync(dirPath, 0o700);
+    } catch { /* best-effort on non-POSIX filesystems */ }
+}
+
+export function ensureSecureFile(filePath: string): void {
+    try {
+        if (fs.existsSync(filePath)) {
+            fs.chmodSync(filePath, 0o600);
+        }
+    } catch { /* best-effort on non-POSIX filesystems */ }
+}
+
+/** Removes a config Gemini key from a stored `config` or `_snapshot_*` payload. */
+function stripStoredSecrets(key: string, value: unknown): unknown {
+    if (!key.startsWith('_snapshot_')) return stripConfigSecrets(value);
+    const snapshot = value as { data?: Record<string, unknown> } | null;
+    if (!snapshot?.data || !('config' in snapshot.data)) return value;
+    return { ...snapshot, data: { ...snapshot.data, config: stripConfigSecrets(snapshot.data.config) } };
+}
+
+/** Deletes every plaintext credential from an open database handle. */
+function purgeSecrets(handle: Database.Database): void {
+    const update = handle.prepare('UPDATE app_data SET value = ? WHERE key = ?');
+    const purge = handle.transaction(() => {
+        handle.prepare(`DELETE FROM app_data WHERE key = '_secrets'`).run();
+        const rows = handle.prepare(`
+            SELECT key, value FROM app_data
+            WHERE (key = 'config' OR key LIKE '\\_snapshot\\_%' ESCAPE '\\') AND value LIKE '%geminiApiKey%'
+        `).all() as { key: string; value: string }[];
+        for (const row of rows) {
+            update.run(JSON.stringify(stripStoredSecrets(row.key, JSON.parse(row.value))), row.key);
+        }
+    });
+    purge();
+}
+
+/**
+ * Backups leave the machine, so they carry no credentials and no login sessions
+ * (restoring one must not revive a revoked session). VACUUM rewrites the file:
+ * a plain DELETE leaves the old bytes readable in free pages.
+ */
+function scrubBackupFile(filePath: string): void {
+    const copy = new Database(filePath);
+    try {
+        copy.pragma('journal_mode = DELETE');
+        purgeSecrets(copy);
+        copy.exec('DELETE FROM sessions');
+        copy.exec('VACUUM');
+    } finally {
+        copy.close();
+    }
+}
 
 export interface DbOptions {
     dataDir?: string;
@@ -253,6 +312,8 @@ export interface DbStore {
     backupDatabase(label?: string): Promise<string>;
     listBackups(): { name: string; sizeBytes: number; createdAt: string }[];
     createDataSnapshot(reason: string): string;
+    readLegacySecretsRow(): Record<string, string> | null;
+    deleteLegacySecretsRow(): void;
 }
 
 function resolveDefaultDataDir(): string {
@@ -347,7 +408,7 @@ export function createDb(options: DbOptions = {}): DbStore {
         let entryCount = 0;
         let headHash: string | null = null;
 
-        const fd = fs.openSync(archivePath, 'w');
+        const fd = fs.openSync(archivePath, 'w', 0o600);
         try {
             for (const row of storeApi.iterateAuditLogs()) {
                 const line = JSON.stringify({
@@ -386,7 +447,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             entryCount,
             headHash,
         };
-        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
 
         return { archivePath, manifestPath };
     }
@@ -419,17 +480,16 @@ export function createDb(options: DbOptions = {}): DbStore {
         backupDir,
 
         init(): void {
-            if (!fs.existsSync(dataDir)) {
-                fs.mkdirSync(dataDir, { recursive: true });
-            }
+            ensureSecureDir(dataDir);
             const dbDir = path.dirname(dbPath);
             if (!fs.existsSync(dbDir)) {
-                fs.mkdirSync(dbDir, { recursive: true });
+                fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
             }
 
             db = new Database(dbPath);
             db.pragma('journal_mode = WAL');
             db.pragma('foreign_keys = ON');
+            for (const suffix of ['', '-wal', '-shm']) ensureSecureFile(`${dbPath}${suffix}`);
 
             db.exec(`
                 CREATE TABLE IF NOT EXISTS users (
@@ -1063,12 +1123,21 @@ export function createDb(options: DbOptions = {}): DbStore {
         },
 
         async backupDatabase(label = 'manual'): Promise<string> {
-            if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+            ensureSecureDir(backupDir);
             const stamp = new Date().toISOString().replace(/[:.]/g, '-');
             const basePath = path.join(backupDir, `bsms-${stamp}-${label}`);
             const dest = `${basePath}.sqlite`;
 
-            await requireDb().backup(dest);
+            const staged = `${dest}.tmp`;
+            try {
+                await requireDb().backup(staged);
+                ensureSecureFile(staged);
+                scrubBackupFile(staged);
+                fs.renameSync(staged, dest);
+            } catch (err) {
+                fs.rmSync(staged, { force: true });
+                throw err;
+            }
             writeAuditArchiveForBackup(basePath);
             pruneBackups();
             return dest;
@@ -1091,10 +1160,47 @@ export function createDb(options: DbOptions = {}): DbStore {
             // tick — add a short random suffix so every snapshot is its own row.
             const snapKey = `_snapshot_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
             const payload = { reason, at: stamp, data: storeApi.getAllData() };
+            payload.data.config &&= stripConfigSecrets(payload.data.config);
             storeApi.setData(snapKey, payload);
 
             pruneSnapshots();
             return snapKey;
+        },
+
+        /**
+         * Reads credentials older builds kept in plaintext (`_secrets` row, or the
+         * Gemini key inside `config`) for the one-time startup migration. Null
+         * when there is nothing left to migrate.
+         */
+        readLegacySecretsRow(): Record<string, string> | null {
+            const configKey = readConfigGeminiKey(storeApi.getData('config')?.value);
+            const row = requireDb().prepare(`SELECT value FROM app_data WHERE key = '_secrets'`).get() as
+                | { value: string }
+                | undefined;
+            if (!row && !configKey) return null;
+
+            const result: Record<string, string> = configKey ? { geminiApiKey: configKey } : {};
+            try {
+                const parsed = JSON.parse(row?.value ?? '{}') as unknown;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    for (const [k, v] of Object.entries(parsed)) {
+                        if (typeof v === 'string' && v.trim()) result[k] = v.trim();
+                    }
+                }
+            } catch { /* unreadable row: nothing to migrate from it */ }
+            return result;
+        },
+
+        /** Erases every plaintext credential from the live database file. */
+        deleteLegacySecretsRow(): void {
+            const handle = requireDb();
+            handle.pragma('secure_delete = ON');
+            try {
+                purgeSecrets(handle);
+                handle.pragma('wal_checkpoint(TRUNCATE)');
+            } finally {
+                handle.pragma('secure_delete = OFF');
+            }
         },
     };
 
@@ -1114,7 +1220,8 @@ export function getDefaultDb(): DbStore {
     return defaultStore;
 }
 
-export const BACKUP_DIR = path.join(resolveDefaultDataDir(), 'backups');
+export const DATA_DIR = resolveDefaultDataDir();
+export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 
 export function initDb(options?: DbOptions): void {
     if (options) {
@@ -1297,6 +1404,14 @@ export function listBackups(): { name: string; sizeBytes: number; createdAt: str
 
 export function createDataSnapshot(reason: string): string {
     return getDefaultDb().createDataSnapshot(reason);
+}
+
+export function readLegacySecretsRow(): Record<string, string> | null {
+    return getDefaultDb().readLegacySecretsRow();
+}
+
+export function deleteLegacySecretsRow(): void {
+    getDefaultDb().deleteLegacySecretsRow();
 }
 
 export function closeDb(): void {

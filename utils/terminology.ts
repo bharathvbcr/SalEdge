@@ -108,8 +108,8 @@ export const TERMINOLOGY_DICTIONARY = {
 
     // --- SettingsPage: Backups & Data Management ---
     backupSectionDesc: {
-        simple: 'Automatic server backups of your shop data (newest 10 kept).',
-        accounting: 'Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown.',
+        simple: 'Automatic server backups of your shop data (newest 10 kept). API keys and e-invoicing credentials are intentionally excluded from backups and must be re-entered when restoring on a new machine.',
+        accounting: 'Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown. API keys and GSP credentials are intentionally excluded from SQLite backups and must be re-entered when restoring on a new machine.',
     },
     backupTechnicalDetails: {
         simple: 'Server database backups are saved automatically before imports, resets, and shutdowns.',

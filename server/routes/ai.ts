@@ -10,6 +10,7 @@ import {
 } from '../services/ai/index.js';
 import { checkSemanticLayerHealth as defaultCheckSemanticLayerHealth } from '../services/ai/semanticLayerClient.js';
 import { getActiveSemanticLayerUrl as defaultGetActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
+import { UrlValidationError, validateOllamaBaseUrl } from '../security/urlValidation.js';
 import crypto from 'crypto';
 
 // Vision extraction is expensive; identical re-scans ("Re-extract", repeat
@@ -17,7 +18,7 @@ import crypto from 'crypto';
 const EXTRACTION_CACHE_MAX = 20;
 
 export interface AiRouteDeps {
-    getSecret?: (name: string) => string | undefined;
+    getSecret?: (name: string) => Promise<string | undefined>;
     createAiProvider?: typeof defaultCreateAiProvider;
     checkSemanticLayerHealth?: typeof defaultCheckSemanticLayerHealth;
     fetchOllamaModelNames?: typeof defaultFetchOllamaModelNames;
@@ -29,7 +30,7 @@ export interface AiRouteDeps {
 }
 
 export function createAiRoutes(deps: AiRouteDeps = {}) {
-    const getSecret = deps.getSecret ?? (() => undefined);
+    const getSecret = deps.getSecret ?? (async () => undefined);
     const createAiProvider = deps.createAiProvider ?? defaultCreateAiProvider;
     const checkSemanticLayerHealth = deps.checkSemanticLayerHealth ?? defaultCheckSemanticLayerHealth;
     const fetchOllamaModelNames = deps.fetchOllamaModelNames ?? defaultFetchOllamaModelNames;
@@ -65,19 +66,22 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
         if (!settings) {
             throw new Error('AI settings are required.');
         }
-        // Client-supplied credentials are never trusted — the Gemini key lives
-        // server-side (_secrets store or env). See applyStoredSecret below.
-        return { ...settings, geminiApiKey: undefined };
+        // Client-supplied credentials and semanticLayerUrl overrides are never trusted.
+        return { ...settings, geminiApiKey: undefined, semanticLayerUrl: undefined };
     }
 
-    function resolveSettingsSecure(body: { aiSettings?: AiSettings }) {
+    async function resolveSettingsSecure(body: { aiSettings?: AiSettings }) {
         const resolved = resolveAiSettings(getAiSettings(body));
-        const stored = getSecret('geminiApiKey');
+        const stored = await getSecret('geminiApiKey');
+        const ollamaBaseUrl = resolved.provider === 'ollama'
+            ? await validateOllamaBaseUrl(resolved.ollamaBaseUrl)
+            : resolved.ollamaBaseUrl;
         const envFallback = deps.geminiEnvKey === null
             ? undefined
             : (deps.geminiEnvKey !== undefined ? (deps.geminiEnvKey.trim() || undefined) : (process.env.GEMINI_API_KEY?.trim() || undefined));
         return {
             ...resolved,
+            ollamaBaseUrl,
             geminiApiKey: stored ?? envFallback,
         };
     }
@@ -107,7 +111,7 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
                 return;
             }
 
-            const resolved = resolveSettingsSecure(req.body);
+            const resolved = await resolveSettingsSecure(req.body);
             if (!assertAiEnabled(resolved, res)) return;
 
             const key = cacheKey(image);
@@ -130,6 +134,10 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
             storeCachedExtraction(key, result);
             res.json(result);
         } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message });
+                return;
+            }
             console.error('AI extract-purchase-invoice error:', err);
             res.status(500).json({ error: 'Invoice extraction failed. Check AI settings and connectivity.' });
         }
@@ -148,7 +156,7 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
                 return;
             }
 
-            const resolved = resolveSettingsSecure(req.body);
+            const resolved = await resolveSettingsSecure(req.body);
             if (!assertAiEnabled(resolved, res)) return;
 
             const provider = createAiProvider(resolved);
@@ -156,6 +164,10 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
             const result = await provider.generateInsights(businessSnapshot, periodLabel);
             res.json({ ...result, generatedAt: new Date().toISOString() });
         } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message });
+                return;
+            }
             console.error('AI insights error:', err);
             res.status(500).json({ error: 'Insights generation failed. Check AI settings and connectivity.' });
         }
@@ -163,7 +175,7 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
 
     async function testConnectionHandler(req: Request, res: Response): Promise<void> {
         try {
-            const resolved = resolveSettingsSecure(req.body);
+            const resolved = await resolveSettingsSecure(req.body);
             if (!resolved.enabled) {
                 res.json({ ok: false, message: 'AI assistant is disabled. Enable it in Settings first.' });
                 return;
@@ -177,6 +189,10 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
             const result = await provider.testConnection();
             res.json(result);
         } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message, ok: false, message: err.message });
+                return;
+            }
             console.error('AI test-connection error:', err);
             res.json({ ok: false, message: err instanceof Error ? err.message : 'Connection test failed.' });
         }
@@ -185,22 +201,20 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
     async function semanticStatusHandler(req: Request, res: Response): Promise<void> {
         try {
             const settings = (req.body as { aiSettings?: AiSettings }).aiSettings;
-            const resolved = settings ? resolveAiSettings(settings) : {
-                semanticLayerEnabled: false,
-                semanticLayerUrl: getActiveSemanticLayerUrl(),
-            } as ReturnType<typeof resolveAiSettings>;
+            const activeUrl = getActiveSemanticLayerUrl();
+            const semanticLayerEnabled = settings ? resolveAiSettings(settings).semanticLayerEnabled : false;
 
-            if (!resolved.semanticLayerEnabled) {
+            if (!semanticLayerEnabled) {
                 res.json({
                     enabled: false,
                     available: false,
-                    url: resolved.semanticLayerUrl,
+                    url: activeUrl,
                     message: 'Smart caching applies only when Ollama is the AI provider.',
                 });
                 return;
             }
 
-            const health = await checkSemanticLayerHealth(resolved.semanticLayerUrl);
+            const health = await checkSemanticLayerHealth(activeUrl);
             res.json({
                 enabled: true,
                 available: health.available,
@@ -222,11 +236,13 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
                 provider: 'ollama',
             });
 
+            const baseUrl = await validateOllamaBaseUrl(resolved.ollamaBaseUrl);
+
             // Settings refresh should see newly pulled models, not a stale 30s cache.
-            clearOllamaModelCache(resolved.ollamaBaseUrl);
-            const available = await fetchOllamaModelNames(resolved.ollamaBaseUrl);
+            clearOllamaModelCache(baseUrl);
+            const available = await fetchOllamaModelNames(baseUrl);
             const models = await resolveOllamaModels({
-                baseUrl: resolved.ollamaBaseUrl,
+                baseUrl,
                 visionModel: resolved.ollamaVisionModel,
                 textModel: resolved.ollamaTextModel,
             });
@@ -242,6 +258,10 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
                 },
             });
         } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message, available: [] });
+                return;
+            }
             console.error('AI ollama-models error:', err);
             res.status(502).json({
                 error: 'Could not reach Ollama. Verify it is running at the configured URL.',
@@ -276,13 +296,17 @@ export function createAiRoutes(deps: AiRouteDeps = {}) {
                 return;
             }
 
-            const resolved = resolveSettingsSecure(req.body);
+            const resolved = await resolveSettingsSecure(req.body);
             if (!assertAiEnabled(resolved, res)) return;
 
             const provider = createAiProvider(resolved);
             const result = await provider.chat(messages, businessSnapshot, actionContext);
             res.json(result);
         } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message });
+                return;
+            }
             console.error('AI chat error:', err);
             res.status(500).json({ error: 'Chat request failed. Check AI settings and connectivity.' });
         }

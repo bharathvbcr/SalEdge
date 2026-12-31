@@ -1,5 +1,7 @@
+import path from 'path';
 import { Request, Response } from 'express';
 import { getDefaultDb, type DbStore } from '../db.js';
+import { stripConfigSecrets } from '../security/configSecrets.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 
@@ -26,29 +28,8 @@ export const ALLOWED_KEYS = new Set([
     'notificationSyncKey',
 ]);
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function sanitizeConfigValue(value: unknown): unknown {
-    if (!isPlainObject(value)) return value;
-    const preferences = value.preferences;
-    if (!isPlainObject(preferences)) return value;
-    const aiSettings = preferences.aiSettings;
-    if (!isPlainObject(aiSettings) || !('geminiApiKey' in aiSettings)) return value;
-
-    const { geminiApiKey: _stripped, ...cleanAiSettings } = aiSettings;
-    return {
-        ...value,
-        preferences: {
-            ...preferences,
-            aiSettings: cleanAiSettings,
-        },
-    };
-}
-
 function sanitizeDataValue(key: string, value: unknown): unknown {
-    return key === 'config' ? sanitizeConfigValue(value) : value;
+    return key === 'config' ? stripConfigSecrets(value) : value;
 }
 
 export function createDataRoutes(db: DbStore = getDefaultDb()) {
@@ -57,7 +38,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         // key (imports whitelist ALLOWED_KEYS, so __versions is never persisted).
         const allData = db.getAllData();
         if ('config' in allData) {
-            allData.config = sanitizeConfigValue(allData.config);
+            allData.config = stripConfigSecrets(allData.config);
         }
         res.json({ ...allData, __versions: db.getAllDataVersions() });
     }
@@ -287,7 +268,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
 
     async function createBackupHandler(req: Request, res: Response): Promise<void> {
         try {
-            const file = await db.backupDatabase();
+            const file = path.basename(await db.backupDatabase());
             db.appendAuditLog({
                 userId: req.user?.userId,
                 username: req.user?.username ?? 'unknown',

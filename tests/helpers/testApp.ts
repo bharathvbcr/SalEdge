@@ -5,6 +5,7 @@ import path from 'path';
 import type { AddressInfo } from 'net';
 import { createApp, type CreateAppOptions } from '../../server/app.ts';
 import { createDb, type DbStore } from '../../server/db.ts';
+import { EncryptedFileSecretStore } from '../../server/services/secretStore.ts';
 
 export interface TestAppOptions extends Omit<CreateAppOptions, 'db'> {
     seedUsers?: boolean;
@@ -69,6 +70,9 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
         authRateLimit: options.authRateLimit,
         registerRateLimit: options.registerRateLimit,
         fetchImpl: options.fetchImpl,
+        secretStore: options.secretStore
+            ?? new EncryptedFileSecretStore({ dataDir: tmpDir, secretsKey: 'test-secrets-key' }),
+        resolveDns: options.resolveDns ?? (async () => [{ address: '93.184.216.34', family: 4 }]),
         aiDeps: {
             geminiEnvKey: null,
             ...options.aiDeps,

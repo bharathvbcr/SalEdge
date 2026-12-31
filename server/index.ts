@@ -6,6 +6,7 @@ import https from 'https';
 import type { Server } from 'node:http';
 import { initDb, seedUsersIfEmpty, closeDb, backupDatabase, pruneExpiredSessions } from './db.js';
 import { createApp } from './app.js';
+import { initSecretStore, migrateLegacySecretsFromDb } from './services/secretStore.js';
 import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai/semanticLayerProcess.js';
 import { logNetworkAccess } from './networkInfo.js';
 import { ensureLocalCerts } from './localCerts.js';
@@ -59,6 +60,15 @@ function listenServer(createServer: () => Server, port: number): Promise<Server>
 let activeServer: Server | null = null;
 
 async function startServer() {
+    await initSecretStore();
+    try {
+        await migrateLegacySecretsFromDb();
+    } catch (err) {
+        // Keep the shop running: the plaintext row stays (backups are scrubbed
+        // regardless) and the migration is retried on the next start.
+        console.error('[secrets] Legacy secrets were not migrated:', err instanceof Error ? err.message : err);
+    }
+
     listeningPort = await resolveApiPort();
     if (!isServingBuiltFrontend) {
         writeDevRuntime({ apiPort: listeningPort, frontendPort: getDevFrontendPort() });

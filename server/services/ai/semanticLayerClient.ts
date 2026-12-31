@@ -1,3 +1,5 @@
+import { validateSemanticLayerUrl } from '../../security/urlValidation.js';
+
 export interface SemanticRagChunk {
     id: string;
     text: string;
@@ -37,13 +39,16 @@ export async function checkSemanticLayerHealth(
     timeoutMs = 3000,
     options?: { expectInstance?: string },
 ): Promise<SemanticHealthStatus> {
-    const url = normalizeBaseUrl(baseUrl);
+    const url = validateSemanticLayerUrl(normalizeBaseUrl(baseUrl));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const started = Date.now();
 
     try {
-        const res = await fetch(`${url}/health`, { signal: controller.signal });
+        const res = await fetch(`${url}/health`, {
+            redirect: 'error',
+            signal: controller.signal,
+        });
         const latencyMs = Date.now() - started;
         if (!res.ok) {
             return {
@@ -100,7 +105,7 @@ export async function semanticLayerQuery(
     body: SemanticQueryRequest,
     timeoutMs = 120_000,
 ): Promise<SemanticQueryResponse> {
-    const url = normalizeBaseUrl(baseUrl);
+    const url = validateSemanticLayerUrl(normalizeBaseUrl(baseUrl));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -108,6 +113,7 @@ export async function semanticLayerQuery(
         const res = await fetch(`${url}/v1/query`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            redirect: 'error',
             body: JSON.stringify({
                 query: body.query,
                 rag_chunks: body.rag_chunks ?? [],

@@ -2,7 +2,7 @@
  * Comprehensive tests for the hash-chained, tamper-evident audit log:
  *  - Unit/DB-level: SHA-256 chain linking, genesis hash, pre-migration legacy rows,
  *    offline tampering (row edit, row deletion, trigger drop), backup archive + SHA-256 manifest.
- *  - Live-server integration: all 12 sensitive server handlers logging source='server' chained rows
+ *  - Live-server integration: sensitive server handlers logging source='server' chained rows
  *    without leaking secrets/passwords, POST /api/audit allowlist + string validation + per-user 429,
  *    GET /api/audit pagination/filters, GET /api/audit/verify, GET /api/audit/export (CSV & JSONL)
  *    with AUDIT_EXPORTED logging, and admin-only RBAC enforcement.
@@ -11,7 +11,6 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'crypto';
 import fs from 'fs';
-import http from 'http';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
@@ -205,8 +204,6 @@ const SRV_LOG_PATH = path.join(SRV_TMP_DIR, 'server.log');
 
 let serverChild: ReturnType<typeof spawn> | null = null;
 let serverLogFd: number | null = null;
-let mockGspServer: http.Server | null = null;
-let mockGspUrl = '';
 let adminToken = '';
 let staffToken = '';
 
@@ -248,31 +245,6 @@ describe('audit log live server integration', () => {
     before(async () => {
         assert.ok(fs.existsSync('dist-server/index.mjs'), 'dist-server/index.mjs must exist before running tests');
 
-        // Local mock GSP server for testing E-Invoice & E-Way Bill handlers
-        mockGspServer = http.createServer((req, res) => {
-            res.setHeader('Content-Type', 'application/json');
-            if (req.url === '/einvoice/generate') {
-                res.end(JSON.stringify({
-                    irn: 'a'.repeat(64),
-                    ackNo: '123456789',
-                    ackDate: '2026-12-29 12:00:00',
-                }));
-                return;
-            }
-            if (req.url === '/ewaybill/generate') {
-                res.end(JSON.stringify({
-                    eWayBillNo: '123456789012',
-                    eWayBillDate: '2026-12-29 12:00:00',
-                }));
-                return;
-            }
-            res.statusCode = 404;
-            res.end(JSON.stringify({ error: 'not found' }));
-        });
-        await new Promise<void>(resolve => mockGspServer!.listen(0, '127.0.0.1', resolve));
-        const addr = mockGspServer.address() as { port: number };
-        mockGspUrl = `http://127.0.0.1:${addr.port}`;
-
         serverLogFd = fs.openSync(SRV_LOG_PATH, 'a');
         serverChild = spawn(process.execPath, ['dist-server/index.mjs'], {
             cwd: process.cwd(),
@@ -307,9 +279,6 @@ describe('audit log live server integration', () => {
     });
 
     after(async () => {
-        if (mockGspServer) {
-            await new Promise<void>(resolve => mockGspServer!.close(() => resolve()));
-        }
         if (serverChild) {
             await new Promise<void>(resolve => {
                 serverChild!.once('exit', resolve);
@@ -323,7 +292,7 @@ describe('audit log live server integration', () => {
         fs.rmSync(SRV_TMP_DIR, { recursive: true, force: true });
     });
 
-    it('logs all 12 sensitive server handlers with source=server and never leaks passwords or secrets', async () => {
+    it('logs the sensitive server handlers with source=server and never leaks passwords or secrets', async () => {
         const secretPassword = 'SuperSecretPassword99!';
         const secretApiKey = 'gsp-secret-token-xyz-98765';
 
@@ -364,7 +333,7 @@ describe('audit log live server integration', () => {
         });
         assert.equal(updateUserRes.status, 200);
 
-        // 6. Put secret (configure mock GSP)
+        // 6. Put secret (loopback GSP targets are refused; tests/einvoice.api.test.ts covers GSP audit rows)
         assert.equal(
             (await apiReq('/api/secrets/eInvoiceApiKey', adminToken, {
                 method: 'PUT',
@@ -375,9 +344,9 @@ describe('audit log live server integration', () => {
         assert.equal(
             (await apiReq('/api/secrets/eInvoiceGspUrl', adminToken, {
                 method: 'PUT',
-                body: JSON.stringify({ value: mockGspUrl }),
+                body: JSON.stringify({ value: 'http://127.0.0.1:9' }),
             })).status,
-            200,
+            400,
         );
 
         // 7. Put data
@@ -410,24 +379,6 @@ describe('audit log live server integration', () => {
         // 10. Create backup
         assert.equal((await apiReq('/api/backup', adminToken, { method: 'POST' })).status, 201);
 
-        // 11. Generate E-Invoice
-        assert.equal(
-            (await apiReq('/api/einvoice/generate', staffToken, {
-                method: 'POST',
-                body: JSON.stringify({ transaction: { id: 'INV-101', total: 5000 } }),
-            })).status,
-            200,
-        );
-
-        // 12. Generate E-Way Bill
-        assert.equal(
-            (await apiReq('/api/einvoice/ewaybill', staffToken, {
-                method: 'POST',
-                body: JSON.stringify({ transaction: { id: 'INV-101', total: 65000 } }),
-            })).status,
-            200,
-        );
-
         // Inspect all recorded entries
         const auditRes = await apiReq('/api/audit?limit=200', adminToken);
         assert.equal(auditRes.status, 200);
@@ -448,8 +399,6 @@ describe('audit log live server integration', () => {
             'DATA_IMPORT',
             'DATA_RESET',
             'BACKUP_CREATED',
-            'EINVOICE_GENERATED',
-            'EWAYBILL_GENERATED',
         ];
         const recordedActions = new Set(body.entries.map(e => e.action));
         for (const action of expectedActions) {

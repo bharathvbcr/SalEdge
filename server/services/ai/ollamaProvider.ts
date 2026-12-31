@@ -2,6 +2,7 @@ import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, 
 import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import { clearOllamaModelCache, isVisionCapableModel, resolveOllamaModels, type ResolvedOllamaModels } from './ollamaModels.js';
+import { validateOllamaBaseUrl } from '../../security/urlValidation.js';
 import type { AiProvider, AiRequestOptions, ResolvedAiSettings } from './types.js';
 
 interface OllamaChatResponse {
@@ -43,15 +44,17 @@ export async function ollamaChat(
     messages: { role: string; content: string; images?: string[] }[],
     options?: OllamaChatOptions,
 ): Promise<string> {
+    const validatedBaseUrl = await validateOllamaBaseUrl(baseUrl);
     const hasImages = messages.some(m => m.images && m.images.length > 0);
     const defaultTimeout = hasImages ? OLLAMA_VISION_TIMEOUT_MS : OLLAMA_CHAT_TIMEOUT_MS;
     const timeoutMs = Math.max(1, options?.timeoutMs ?? defaultTimeout);
     const temperature = options?.temperature ?? OLLAMA_DEFAULT_TEMPERATURE;
     const numPredict = options?.numPredict ?? (hasImages ? OLLAMA_VISION_NUM_PREDICT : OLLAMA_DEFAULT_NUM_PREDICT);
 
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
+    const res = await fetch(`${validatedBaseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        redirect: 'error',
         // Bound generation so a wedged model load can't hang API requests.
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({

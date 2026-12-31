@@ -12,6 +12,8 @@ import { createEInvoiceRoutes } from './routes/einvoice.js';
 import { createUsersRoutes } from './routes/users.js';
 import { createAiRoutes, type AiRouteDeps } from './routes/ai.js';
 import { getLanAddresses } from './networkInfo.js';
+import type { SecretStore } from './services/secretStore.js';
+import type { DnsLookupFn } from './security/urlValidation.js';
 import { PREFERRED_API_PORT } from './portUtils.js';
 import { getDevFrontendPort } from './devRuntime.js';
 
@@ -27,6 +29,10 @@ export interface CreateAppOptions {
     authRateLimit?: RateLimitOptions;
     registerRateLimit?: RateLimitOptions;
     fetchImpl?: typeof fetch;
+    /** Defaults to the process-wide SecretStore. */
+    secretStore?: SecretStore;
+    /** Override DNS resolution for GSP URL checks (tests). */
+    resolveDns?: DnsLookupFn;
     aiDeps?: Omit<AiRouteDeps, 'getSecret'>;
 }
 
@@ -70,11 +76,12 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const usersRoutes = createUsersRoutes(db);
     const dataRoutes = createDataRoutes(db);
     const auditRoutes = createAuditRoutes(db);
-    const secretsRoutes = createSecretsRoutes(db);
+    const secretsRoutes = createSecretsRoutes(db, { store: options.secretStore, resolveDns: options.resolveDns });
     const einvoiceRoutes = createEInvoiceRoutes({
         db,
         getSecret: secretsRoutes.getSecret,
         fetchImpl: options.fetchImpl,
+        resolveDns: options.resolveDns,
     });
     const aiRoutes = createAiRoutes({
         getSecret: secretsRoutes.getSecret,

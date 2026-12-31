@@ -69,7 +69,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         await app.request('/api/secrets/eInvoiceGspUrl', {
             method: 'PUT',
             token: adminToken,
-            body: { value: 'https://gsp.stub.local/' },
+            body: { value: 'https://gsp.stub.example/' },
         });
 
         const listed = await app.request('/api/secrets', { token: adminToken });
@@ -167,9 +167,15 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         assert.equal(ewb.json.eWayBillNo, VALID_EWAY_NO);
 
         assert.deepEqual(calls, [
-            { url: 'https://gsp.stub.local/einvoice/generate', auth: 'Bearer gsp-secret-token-999' },
-            { url: 'https://gsp.stub.local/ewaybill/generate', auth: 'Bearer gsp-secret-token-999' },
+            { url: 'https://gsp.stub.example/einvoice/generate', auth: 'Bearer gsp-secret-token-999' },
+            { url: 'https://gsp.stub.example/ewaybill/generate', auth: 'Bearer gsp-secret-token-999' },
         ]);
+
+        const entries = app.db.listAuditLogs(50, 0);
+        const actions = new Set(entries.map(e => e.action));
+        assert.ok(actions.has('EINVOICE_GENERATED') && actions.has('EWAYBILL_GENERATED'));
+        assert.ok(entries.every(e => e.source === 'server'));
+        assert.ok(!JSON.stringify(entries).includes('gsp-secret-token-999'), 'must never log secret API key');
 
         // Clearing a secret disables e-invoice again
         await app.request('/api/secrets/eInvoiceApiKey', {

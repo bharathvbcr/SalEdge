@@ -324,6 +324,7 @@ export const api = {
         });
     },
 
+    /** Creates a server-side SQLite backup and returns its filename (no filesystem path). */
     createBackup() {
         return request<{ ok: boolean; file: string }>('/api/backup', { method: 'POST' });
     },

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { getDefaultDb, type DbStore } from '../db.js';
 import { createSecretsRoutes } from './secrets.js';
+import { UrlValidationError, validateGspUrl, type DnsLookupFn } from '../security/urlValidation.js';
 import { isEInvoiceEligible } from '../../utils/gstCompliance.js';
 import type { Transaction } from '../../types.js';
 
@@ -22,8 +23,9 @@ function extractTransactionId(transaction: Record<string, unknown>): string | un
 
 export interface EInvoiceRouteDeps {
     db?: DbStore;
-    getSecret: (name: string) => string | undefined;
+    getSecret: (name: string) => Promise<string | undefined>;
     fetchImpl?: typeof fetch;
+    resolveDns?: DnsLookupFn;
 }
 
 export function createEInvoiceRoutes(deps: EInvoiceRouteDeps) {
@@ -41,8 +43,21 @@ export function createEInvoiceRoutes(deps: EInvoiceRouteDeps) {
         validate: (payload: Record<string, unknown>) => string | null,
         auditSpec: GspAuditSpec,
     ): Promise<void> {
-        const apiKey = deps.getSecret('eInvoiceApiKey');
-        const gspUrl = deps.getSecret('eInvoiceGspUrl');
+        let apiKey: string | undefined;
+        let gspUrl: string | undefined;
+        try {
+            apiKey = await deps.getSecret('eInvoiceApiKey');
+            gspUrl = await deps.getSecret('eInvoiceGspUrl');
+            if (gspUrl) await validateGspUrl(gspUrl, { resolveDns: deps.resolveDns });
+        } catch (err) {
+            if (err instanceof UrlValidationError) {
+                res.status(400).json({ error: err.message, code: err.code });
+                return;
+            }
+            console.error('[einvoice] Could not read GSP credentials:', err instanceof Error ? err.message : err);
+            res.status(500).json({ error: 'Could not read the stored GSP credentials.' });
+            return;
+        }
 
         if (!apiKey || !gspUrl) {
             res.status(400).json({ error: 'E-invoice is not configured. Set the GSP URL and API key in Settings.' });
@@ -75,6 +90,7 @@ export function createEInvoiceRoutes(deps: EInvoiceRouteDeps) {
                     'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({ transaction }),
+                redirect: 'error',
                 signal: AbortSignal.timeout(30_000),
             });
 
