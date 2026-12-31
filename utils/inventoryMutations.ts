@@ -7,6 +7,7 @@ import {
     normalizeSerial,
 } from './serialNumbers.ts';
 import { sharedInventoryFirmId } from './sharedInventory.ts';
+import { isFinalizedSaleStatus, isNonSaleStatus } from './transactionStatus.ts';
 
 export type PendingInventoryLog = Omit<InventoryLog, 'id' | 'date'>;
 
@@ -79,8 +80,9 @@ export function applySaleToInventory(
     transaction: Transaction,
     inventory: InventoryItem[],
     getProductName: (productTypeId: string) => string,
+    reasonOverride?: string,
 ): { inventory: InventoryItem[]; logs: PendingInventoryLog[] } {
-    if (transaction.status === 'Quotation') {
+    if (isNonSaleStatus(transaction.status)) {
         return { inventory, logs: [] };
     }
 
@@ -105,7 +107,7 @@ export function applySaleToInventory(
                 productName: getProductName(invItem.productTypeId),
                 change: newStock - invItem.stock,
                 newQuantity: newStock,
-                reason: isReturn ? 'Sales Return' : 'Sale',
+                reason: reasonOverride || (isReturn ? 'Sales Return' : 'Sale'),
                 referenceId: transaction.id,
             });
             return { ...invItem, stock: newStock };
@@ -137,8 +139,8 @@ export function computeTransactionUpdateStockPlan(
     inventory: InventoryItem[],
     getProductName: (productTypeId: string) => string,
 ): TransactionUpdatePlanResult {
-    const wasQuotation = originalTransaction.status === 'Quotation';
-    const isNowSale = updatedTransactionData.status === 'Paid' || updatedTransactionData.status === 'Due';
+    const wasQuotation = isNonSaleStatus(originalTransaction.status);
+    const isNowSale = isFinalizedSaleStatus(updatedTransactionData.status);
 
     const originalQuantities = new Map<string, number>();
     for (const item of originalTransaction.items) {
