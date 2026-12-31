@@ -33,8 +33,9 @@ export interface CartItem {
 
 export type Payment = {
     id: number;
-    method: 'Cash' | 'Card' | 'UPI';
+    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
     amount: number;
+    referenceNumber?: string;
 };
 
 export interface CustomerData {

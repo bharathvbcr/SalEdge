@@ -31,6 +31,18 @@ export function isFinalizedSaleTransaction(t: Pick<Transaction, 'status'>): bool
     return isFinalizedSaleStatus(t.status);
 }
 
+/**
+ * Amount the customer still owes on a bill. Zero for quotations, credit notes
+ * and any other non-billable status, so reminders and UPI links never ask for it.
+ */
+export function computeTransactionBalanceDue(
+    t: Pick<Transaction, 'status' | 'type' | 'total' | 'payments'>
+): number {
+    if (!isFinalizedSaleTransaction(t) || t.type === 'Return') return 0;
+    const paid = t.payments.reduce((sum, p) => sum + p.amount, 0);
+    return Math.max(0, Math.round((t.total - paid) * 100) / 100);
+}
+
 /** Formats a Date as local YYYY-MM-DD for timezone-safe date-only comparison. */
 export function toLocalDateKey(date: Date = new Date()): string {
     const y = date.getFullYear();

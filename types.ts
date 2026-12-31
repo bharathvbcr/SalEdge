@@ -208,8 +208,9 @@ export interface Transaction {
     taxBuckets?: TransactionTaxBucket[];
     total: number;
     payments: {
-        method: 'Cash' | 'Card' | 'UPI';
+        method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
         amount: number;
+        referenceNumber?: string;
     }[];
     status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired';
     validUntil?: string; // Quotation validity date (YYYY-MM-DD or ISO)

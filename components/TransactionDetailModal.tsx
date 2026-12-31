@@ -11,22 +11,14 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { INDIAN_STATES, getReceiptDocumentTitle, numberToIndianWords, resolveGstMetadata } from '../indianGST.ts';
 import { buildReceiptGstRows } from '../utils/salePricing.ts';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
-import { getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
+import { generateUpiQrDataUrl } from '../utils/upiQr.ts';
+import { computeTransactionBalanceDue, getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import {
     COMPOSITION_RULE_49_DECLARATION,
     isBillOfSupply,
     isEInvoiceEligible,
 } from '../utils/gstCompliance.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-
-async function makeUpiQrDataUrl(upiString: string): Promise<string> {
-    const QRCode = await import('qrcode');
-    return QRCode.toDataURL(upiString, {
-        width: 150,
-        margin: 1,
-        color: { dark: '#000000', light: '#ffffff' },
-    });
-}
 
 interface TransactionDetailModalProps {
     transaction: Transaction;
@@ -246,36 +238,29 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         }
     };
 
-    const upiPayload = useMemo(() => {
-        const upiId = firm.financials.upiId?.trim();
-        if (!upiId || isQuotation || tx.type === 'Return') return null;
-
-        const name = encodeURIComponent(firm.shopDetails.name);
-        const amount = tx.total.toFixed(2);
-        const note = encodeURIComponent(`Invoice ${tx.invoiceNumber || tx.id}`);
-
-        return `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${name}&am=${amount}&tn=${note}`;
-    }, [firm.financials.upiId, firm.shopDetails.name, tx.total, tx.invoiceNumber, tx.id, tx.type, isQuotation]);
-
-    const [upiQrDataUrl, setUpiQrDataUrl] = useState<string | null>(null);
+    const upiAmountDue = computeTransactionBalanceDue(tx);
+    const [upiQrCodeUrl, setUpiQrCodeUrl] = useState<string | null>(null);
 
     useEffect(() => {
-        if (!upiPayload) {
-            setUpiQrDataUrl(null);
+        const upiId = firm?.financials.upiId?.trim();
+        if (!upiId || upiAmountDue <= 0) {
+            setUpiQrCodeUrl(null);
             return;
         }
         let cancelled = false;
-        makeUpiQrDataUrl(upiPayload)
-            .then(dataUrl => {
-                if (!cancelled) setUpiQrDataUrl(dataUrl);
-            })
-            .catch(() => {
-                if (!cancelled) setUpiQrDataUrl(null);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [upiPayload]);
+        generateUpiQrDataUrl({
+            upiId,
+            payeeName: firm.shopDetails.name,
+            amount: upiAmountDue,
+            note: `Invoice ${tx.invoiceNumber || tx.id}`,
+            width: 150,
+        }).then(dataUrl => {
+            if (!cancelled) setUpiQrCodeUrl(dataUrl);
+        }).catch(() => {
+            if (!cancelled) setUpiQrCodeUrl(null);
+        });
+        return () => { cancelled = true; };
+    }, [firm, upiAmountDue, tx.invoiceNumber, tx.id]);
 
     return (
         <Modal
@@ -562,9 +547,9 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                         <div className="flex justify-between items-end pt-6 mt-8 border-t border-gray-200">
                             <div className="w-2/3 pr-4">
                                 {/* UPI QR Code */}
-                                {upiQrDataUrl && !isQuotation && (
+                                {upiQrCodeUrl && !isQuotation && (
                                     <div className="mb-6 flex items-center gap-4 bg-gray-50 p-3 rounded-lg border border-gray-200 w-fit">
-                                        <img src={upiQrDataUrl} alt="UPI QR" className="h-24 w-24 mix-blend-multiply" />
+                                        <img src={upiQrCodeUrl} alt="UPI QR" className="h-24 w-24 mix-blend-multiply" />
                                         <div>
                                             <p className="font-bold text-sm text-black">Scan to Pay</p>
                                             <p className="text-xs text-gray-600">UPI: {firm.financials.upiId}</p>
@@ -588,6 +573,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                                 {tx.payments.map((p, i) => (
                                                     <li key={i}>
                                                         Paid via <span className="font-semibold">{p.method}</span>: {firm.financials.currencySymbol}{p.amount.toFixed(2)}
+                                                        {p.referenceNumber && <span className="text-gray-500"> (Ref: {p.referenceNumber})</span>}
                                                     </li>
                                                 ))}
                                             </ul>
