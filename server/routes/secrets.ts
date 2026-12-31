@@ -40,12 +40,24 @@ export function createSecretsRoutes(db: DbStore = getDefaultDb()) {
         }
 
         const secrets = readSecrets();
-        if (!value.trim()) {
+        const cleared = !value.trim();
+        if (cleared) {
             delete secrets[name];
         } else {
             secrets[name] = value.trim();
         }
         writeSecrets(secrets);
+
+        db.appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'admin',
+            source: 'server',
+            action: cleared ? 'SECRET_CLEARED' : 'SECRET_UPDATED',
+            entityType: 'Secret',
+            entityId: name,
+            details: cleared ? `Cleared server secret ${name}` : `Updated server secret ${name}`,
+        });
 
         res.json({
             ok: true,

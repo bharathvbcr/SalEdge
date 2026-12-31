@@ -72,6 +72,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const auditRoutes = createAuditRoutes(db);
     const secretsRoutes = createSecretsRoutes(db);
     const einvoiceRoutes = createEInvoiceRoutes({
+        db,
         getSecret: secretsRoutes.getSecret,
         fetchImpl: options.fetchImpl,
     });
@@ -157,7 +158,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const perUser = (windowMs: number, max: number) => rateLimit({ windowMs, max, keyExtractor: userOrIpKey });
     const changePasswordRateLimiter = perUser(15 * 60 * 1000, 10);
     const auditReadRateLimiter = perUser(60 * 1000, 60);
-    const auditWriteRateLimiter = perUser(60 * 1000, 200);
+    const auditWriteRateLimiter = perUser(60 * 1000, 30);
     const backupCreateRateLimiter = perUser(15 * 60 * 1000, 10);
     const backupListRateLimiter = perUser(60 * 1000, 30);
     const aiExtractRateLimiter = perUser(60 * 1000, 20);
@@ -206,6 +207,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.post('/api/data/reset', auth.authMiddleware, auth.adminMiddleware, dataRoutes.resetDataHandler);
 
     app.get('/api/audit', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.listAuditHandler);
+    app.get('/api/audit/verify', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.verifyAuditHandler);
+    app.get('/api/audit/export', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.exportAuditHandler);
     app.post('/api/audit', auth.authMiddleware, auditWriteRateLimiter, auditRoutes.createAuditHandler);
 
     app.get('/api/secrets', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.listSecretsHandler);

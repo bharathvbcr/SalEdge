@@ -130,6 +130,17 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             return;
         }
 
+        db.appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'system',
+            source: 'server',
+            action: 'DATA_UPDATE',
+            entityType: 'AppData',
+            entityId: key,
+            details: `${result.version === 1 ? 'Created' : 'Updated'} collection ${key} (v${result.version})`,
+        });
+
         res.json({ ok: true, version: result.version });
     }
 

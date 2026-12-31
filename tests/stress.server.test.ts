@@ -370,18 +370,26 @@ describe('stress: period-close persistence & allowlist', () => {
 });
 
 describe('stress: audit flood', () => {
-    it('100 concurrent audit posts all persist, newest first', async () => {
-        const results = await Promise.all(Array.from({ length: 100 }, (_, i) =>
+    it('rejects unallowlisted client actions with 400 and throttles bursts with 429', async () => {
+        const forged = await req('/api/audit', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'STRESS_TEST', entityType: 'Transaction', entityId: 'T-0', details: 'forged' }),
+        });
+        assert.equal(forged.status, 400);
+
+        const results = await Promise.all(Array.from({ length: 45 }, (_, i) =>
             req('/api/audit', {
                 method: 'POST',
-                body: JSON.stringify({ action: 'STRESS_TEST', entityType: 'Transaction', entityId: `T-${i}`, details: `flood ${i}` }),
+                body: JSON.stringify({ action: 'DELETE', entityType: 'Transaction', entityId: `T-${i}`, details: `flood ${i}` }),
             }).then(r => r.status)
         ));
-        assert.equal(results.filter(s => s === 201).length, 100);
+        assert.equal(results.filter(s => s === 201).length, 29, 'allows remaining slots in per-user rate limit');
+        assert.equal(results.filter(s => s === 429).length, 16, 'throttles burst overflow with 429');
 
-        const list = await req('/api/audit?limit=150').then(r => r.json());
-        assert.ok(list.entries.length >= 100);
-        assert.equal(list.entries[0]!.action, 'STRESS_TEST');
+        const list = await req('/api/audit?limit=50&source=client').then(r => r.json());
+        assert.ok(list.entries.length >= 29);
+        assert.equal(list.entries[0]!.action, 'DELETE');
+        assert.equal(list.entries[0]!.source, 'client');
     });
 });
 

@@ -239,8 +239,70 @@ export const api = {
         });
     },
 
-    getAuditLogs(limit = 200): Promise<{ entries: AuditLogEntry[] }> {
-        return request(`/api/audit?limit=${limit}`);
+    getAuditLogs(
+        params: number | {
+            limit?: number;
+            offset?: number;
+            action?: string;
+            source?: 'server' | 'client';
+            username?: string;
+            search?: string;
+        } = 50
+    ): Promise<{ entries: AuditLogEntry[]; total: number; limit: number; offset: number }> {
+        const query = new URLSearchParams();
+        if (typeof params === 'number') {
+            query.set('limit', String(params));
+        } else {
+            if (params.limit !== undefined) query.set('limit', String(params.limit));
+            if (params.offset !== undefined) query.set('offset', String(params.offset));
+            if (params.action) query.set('action', params.action);
+            if (params.source) query.set('source', params.source);
+            if (params.username) query.set('username', params.username);
+            if (params.search) query.set('search', params.search);
+        }
+        return request(`/api/audit?${query.toString()}`);
+    },
+
+    verifyAuditLogs(): Promise<AuditVerifyResult> {
+        return request('/api/audit/verify');
+    },
+
+    async exportAuditLogs(
+        format: 'csv' | 'jsonl',
+        filters?: { action?: string; source?: 'server' | 'client'; username?: string; search?: string }
+    ): Promise<{ blob: Blob; filename: string }> {
+        const query = new URLSearchParams({ format });
+        if (filters?.action) query.set('action', filters.action);
+        if (filters?.source) query.set('source', filters.source);
+        if (filters?.username) query.set('username', filters.username);
+        if (filters?.search) query.set('search', filters.search);
+
+        const token = getToken();
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch(`/api/audit/export?${query.toString()}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+            signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+
+        if (!res.ok) {
+            let message = `Export failed (${res.status})`;
+            try {
+                const body = await res.json();
+                if (body.error) message = body.error;
+            } catch { /* ignore */ }
+            if (res.status === 401) notifyUnauthorized();
+            throw new ApiError(message, res.status);
+        }
+
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/);
+        const filename = match?.[1] || `saledge-audit-log.${format}`;
+        const blob = await res.blob();
+        return { blob, filename };
     },
 
     postAuditLog(entry: Omit<AuditLogEntry, 'id' | 'date' | 'userRole' | 'username'> & { userRole: string }): void {
@@ -290,14 +352,26 @@ export const api = {
 
 export interface AuditLogEntry {
     id: string;
+    seq?: number;
     date: string;
     action: string;
+    source?: 'server' | 'client';
     entityType?: string;
     entityId?: string;
     userRole: string;
     username?: string;
     details?: string;
     snapshot?: string;
+    prevHash?: string | null;
+    entryHash?: string | null;
+}
+
+export interface AuditVerifyResult {
+    valid: boolean;
+    checkedCount: number;
+    legacyCount: number;
+    firstBrokenId: number | null;
+    headHash: string | null;
 }
 
 // ---------------------------------------------------------------------------

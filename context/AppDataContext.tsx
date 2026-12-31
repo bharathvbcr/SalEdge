@@ -108,19 +108,26 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     // survives Reset App). Local state is a display cache hydrated from it.
     const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
     useEffect(() => {
-        if (userRole !== 'admin') return;
+        if (userRole !== 'admin') {
+            setAuditLogs([]);
+            return;
+        }
         let cancelled = false;
-        api.getAuditLogs(MAX_AUDIT_LOGS_DISPLAYED)
+        api.getAuditLogs({ limit: MAX_AUDIT_LOGS_DISPLAYED, offset: 0 })
             .then(({ entries }) => {
                 if (cancelled) return;
                 setAuditLogs(entries.map(e => ({
                     id: e.id,
                     date: e.date,
-                    action: e.action as AuditLog['action'],
-                    entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
+                    action: e.action,
+                    source: e.source ?? 'server',
+                    entityType: e.entityType || 'AppData',
                     entityId: e.entityId || '',
-                    userRole: (e.userRole || 'staff') as AuditLog['userRole'],
+                    userRole: e.userRole || 'staff',
+                    username: e.username,
                     details: e.details || '',
+                    prevHash: e.prevHash,
+                    entryHash: e.entryHash,
                 })));
             })
             .catch(() => { /* viewer falls back to "no entries" */ });

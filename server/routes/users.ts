@@ -34,6 +34,16 @@ export function createUsersRoutes(db: DbStore = getDefaultDb()) {
                 displayName?.trim() || username.trim(),
                 role === 'admin' ? 'admin' : 'staff'
             );
+            db.appendAuditLog({
+                userId: req.user?.userId,
+                username: req.user?.username ?? 'unknown',
+                role: req.user?.role ?? 'admin',
+                source: 'server',
+                action: 'USER_CREATED',
+                entityType: 'User',
+                entityId: String(user.id),
+                details: `Created user ${user.username} (role: ${user.role})`,
+            });
             res.status(201).json({
                 user: {
                     id: user.id,
@@ -82,6 +92,12 @@ export function createUsersRoutes(db: DbStore = getDefaultDb()) {
             return;
         }
 
+        const existing = db.getUserById(id);
+        if (!existing) {
+            res.status(404).json({ error: 'User not found' });
+            return;
+        }
+
         let user;
         try {
             user = db.updateUser(id, { displayName, role, isActive, password });
@@ -97,6 +113,31 @@ export function createUsersRoutes(db: DbStore = getDefaultDb()) {
             res.status(404).json({ error: 'User not found' });
             return;
         }
+
+        const changes: string[] = [];
+        if (displayName !== undefined && displayName !== existing.display_name) {
+            changes.push(`displayName=${user.display_name}`);
+        }
+        if (role !== undefined && role !== existing.role) {
+            changes.push(`role=${existing.role}->${user.role}`);
+        }
+        if (isActive !== undefined && (isActive ? 1 : 0) !== existing.is_active) {
+            changes.push(`isActive=${user.is_active === 1}`);
+        }
+        if (password) {
+            changes.push('passwordReset=true');
+        }
+
+        db.appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'admin',
+            source: 'server',
+            action: 'USER_UPDATED',
+            entityType: 'User',
+            entityId: String(user.id),
+            details: `Updated user ${user.username}${changes.length > 0 ? `: ${changes.join(', ')}` : ''}`,
+        });
 
         res.json({
             user: {

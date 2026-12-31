@@ -257,11 +257,39 @@ export function createAuth(options: AuthOptions = {}) {
             return;
         }
 
-        const user = db.getUserByUsername(username.trim().toLowerCase());
+        const normalizedUsername = username.trim().toLowerCase();
+        const user = db.getUserByUsername(normalizedUsername);
         if (!user || user.is_active !== 1 || !verifyAndUpgrade(user, password)) {
+            const reason = !user
+                ? 'unknown user'
+                : user.is_active !== 1
+                    ? 'account deactivated'
+                    : 'invalid password';
+            db.appendAuditLog({
+                userId: user?.id,
+                // Attacker-controlled: bound it before it reaches the permanent log.
+                username: normalizedUsername.slice(0, 256),
+                role: user?.role ?? 'unknown',
+                source: 'server',
+                action: 'AUTH_LOGIN_FAILED',
+                entityType: 'User',
+                entityId: user ? String(user.id) : normalizedUsername.slice(0, 256),
+                details: `Login failed: ${reason}`,
+            });
             res.status(401).json({ error: 'Invalid username or password' });
             return;
         }
+
+        db.appendAuditLog({
+            userId: user.id,
+            username: user.username,
+            role: user.role,
+            source: 'server',
+            action: 'AUTH_LOGIN',
+            entityType: 'User',
+            entityId: String(user.id),
+            details: 'User logged in',
+        });
 
         const mustChange = user.must_change_password === 1;
         const scope: SessionScope = mustChange ? 'password_change_only' : 'full';
@@ -319,6 +347,17 @@ export function createAuth(options: AuthOptions = {}) {
             isFirstUser ? 'admin' : (role === 'admin' && req.user?.role === 'admin' ? 'admin' : 'staff')
         );
 
+        db.appendAuditLog({
+            userId: req.user?.userId ?? user.id,
+            username: req.user?.username ?? user.username,
+            role: req.user?.role ?? user.role,
+            source: 'server',
+            action: 'AUTH_REGISTER',
+            entityType: 'User',
+            entityId: String(user.id),
+            details: `Registered user ${user.username} (role: ${user.role})`,
+        });
+
         const token = issueSession(req, res, user, 'full', ABSOLUTE_LIFETIME_MS);
         res.status(201).json({
             token,
@@ -350,6 +389,16 @@ export function createAuth(options: AuthOptions = {}) {
 
         const user = db.getUserById(req.user.userId);
         if (!user || !verifyAndUpgrade(user, currentPassword)) {
+            db.appendAuditLog({
+                userId: req.user.userId,
+                username: req.user.username,
+                role: req.user.role,
+                source: 'server',
+                action: 'AUTH_PASSWORD_CHANGE_FAILED',
+                entityType: 'User',
+                entityId: String(req.user.userId),
+                details: 'Password change failed: incorrect current password',
+            });
             res.status(401).json({ error: 'Current password is incorrect' });
             return;
         }
@@ -369,6 +418,17 @@ export function createAuth(options: AuthOptions = {}) {
         });
 
         setSessionCookie(req, res, newToken, ABSOLUTE_LIFETIME_MS);
+
+        db.appendAuditLog({
+            userId: user.id,
+            username: user.username,
+            role: user.role,
+            source: 'server',
+            action: 'AUTH_PASSWORD_CHANGED',
+            entityType: 'User',
+            entityId: String(user.id),
+            details: 'User changed own password',
+        });
 
         const fresh = db.getUserById(req.user.userId)!;
         res.json({ ok: true, token: newToken, user: serializeUser(fresh) });

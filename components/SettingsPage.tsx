@@ -943,9 +943,11 @@ export const SettingsPage: React.FC = () => {
                         </SettingsSection>
                     )}
 
-                    <SettingsSection title="Audit Log" description="History of deletions and critical actions.">
-                        <AuditLogViewer />
-                    </SettingsSection>
+                    {userRole === 'admin' && (
+                        <SettingsSection title="Audit Log" description="Tamper-evident hash-chained history of server and critical user actions.">
+                            <AuditLogViewer />
+                        </SettingsSection>
+                    )}
                 </div>
             </div>
 
