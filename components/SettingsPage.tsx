@@ -782,7 +782,7 @@ export const SettingsPage: React.FC = () => {
                         <div className="p-4 md:p-6 space-y-8">
                             <form
                                 id="firm-details-form"
-                                onSubmit={firmForm.handleSubmit(handleSaveFirm)}
+                                onSubmit={firmForm.handleSubmit(handleSaveFirm, () => addToast('Please fix the highlighted fields before saving.', 'warning'))}
                                 className="grid grid-cols-1 xl:grid-cols-2 gap-8 items-start"
                                 noValidate
                             >
@@ -903,7 +903,7 @@ export const SettingsPage: React.FC = () => {
                                             <div>
                                                 <h4 className="font-bold text-text-primary">Invoice Numbering (GST Rule 46)</h4>
                                                 <p className="text-xs text-text-muted mt-0.5">
-                                                    Consecutive per-firm numbering (max {GST_INVOICE_MAX_LENGTH} chars, letters/digits/-//). Counters reset every Indian Financial Year (Apr 1 – Mar 31).
+                                                    Consecutive per-firm numbering (max {GST_INVOICE_MAX_LENGTH} chars, letters, digits, - and /). Counters reset every Indian Financial Year (Apr 1 – Mar 31).
                                                 </p>
                                             </div>
                                             {!isAdmin && (

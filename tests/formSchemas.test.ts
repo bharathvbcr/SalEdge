@@ -1,3 +1,5 @@
+import { buildDemoSeedData } from '../server/demoSeed.js';
+import type { Firm } from '../types.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -294,6 +296,30 @@ describe('SalesForm schema and Step 3 -> Step 2 wizard routing', () => {
             assert.ok(fields.includes('customerPhone'));
             assert.ok(fields.includes('customerGst'));
             assert.equal(getFirstSalesErrorStep(fields)?.step, 1);
+        }
+    });
+});
+
+describe('Shop settings validation', () => {
+    const firm = {
+        name: 'Usha Traders', address: '', email: '', gstin: '07AABCU9603R1ZM', invoiceTerms: '',
+        taxRegime: 'Regular', gstRate: '28', upiId: '',
+    };
+
+    it('accepts the phone formats that company setup suggests', () => {
+        for (const phone of ['', '9876543210', '+91 98765 43210', '011-23456789']) {
+            assert.equal(firmDetailsSchema.safeParse({ ...firm, phone }).success, true, phone);
+        }
+        assert.equal(firmDetailsSchema.safeParse({ ...firm, phone: '12345' }).success, false);
+    });
+
+    it('accepts every demo firm, so demo settings can be saved', () => {
+        const { firms } = buildDemoSeedData().config as { firms: Firm[] };
+        for (const { shopDetails, financials } of firms) {
+            const result = firmDetailsSchema.safeParse({
+                ...shopDetails, taxRegime: financials.taxRegime, gstRate: String(financials.gstRate), upiId: '',
+            });
+            assert.equal(result.success, true, shopDetails.name);
         }
     });
 });

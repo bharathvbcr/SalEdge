@@ -32,6 +32,14 @@ export const supplierPhoneSchema = z
         message: 'Enter a 10-digit mobile or a landline with STD code.',
     });
 
+/** A shop's own number: optional, and entered in the same formats as a supplier's. */
+export const optionalShopPhoneSchema = z
+    .string()
+    .trim()
+    .refine((val) => val === '' || supplierPhoneSchema.safeParse(val).success, {
+        message: 'Enter a 10-digit mobile or a landline with STD code.',
+    });
+
 export const gstinSchema = z
     .string()
     .trim()
@@ -405,7 +413,7 @@ export type MobileNewModelFormValues = z.infer<typeof mobileNewModelSchema>;
 export const firmDetailsSchema = z.object({
     name: requiredString('Shop name'),
     address: z.string(),
-    phone: optionalPhoneSchema,
+    phone: optionalShopPhoneSchema,
     email: optionalEmailSchema,
     gstin: optionalGstinSchema,
     invoiceTerms: z.string(),

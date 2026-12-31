@@ -4,7 +4,7 @@ import { AppConfig, Firm, AppPreferences, AiSettings } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { hasBankDetails, resolveInvoiceTemplate } from '../utils/invoiceTemplate.ts';
 import { DEFAULT_WHATSAPP_TEMPLATES, mergeWhatsAppTemplates } from '../utils/whatsappShare.ts';
-import { mergeInvoiceNumbering } from '../utils/invoiceNumbering.ts';
+import { resolveFirmNumbering } from '../utils/invoiceNumbering.ts';
 import { useAuth } from './AuthContext.tsx';
 
 const DEFAULT_TIER_DISCOUNTS = {
@@ -93,7 +93,7 @@ export function mergeFirmWithDefaults(firm: Firm): Firm {
             bankAccountNumber: firm.financials?.bankAccountNumber || '',
             bankIfsc: firm.financials?.bankIfsc || '',
             bankBranch: firm.financials?.bankBranch || '',
-            invoiceNumbering: mergeInvoiceNumbering(firm.financials?.invoiceNumbering, firm.id),
+            invoiceNumbering: resolveFirmNumbering(firm),
         },
         invoiceTemplate: withFirmBankDetails(firm),
     };
