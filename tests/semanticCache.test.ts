@@ -7,7 +7,7 @@ import path from 'node:path';
 import type { AiActionContext, AiBusinessSnapshot } from '../types.ts';
 import { mapDataKeysToCacheDomains, buildChatRagChunks } from '../server/services/ai/ragChunks.ts';
 import { extractIntentTemplate, hydrateTemplate, type IntentTemplate } from '../server/services/ai/templateCache.ts';
-import { createOllamaProvider } from '../server/services/ai/ollamaProvider.ts';
+import { CircuitBreakerRegistry, createAiRouter } from '../server/services/ai/index.ts';
 import { initDb, closeDb, clearAllData } from '../server/db.ts';
 import {
     putDataHandler,
@@ -304,7 +304,7 @@ describe('server/routes/data.ts write invalidation hooks', () => {
     });
 });
 
-describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 hydration, fallback, feedback)', () => {
+describe('AI router integration with semantic layer (clean queries, Tier 2 hydration, fallback, feedback)', () => {
     let semanticServer: http.Server;
     let ollamaServer: http.Server;
     let semanticUrl: string;
@@ -364,7 +364,7 @@ describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 
     });
 
     it('sends clean query without JSON suffix, hydrates Tier 2 template on hit, and sends feedback', async () => {
-        const provider = createOllamaProvider({
+        const provider = createAiRouter({
             enabled: true,
             provider: 'ollama',
             geminiModel: 'gemini-2.0-flash',
@@ -373,7 +373,8 @@ describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 
             ollamaTextModel: 'llama3.2:3b',
             semanticLayerEnabled: true,
             semanticLayerUrl: semanticUrl,
-        });
+            allowCloudFallback: false,
+        }, { breakers: new CircuitBreakerRegistry() });
 
         // 1. Cache miss -> returns inference response and stores extracted template
         nextQueryHandler = () => ({
@@ -428,7 +429,7 @@ describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 
     });
 
     it('skips Tier 2 template and runs normal inference when polarity guard fails', async () => {
-        const provider = createOllamaProvider({
+        const provider = createAiRouter({
             enabled: true,
             provider: 'ollama',
             geminiModel: 'gemini-2.0-flash',
@@ -437,7 +438,8 @@ describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 
             ollamaTextModel: 'llama3.2:3b',
             semanticLayerEnabled: true,
             semanticLayerUrl: semanticUrl,
-        });
+            allowCloudFallback: false,
+        }, { breakers: new CircuitBreakerRegistry() });
 
         const guardedTemplate: IntentTemplate = {
             version: 1,
@@ -484,7 +486,7 @@ describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 
     });
 
     it('restricts multi-turn chat to Tier 1 with session_id isolation', async () => {
-        const provider = createOllamaProvider({
+        const provider = createAiRouter({
             enabled: true,
             provider: 'ollama',
             geminiModel: 'gemini-2.0-flash',
@@ -493,7 +495,8 @@ describe('ollamaProvider integration with semantic layer (clean queries, Tier 2 
             ollamaTextModel: 'llama3.2:3b',
             semanticLayerEnabled: true,
             semanticLayerUrl: semanticUrl,
-        });
+            allowCloudFallback: false,
+        }, { breakers: new CircuitBreakerRegistry() });
 
         nextQueryHandler = () => ({
             response: JSON.stringify({ reply: 'Follow-up answer.' }),

@@ -1,4 +1,14 @@
-import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
+import type {
+    AiSettings,
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiEffectiveProvider,
+    AiInsightsResult,
+    AiResponseMeta,
+    PurchaseExtractionResult,
+} from '../../../types.js';
 
 export interface ResolvedAiSettings {
     enabled: boolean;
@@ -10,11 +20,15 @@ export interface ResolvedAiSettings {
     ollamaTextModel: string;
     semanticLayerEnabled: boolean;
     semanticLayerUrl: string;
+    allowCloudFallback: boolean;
 }
 
-export interface AiProviderCallOptions {
+export interface AiRequestOptions {
+    timeoutMs?: number;
     sessionId?: string;
 }
+
+export type AiProviderCallOptions = AiRequestOptions;
 
 export interface AiProvider {
     testConnection(): Promise<{ ok: boolean; message: string }>;
@@ -22,9 +36,26 @@ export interface AiProvider {
         imageBase64: string,
         mimeType: string,
         catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] },
+        options?: AiRequestOptions,
     ): Promise<PurchaseExtractionResult>;
-    generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string, options?: AiProviderCallOptions): Promise<AiInsightsResult>;
-    chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext, options?: AiProviderCallOptions): Promise<AiChatResult>;
+    generateInsights(
+        snapshot: AiBusinessSnapshot,
+        periodLabel: string,
+        options?: AiRequestOptions,
+    ): Promise<AiInsightsResult>;
+    chat(
+        messages: AiChatMessage[],
+        snapshot: AiBusinessSnapshot,
+        actionContext: AiActionContext,
+        options?: AiRequestOptions,
+    ): Promise<AiChatResult>;
 }
 
-export type { AiSettings, AiBusinessSnapshot, AiInsightsResult, PurchaseExtractionResult };
+export type {
+    AiSettings,
+    AiBusinessSnapshot,
+    AiEffectiveProvider,
+    AiInsightsResult,
+    AiResponseMeta,
+    PurchaseExtractionResult,
+};
