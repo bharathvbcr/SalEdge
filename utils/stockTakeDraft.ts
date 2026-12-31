@@ -5,6 +5,8 @@ const STOCK_TAKE_DRAFT_KEY = 'bsms_stock_take_draft';
 export interface StockTakeDraft {
     savedAt: string;
     counts: Record<string, string>;
+    /** Stock on hand when each row was counted. */
+    stockAtCount?: Record<string, number>;
     search?: string;
 }
 

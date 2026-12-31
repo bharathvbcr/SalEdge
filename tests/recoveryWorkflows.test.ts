@@ -366,7 +366,7 @@ async function rotatePassword(base: string, token: string, currentPassword: stri
 }
 
 describe('HTTP API: lazy audit snapshot endpoint (/api/audit/:id)', () => {
-    const PORT = String(3990 + Math.floor(Math.random() * 40));
+    const PORT = String(5600 + Math.floor(Math.random() * 90));
     const BASE = `http://127.0.0.1:${PORT}`;
     const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-audit-api-'));
     let child: ReturnType<typeof spawn> | null = null;

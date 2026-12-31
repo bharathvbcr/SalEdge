@@ -481,8 +481,11 @@ export function recordDocument(
             ? applyUpdateTransaction(state, existing.id, draft)
             : applyAddTransaction(state, draft, draft.id);
 
-    // 4. Persist, unless this touches a closed period (including the source quotation's)
-    assertPeriodOpen(db, 'transactions', transactions, mutated.transactions);
+    // 4. Persist, unless this touches a closed period. Marking the source quotation
+    // converted moves no money or stock, so a quote from a closed day stays usable.
+    const converted = quotation && mutated.transactions?.find(t => t.id === quotation.id);
+    const before = converted ? transactions.map(t => t.id === converted.id ? converted : t) : transactions;
+    assertPeriodOpen(db, 'transactions', before, mutated.transactions);
     const versions: Record<string, number> = {};
     for (const [key, value] of Object.entries(mutated)) {
         if (value !== undefined) versions[key] = db.setData(key, value).version;

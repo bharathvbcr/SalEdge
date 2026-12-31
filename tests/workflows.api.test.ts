@@ -41,7 +41,7 @@ describe('shop workflows (in-process API)', () => {
         staff = (await app.login('staff', 'staff123')).token;
         app.db.setData('config', { firms: [{ id: 'FIRM-1', name: 'Battery House', address: 'x', phone: '1', gstin: '', logoUrl: '' }] });
         app.db.setData('productTypes', [{ id: 'PT-1', companyName: 'Exide', modelName: '150Ah', category: 'Inverter' }]);
-        app.db.setData('inventory', ['1', '2', '3', '4', '5', '6'].map(n => battery(`INV-${n}`, `SN-${n}`)));
+        app.db.setData('inventory', ['1', '2', '3', '4', '5', '6', '7'].map(n => battery(`INV-${n}`, `SN-${n}`)));
     });
     after(() => app.close());
 
@@ -140,6 +140,8 @@ describe('shop workflows (in-process API)', () => {
     it('swaps a claimed battery once and settles the claim with the maker once', async () => {
         const sale = await sell({ id: 'INV-3', serialNumber: 'SN-3' }, { date: new Date().toISOString() });
         const log = read<WarrantyLog>('warrantyLogs').find(w => w.transactionId === sale.id)!;
+        const settled = await run('create-warranty-claim', { warrantyLogId: log.id, claimType: 'Free Replacement', status: 'Settled' });
+        assert.equal(settled.status, 400, 'only an admin may record a settled claim');
         const claimed = await run('create-warranty-claim', { warrantyLogId: log.id, claimType: 'Free Replacement' });
         assert.equal(claimed.status, 200, claimed.text);
         const claim = claimed.json.claim as WarrantyClaim;
@@ -185,6 +187,7 @@ describe('shop workflows (in-process API)', () => {
 
     it('refuses a workflow that touches a closed period', async () => {
         const sale = await sell({ id: 'INV-5', serialNumber: 'SN-5' }, { date: '2026-04-15T10:00:00.000Z' });
+        const quote = await sell({ id: 'INV-7', serialNumber: 'SN-7' }, { date: '2026-04-15T10:00:00.000Z', status: 'Quotation', payments: [] });
         const closed = await post('/api/closes', admin, {
             periodType: 'monthly', year: 2026, month: 4,
             snapshot: { revenue: 0, expenses: 0, grossProfit: 0, netProfit: 0, transactionCount: 1 },
@@ -193,6 +196,35 @@ describe('shop workflows (in-process API)', () => {
         const res = await run('cancel-transaction', { transactionId: sale.id, reason: 'Late' });
         assert.equal(res.status, 423, res.text);
         assert.equal(stockOf('INV-5'), 0);
+
+        // A quote from the closed month can still become a bill, but only a new one.
+        const convert = (date: string) => post('/api/checkout', staff, {
+            convertFromQuotationId: quote.id,
+            transaction: { ...quote, id: undefined, date, status: 'Paid', payments: [{ method: 'Cash', amount: 6000 }] },
+        });
+        assert.equal((await convert('2026-04-20T10:00:00.000Z')).status, 423);
+        const converted = await convert('2026-05-02T10:00:00.000Z');
+        assert.equal(converted.status, 201, converted.text);
+        assert.equal(stockOf('INV-7'), 0);
+        assert.equal(read<Transaction>('transactions').find(t => t.id === quote.id)?.status, 'Converted');
+    });
+
+    it('removes service job and customer details that an edit clears', async () => {
+        const job = await run('add-service-job', {
+            job: { customerName: 'Ravi', customerPhone: '9876500000', vehicleDetails: '', issueDescription: 'Weak', priority: 'Medium', chargeAmount: 500 },
+        });
+        assert.equal(job.status, 200, job.text);
+        const { id } = job.json.serviceJob ?? job.json.job;
+        const jobPath = `/api/ops/service-jobs/${id}`;
+        await app.request(jobPath, { method: 'PATCH', token: staff, body: { chargeAmount: 500 } });
+        const cleared = await app.request(jobPath, { method: 'PATCH', token: staff, body: { chargeAmount: null } });
+        assert.equal(cleared.json.serviceJob.chargeAmount, undefined);
+        assert.equal(cleared.json.serviceJob.customerName, 'Ravi');
+
+        const created = await post('/api/ops/customers', staff, { name: 'Leela', phone: '9876511111', gstin: '29ABCDE1234F1Z5' });
+        const customer = await app.request(`/api/ops/customers/${created.json.customer.id}`, { method: 'PATCH', token: staff, body: { gstin: null } });
+        assert.equal(customer.json.customer.gstin, undefined);
+        assert.equal(customer.json.customer.name, 'Leela');
     });
 
     it('adds, edits and tombstones customers, keeping the directory shape', async () => {

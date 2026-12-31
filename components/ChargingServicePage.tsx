@@ -99,7 +99,7 @@ export const ChargingServicePage: React.FC = () => {
     const handleDeliver = useCallback(async (
         job: ServiceJob,
         options?: { preserveEdits?: boolean; fallbackStatus?: ServiceJobStatus }
-    ) => {
+    ): Promise<boolean> => {
         const guard = evaluateDeliveryGuards(job);
         const persistPendingEdits = async (): Promise<ServiceJob | null> => {
             if (!options?.preserveEdits) return job;
@@ -114,11 +114,11 @@ export const ChargingServicePage: React.FC = () => {
 
         if (!guard.allowed) {
             const pendingJob = await persistPendingEdits();
-            if (!pendingJob) return;
+            if (!pendingJob) return false;
             if (guard.reason === 'missing_charge') {
                 addToast('Please set a charge amount before delivering.', 'warning');
                 setJobToSetCharge(pendingJob);
-                return;
+                return true;
             }
             if (guard.reason === 'loaner_unreturned') {
                 if (pendingJob.standbyLoaner && hasActiveLoaner(pendingJob)) {
@@ -126,13 +126,14 @@ export const ChargingServicePage: React.FC = () => {
                 } else {
                     setLoanerConfirmJob(pendingJob);
                 }
-                return;
+                return true;
             }
         }
 
         const targetJob = await persistPendingEdits();
-        if (!targetJob) return;
+        if (!targetJob) return false;
         setJobToDeliver({ job: targetJob, loanerReturned: false });
+        return true;
     }, [updateServiceJob, addToast]);
 
     const handleUpdateStatus = (jobId: string, newStatus: ServiceJobStatus) => {
@@ -180,11 +181,10 @@ export const ChargingServicePage: React.FC = () => {
             existingJob?.status !== ServiceJobStatus.DELIVERED;
 
         if (isTransitioningToDelivered) {
-            await handleDeliver(updatedJob, {
+            return handleDeliver(updatedJob, {
                 preserveEdits: true,
                 fallbackStatus: existingJob?.status ?? ServiceJobStatus.COMPLETED,
             });
-            return true;
         }
 
         if (!(await updateServiceJob(updatedJob))) return false;

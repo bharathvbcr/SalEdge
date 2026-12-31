@@ -533,6 +533,9 @@ function createWarrantyClaim(books: Books, input: Input) {
     const check = canStartWarrantyClaim(log, claims);
     if (!check.allowed) fail(check.reason || 'A claim already exists for this serial.', 'claim_exists');
     if (!draft.claimType) fail('Claim type is required.');
+    if (draft.status === 'Settled' && books.role !== 'admin') {
+        fail('Only administrators can settle a claim with the manufacturer.');
+    }
 
     const item = books.get('inventory').find(i => i.id === log.inventoryId);
     const claim: WarrantyClaim = {

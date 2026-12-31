@@ -440,15 +440,15 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [isAdmin, adoptCommandCollections, addToast]);
 
     // Mirror held bills to localStorage for offline resilience and prune expired drafts on load.
+    // The server drops expired bills itself whenever one is saved.
     useEffect(() => {
         if (heldBillsLoading) return;
         const pruned = pruneExpiredHeldBills(heldBills);
         saveLocalHeldBills(pruned);
         if (pruned.length !== heldBills.length) {
             setHeldBills(pruned);
-            sendStaffChange(() => api.opsPruneHeldBills(), heldBillsHandle, 'Failed to sync held bills.');
         }
-    }, [heldBills, heldBillsLoading, setHeldBills, sendStaffChange, heldBillsHandle]);
+    }, [heldBills, heldBillsLoading, setHeldBills]);
 
     /**
      * Run one server-side command. On success every touched collection is

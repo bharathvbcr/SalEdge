@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { useAsyncAction } from '../hooks/useAsyncAction.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
@@ -36,6 +37,7 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
     const { config } = useConfig();
     const { importPurchases, purchases, inventory } = useAppData();
     const { addToast } = useToast();
+    const { busy, run } = useAsyncAction();
     const fileRef = useRef<HTMLInputElement>(null);
 
     const [step, setStep] = useState<WorkbenchStep>(1);
@@ -229,7 +231,7 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
         });
     };
 
-    const handleImport = async () => {
+    const handleImport = () => run(async () => {
         if (importable.length === 0) {
             addToast(
                 skipDuplicates && duplicates.length > 0
@@ -243,7 +245,7 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
         if (count > 0) {
             onClose();
         }
-    };
+    });
 
     const handleDownloadFailedRows = () => {
         if (validation.invalidCount === 0) return;
@@ -905,7 +907,7 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
                         <button
                             type="button"
                             onClick={handleImport}
-                            disabled={importable.length === 0}
+                            disabled={busy || importable.length === 0}
                             className="btn-primary"
                         >
                             Import {importable.length > 0 ? importable.length : ''} Valid Bill{importable.length === 1 ? '' : 's'}

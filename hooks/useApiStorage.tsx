@@ -183,6 +183,9 @@ function useApiStorage<T>(
         clearTimers();
         pendingRef.current = null;
         attemptRef.current = 0;
+        // Edits still queued are not in this value: leave their entry for conflict
+        // review. Runs in order after any queueing or cleanup already under way.
+        outboxOpRef.current = outboxOpRef.current.then(() => { outboxedRef.current = false; });
         suppressNextSave.current = true;
         versionRef.current = version;
         setStoredValue(prev => {
@@ -246,7 +249,7 @@ function useApiStorage<T>(
             globalConflictHandler?.(err.message || 'This period is closed and locked. Reloading latest data…');
             window.dispatchEvent(new CustomEvent(PERIOD_LOCKED_EVENT));
         } else {
-            globalConflictHandler?.('Another user saved changes. Reloading latest data…');
+            globalConflictHandler?.('Someone else saved changes at the same moment, so your last change was not saved. Reloading the latest data — please check it and enter your change again.');
         }
         await reload();
     }, [reload]);
@@ -525,13 +528,14 @@ function useApiStorage<T>(
     }, []);
 
     const settle = useCallback(async () => {
-        if (saveTimerRef.current) {
-            clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = null;
+        if (saveTimerRef.current || retryTimerRef.current || outboxedRef.current) {
+            clearTimers();
+            // Saves that failed earlier go out now, before the server copy moves on.
+            pendingRef.current ??= { value: storedValueRef.current };
             flushPending();
         }
         await inFlightRef.current;
-    }, [flushPending]);
+    }, [flushPending, clearTimers]);
 
     const handle = useMemo<ApiStorageHandle<T>>(() => ({
         getVersion: () => versionRef.current,

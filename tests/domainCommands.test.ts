@@ -205,6 +205,12 @@ describe('domainCommands: stock operations', () => {
         assert.equal(st.changed, true);
         assert.equal(st.adjustedCount, 1);
         assert.equal(st.inventory[0].stock, 0);
+
+        // A battery sold after it was counted must not come back into stock
+        assert.throws(() => applyStockTake(
+            { inventory: st.inventory, inventoryLogs: st.inventoryLogs, productTypes: PRODUCT_TYPES },
+            [{ inventoryItemId: s1.item.id, countedQty: 1, stockAtCount: 1 }],
+        ), /changed from 1 to 0 after it was counted/);
     });
 });
 

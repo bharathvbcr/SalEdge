@@ -1026,8 +1026,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         }
 
         const trimmedInvoiceNo = invoiceNumber.trim();
-        const isQuotationConversion = transactionToEdit?.status === 'Quotation' && saveAs !== 'quotation';
-        if (trimmedInvoiceNo && !(isQuotationConversion && trimmedInvoiceNo === transactionToEdit?.invoiceNumber)) {
+        // Older documents keep numbers issued before these rules.
+        if (trimmedInvoiceNo && trimmedInvoiceNo !== transactionToEdit?.invoiceNumber) {
             const invErr = validateInvoiceNumber(trimmedInvoiceNo);
             if (invErr) {
                 addToast(invErr, 'warning');

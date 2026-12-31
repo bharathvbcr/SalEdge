@@ -39,6 +39,7 @@ import { validateTransactionGstCompliance } from '../utils/gstCompliance.ts';
 import { isStorageHydrated } from '../hooks/useApiStorage.tsx';
 import { CartItem } from './sales/types.ts';
 import {
+    COUNT_BASELINE_KEY,
     clearAddBatteryDraft,
     clearCountMapDraft,
     clearOfflineStockQueue,
@@ -377,6 +378,8 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         applySnapshot: applyQueueSnapshot,
     } = useSaleQueue();
     const [countMap, setCountMap] = useState<Record<string, number>>(loadCountMapDraft);
+    // Stock on hand when each row was counted: a sale made since then must not be undone.
+    const [stockAtCount, setStockAtCount] = useState<Record<string, number>>(() => loadCountMapDraft(COUNT_BASELINE_KEY));
     const [editingCountId, setEditingCountId] = useState<string | null>(null);
     const [editingCountValue, setEditingCountValue] = useState('');
     const [warrantyLog, setWarrantyLog] = useState<WarrantyLog | null>(null);
@@ -498,7 +501,8 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     // Persist Count map in localStorage until applied or cleared
     useEffect(() => {
         saveCountMapDraft(countMap);
-    }, [countMap]);
+        saveCountMapDraft(stockAtCount, COUNT_BASELINE_KEY);
+    }, [countMap, stockAtCount]);
 
     useEffect(() => {
         const on = () => setIsOnline(true);
@@ -1110,6 +1114,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             activeFirm,
         );
         if (!compliance.valid) {
+            void api.releaseSaleQueue(claimToken).then(applyQueueSnapshot).catch(() => { /* claim expires on its own */ });
             hapticError();
             addToast(compliance.error || 'Transaction violates GST compliance rules.', 'error');
             return;
@@ -1164,12 +1169,6 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             status: 'Paid',
             notes: 'Mobile quick sale',
         });
-        if (!created) {
-            hapticError();
-            playScanErrorBeep();
-            return;
-        }
-
         if (!created) {
             // Put the items back in the queue so staff can review or retry.
             void api.releaseSaleQueue(claimToken).then(applyQueueSnapshot).catch(() => { /* claim expires on its own */ });
@@ -1310,6 +1309,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     addToast('Scan a battery serial to count.', 'warning');
                     return;
                 }
+                setStockAtCount(prev => ({ ...prev, [item.id]: prev[item.id] ?? item.stock }));
                 setCountMap(prev => ({
                     ...prev,
                     [item.id]: isSerialTrackedItem(item) ? 1 : (prev[item.id] ?? item.stock) + 1,
@@ -1438,16 +1438,19 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
         const bounded = isSerialTrackedItem(item) ? Math.min(1, parsed) : parsed;
         setCountMap(prev => ({ ...prev, [item.id]: bounded }));
+        setStockAtCount(prev => ({ ...prev, [item.id]: item.stock }));
         setEditingCountId(null);
         setEditingCountValue('');
     };
 
     const handleUndoCountRow = (itemId: string) => {
-        setCountMap(prev => {
+        const withoutRow = (prev: Record<string, number>) => {
             const next = { ...prev };
             delete next[itemId];
             return next;
-        });
+        };
+        setCountMap(withoutRow);
+        setStockAtCount(withoutRow);
         if (editingCountId === itemId) {
             setEditingCountId(null);
             setEditingCountValue('');
@@ -1456,6 +1459,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
 
     const handleResetCount = () => {
         setCountMap({});
+        setStockAtCount({});
         setEditingCountId(null);
         setEditingCountValue('');
         clearCountMapDraft();
@@ -1469,7 +1473,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     };
 
     const handleApplyCount = () => {
-        const adjustments = countRows.filter(r => r.variance !== 0).map(r => ({ inventoryItemId: r.item.id, countedQty: r.counted }));
+        const adjustments = countRows.filter(r => r.variance !== 0).map(r => ({ inventoryItemId: r.item.id, countedQty: r.counted, stockAtCount: stockAtCount[r.item.id] }));
         if (adjustments.length === 0) { addToast('No variances to apply', 'info'); return; }
         setCountConfirm({
             count: adjustments.length,

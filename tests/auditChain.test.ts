@@ -196,7 +196,7 @@ describe('audit hash chain & migration (DB layer)', () => {
 //    GET /api/audit pagination, /verify, /export CSV & JSONL, RBAC)
 // ---------------------------------------------------------------------------
 
-const SRV_PORT = String(4100 + Math.floor(Math.random() * 200));
+const SRV_PORT = String(5100 + Math.floor(Math.random() * 100));
 const SRV_BASE = `http://127.0.0.1:${SRV_PORT}`;
 const SRV_TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-auditchain-srv-'));
 const SRV_DB_PATH = path.join(SRV_TMP_DIR, 'bsms.sqlite');

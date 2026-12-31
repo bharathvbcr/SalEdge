@@ -294,7 +294,7 @@ async function loginAs(baseUrl: string, username: string, seededPassword: string
 
 describe('live server: backup download, staged cold restore, snapshots, and drained shutdown', () => {
     const E2E_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-restore-e2e-'));
-    const BASE_PORT = 4120 + Math.floor(Math.random() * 100);
+    const BASE_PORT = 5200 + Math.floor(Math.random() * 90);
     let currentServer: RunningServer | null = null;
 
     after(async () => {

@@ -285,6 +285,12 @@ export function applyStockTake(
     const updated = state.inventory.map(item => {
         const adj = adjustmentMap.get(item.id);
         if (!adj) return item;
+        if (typeof adj.stockAtCount === 'number' && adj.stockAtCount !== item.stock) {
+            const name = getProductName(state.productTypes, item.productTypeId);
+            throw new DomainValidationError(
+                `Stock of ${name}${item.serialNumber ? ` (${item.serialNumber})` : ''} changed from ${adj.stockAtCount} to ${item.stock} after it was counted. Count it again before applying.`,
+            );
+        }
 
         const countedQty = isSerialTrackedItem(item) ? clampSerialStock(adj.countedQty) : adj.countedQty;
         if (countedQty === item.stock) return item;

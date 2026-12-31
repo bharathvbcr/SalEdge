@@ -666,7 +666,7 @@ async function rotatePassword(base: string, token: string, currentPassword: stri
 }
 
 describe('export API HTTP integration (auth, RBAC, PDF/CSV/XLSX/XML)', () => {
-    const PORT = String(3910 + Math.floor(Math.random() * 30));
+    const PORT = String(5500 + Math.floor(Math.random() * 90));
     const BASE = `http://127.0.0.1:${PORT}`;
     const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-exports-'));
     const SERVER_LOG = path.join(TMP_ROOT, 'server.log');

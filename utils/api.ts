@@ -296,6 +296,11 @@ export interface NetworkInfo {
     httpsAvailable: boolean;
 }
 
+/** Sends a cleared field as null: plain JSON drops it, and the server would keep the old value. */
+function stringifyEdit(edit: object): string {
+    return JSON.stringify(edit, (_key, value: unknown) => value === undefined ? null : value);
+}
+
 export const api = {
     getHealth() {
         return request<HealthInfo>('/api/health', { timeoutMs: 5_000 });
@@ -783,7 +788,7 @@ export const api = {
     }> {
         return request(`/api/ops/service-jobs/${encodeURIComponent(job.id)}`, {
             method: 'PATCH',
-            body: JSON.stringify(job),
+            body: stringifyEdit(job),
         });
     },
 
@@ -816,7 +821,7 @@ export const api = {
     opsUpdateCustomer(customer: CustomerMaster): Promise<CustomerChangeResult> {
         return request(`/api/ops/customers/${encodeURIComponent(customer.id)}`, {
             method: 'PATCH',
-            body: JSON.stringify(customer),
+            body: stringifyEdit(customer),
         });
     },
 

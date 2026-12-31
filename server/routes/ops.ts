@@ -50,6 +50,15 @@ interface OpsMutation<T> {
     audit?: { action: string; entityType: string; entityId: string; details: string };
 }
 
+/** An edit sends null for a field the user cleared; it is stored as absent. */
+function clearNulls<T extends object>(value: T): T {
+    if (Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, field]) => [
+        key,
+        field === null ? undefined : typeof field === 'object' ? clearNulls(field as object) : field,
+    ])) as T;
+}
+
 export function createOpsRouter(db: DbStore = getDefaultDb()): Router {
     const { appendAuditLog, getData, runImmediateTransaction, setData } = db;
 
@@ -134,7 +143,7 @@ export function createOpsRouter(db: DbStore = getDefaultDb()): Router {
 
     opsRouter.patch('/service-jobs/:id', (req, res) => {
         mutateCollection<ServiceJob>(req, res, 'serviceJobs', jobs => {
-            const updates = requireObject(req.body, 'Expected a single service job update object.') as Partial<ServiceJob>;
+            const updates = clearNulls(requireObject(req.body, 'Expected a single service job update object.')) as Partial<ServiceJob>;
             const existing = jobs.find(j => j.id === req.params.id);
             if (!existing) throw new OpsError(404, 'Service job not found.');
             if (updates.status === ServiceJobStatus.DELIVERED && existing.status !== ServiceJobStatus.DELIVERED) {
@@ -296,7 +305,7 @@ export function createOpsRouter(db: DbStore = getDefaultDb()): Router {
 
     opsRouter.patch('/customers/:id', (req, res) => {
         mutateCollection<CustomerMaster>(req, res, 'customers', customers => {
-            const updates = requireObject(req.body, 'Expected a single customer update object.');
+            const updates = clearNulls(requireObject(req.body, 'Expected a single customer update object.'));
             const existing = customers.find(c => c.id === req.params.id && !c.deletedAt);
             if (!existing) throw new OpsError(404, 'Customer not found.');
             const customer: CustomerMaster = {

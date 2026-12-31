@@ -42,6 +42,7 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose, restore
     // Only rows the user counted. Every other row follows live stock, so a battery
     // sold while the count is open (or parked as a draft) is not added back.
     const [counts, setCounts] = useState<Record<string, string>>(() => restoredDraft?.counts ?? {});
+    const [stockAtCount, setStockAtCount] = useState<Record<string, number>>(() => restoredDraft?.stockAtCount ?? {});
     const [search, setSearch] = useState(() => restoredDraft?.search ?? '');
     const [confirmState, setConfirmState] = useState<{
         title: string;
@@ -79,12 +80,13 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose, restore
             draftSnapshotRef.current = {
                 savedAt: new Date().toISOString(),
                 counts,
+                stockAtCount,
                 search,
             };
         } else {
             draftSnapshotRef.current = null;
         }
-    }, [varianceCount, counts, search]);
+    }, [varianceCount, counts, stockAtCount, search]);
 
     useEffect(() => {
         const flush = () => {
@@ -112,7 +114,8 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose, restore
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        const adjustments = buildStockTakeAdjustments(allRows);
+        const adjustments = buildStockTakeAdjustments(allRows)
+            .map(a => ({ ...a, stockAtCount: stockAtCount[a.inventoryItemId] }));
 
         if (adjustments.length === 0) {
             setConfirmState({
@@ -204,7 +207,11 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose, restore
                                                 aria-label={`Counted quantity for ${name} ${item.serialNumber || item.batchNumber || ''}`.trim()}
                                                 max={isSerialTrackedItem(item) ? 1 : undefined}
                                                 value={counts[item.id] ?? item.stock.toString()}
-                                                onChange={e => setCounts(prev => ({ ...prev, [item.id]: e.target.value }))}
+                                                onChange={e => {
+                                                    const { value } = e.target;
+                                                    setCounts(prev => ({ ...prev, [item.id]: value }));
+                                                    setStockAtCount(prev => ({ ...prev, [item.id]: item.stock }));
+                                                }}
                                                 className="form-input w-20 text-center mx-auto"
                                             />
                                         </td>

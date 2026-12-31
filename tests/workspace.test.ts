@@ -26,7 +26,7 @@ async function bootServer(dbSetup?: (dbPath: string) => void): Promise<RunningSe
     if (!fs.existsSync('dist-server/index.cjs')) {
         throw new Error('dist-server/index.cjs not found — run `bun run build:server` first');
     }
-    const port = 4100 + Math.floor(Math.random() * 400);
+    const port = 5700 + Math.floor(Math.random() * 200);
     const base = `http://127.0.0.1:${port}`;
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-ws-'));
     const dbPath = path.join(tmpRoot, 'bsms.sqlite');

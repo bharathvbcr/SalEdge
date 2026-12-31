@@ -209,12 +209,21 @@ export const SalesPage: React.FC = () => {
                 ?? stockLines.find(i => i.serialNumbers?.trim())
                 ?? stockLines[0];
             const firstSerial = replacementLine?.serialNumbers?.split(',').map(s => s.trim()).filter(Boolean)[0];
-            await completeProRataClaimSale({
+            const link = {
                 claimId: proRataContext.claimId,
                 transactionId: created.id,
                 replacementInventoryId: replacementLine?.id ?? proRataContext.replacementInventoryId,
                 replacementSerialNumber: firstSerial ?? proRataContext.replacementSerialNumber,
-            });
+            };
+            const linkClaim = async () => {
+                if (await completeProRataClaimSale(link)) return;
+                addToast(
+                    `The bill is saved, but warranty claim ${link.claimId} was not updated.`,
+                    'error',
+                    { action: { label: 'Try again', onClick: () => void linkClaim() } },
+                );
+            };
+            await linkClaim();
         }
         setFormOpen(false);
         setTransactionToReturn(null);

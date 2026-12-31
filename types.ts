@@ -385,6 +385,8 @@ export interface PurchaseInvoiceUpload {
 export interface StockTakeAdjustment {
     inventoryItemId: string;
     countedQty: number;
+    /** Stock on hand when this row was counted; the count is refused if it has changed since. */
+    stockAtCount?: number;
 }
 
 export interface PaymentVoucher {

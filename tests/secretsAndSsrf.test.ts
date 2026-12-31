@@ -352,7 +352,7 @@ describe('SecretStore backends, permissions, and legacy migration', () => {
 });
 
 describe('live server security endpoints', () => {
-    const LIVE_PORT = String(4100 + Math.floor(Math.random() * 80));
+    const LIVE_PORT = String(5300 + Math.floor(Math.random() * 80));
     const LIVE_BASE = `http://127.0.0.1:${LIVE_PORT}`;
     const LIVE_DIR = path.join(TMP_DIR, 'live-server');
     const LIVE_DB = path.join(LIVE_DIR, 'bsms.sqlite');

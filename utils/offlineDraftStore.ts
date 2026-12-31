@@ -151,10 +151,13 @@ export function clearAddBatteryDraft(): void {
 
 // ── Stock Count Map Draft ────────────────────────────────────────────────────
 
-export function loadCountMapDraft(): CountMapDraft {
-    const parsed = readJson<unknown>(COUNT_MAP_DRAFT_KEY);
+/** Stock on hand when each row of the count draft was counted. */
+export const COUNT_BASELINE_KEY = `${COUNT_MAP_DRAFT_KEY}_baseline`;
+
+export function loadCountMapDraft(key: string = COUNT_MAP_DRAFT_KEY): CountMapDraft {
+    const parsed = readJson<unknown>(key);
     if (!isRecord(parsed)) {
-        if (parsed !== null) removeKey(COUNT_MAP_DRAFT_KEY);
+        if (parsed !== null) removeKey(key);
         return {};
     }
     const clean: CountMapDraft = {};
@@ -166,19 +169,20 @@ export function loadCountMapDraft(): CountMapDraft {
     return clean;
 }
 
-export function saveCountMapDraft(countMap: CountMapDraft): void {
+export function saveCountMapDraft(countMap: CountMapDraft, key: string = COUNT_MAP_DRAFT_KEY): void {
     const entries = Object.entries(countMap).filter(
         ([id, qty]) => Boolean(id.trim()) && typeof qty === 'number' && Number.isFinite(qty) && qty >= 0,
     );
     if (entries.length === 0) {
-        removeKey(COUNT_MAP_DRAFT_KEY);
+        removeKey(key);
         return;
     }
-    writeJson(COUNT_MAP_DRAFT_KEY, Object.fromEntries(entries));
+    writeJson(key, Object.fromEntries(entries));
 }
 
 export function clearCountMapDraft(): void {
     removeKey(COUNT_MAP_DRAFT_KEY);
+    removeKey(COUNT_BASELINE_KEY);
 }
 
 // ── Offline Pending Stock Queue ──────────────────────────────────────────────
