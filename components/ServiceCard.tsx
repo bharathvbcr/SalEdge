@@ -5,6 +5,7 @@
 import React, { useId } from 'react';
 import { ServiceJob, ServiceJobStatus } from '../types.ts';
 import { needsLoanerReturn } from '../utils/serviceJobGuards.ts';
+import { SERVICE_JOB_COLUMNS } from '../utils/serviceJobColumns.ts';
 
 interface ServiceCardProps {
     job: ServiceJob;
@@ -14,15 +15,9 @@ interface ServiceCardProps {
     onViewDetails: (job: ServiceJob) => void;
 }
 
-const STAGE_OPTIONS: { label: string; value: ServiceJobStatus }[] = [
-    { label: 'Pending', value: ServiceJobStatus.PENDING },
-    { label: 'In Progress', value: ServiceJobStatus.IN_PROGRESS },
-    { label: 'Completed', value: ServiceJobStatus.COMPLETED },
-    { label: 'Delivered', value: ServiceJobStatus.DELIVERED },
-];
-
 export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, onSetCharge, onDeliver, onViewDetails }) => {
     const stageSelectId = useId();
+    const hasKnownStatus = SERVICE_JOB_COLUMNS.some(col => col.status === job.status);
 
     const timeSince = (dateString: string) => {
         const date = new Date(dateString);
@@ -117,9 +112,14 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, o
                     aria-label={`Change stage for ${job.customerName} (${job.id})`}
                     className="form-input py-1 px-2 text-xs flex-1"
                 >
-                    {STAGE_OPTIONS.map(option => (
-                        <option key={option.value} value={option.value}>
-                            {option.label}
+                    {!hasKnownStatus && (
+                        <option value={job.status} disabled>
+                            {job.status}
+                        </option>
+                    )}
+                    {SERVICE_JOB_COLUMNS.map(col => (
+                        <option key={col.status} value={col.status}>
+                            {col.title}
                         </option>
                     ))}
                 </select>
