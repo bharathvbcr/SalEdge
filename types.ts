@@ -212,7 +212,10 @@ export interface Transaction {
         amount: number;
         referenceNumber?: string;
     }[];
-    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired';
+    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired' | 'Cancelled';
+    cancelledAt?: string;
+    cancelReason?: string;
+    cancelledBy?: string;
     validUntil?: string; // Quotation validity date (YYYY-MM-DD or ISO)
     convertedToTransactionId?: string; // Invoice ID created when a quotation is converted
     revisedFromTransactionId?: string; // Original quotation ID when a quote is revised
@@ -762,12 +765,14 @@ export interface InventoryLog {
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'CANCEL' | 'RESTORE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
+    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'PaymentVoucher' | 'ServiceJob' | 'AppData' | 'Database';
     entityId: string;
     userRole: UserRole;
+    username?: string;
     details: string;
     snapshot?: string; // JSON snapshot of deleted entity
+    hasSnapshot?: boolean;
 }
 
 export interface AppNotification {

@@ -7,6 +7,8 @@ import { EmptyState } from './EmptyState.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { VoucherForm } from './VoucherForm.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { PaymentVoucher } from '../types.ts';
 import { computeBalances } from '../utils/bankingBalances.ts';
 import { consumeOpenVoucherFormRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
@@ -31,6 +33,7 @@ export const BankingPage: React.FC = () => {
     
     const [voucherType, setVoucherType] = useState<'Receipt' | 'Payment' | null>(null);
     const [voucherPrefill, setVoucherPrefill] = useState<ReturnType<typeof consumeOpenVoucherFormRequest>>(null);
+    const [voucherToDelete, setVoucherToDelete] = useState<PaymentVoucher | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
 
     const applyVoucherFormIntent = useCallback(() => {
@@ -135,7 +138,7 @@ export const BankingPage: React.FC = () => {
                                         {v.type === 'Receipt' ? v.amount.toFixed(2) : '-'}
                                     </td>
                                     <td className="text-center">
-                                        <button type="button" onClick={() => deletePaymentVoucher(v.id)} className="btn-icon text-negative hover:opacity-80" aria-label="Delete voucher"><IconTrash/></button>
+                                        <button type="button" onClick={() => setVoucherToDelete(v)} className="btn-icon text-negative hover:opacity-80" aria-label="Delete voucher"><IconTrash/></button>
                                     </td>
                                 </tr>
                             )) : sortedVouchers.length === 0 ? (
@@ -162,6 +165,19 @@ export const BankingPage: React.FC = () => {
                     initialData={voucherPrefill ?? undefined}
                     onSave={addPaymentVoucher}
                     onClose={() => { setVoucherType(null); setVoucherPrefill(null); }}
+                />
+            )}
+
+            {voucherToDelete && (
+                <ConfirmationModal
+                    title="Delete Payment Voucher"
+                    message={`Delete ${voucherToDelete.type.toLowerCase()} voucher for ${voucherToDelete.partyName} (${defaultFirm?.financials.currencySymbol || '₹'}${voucherToDelete.amount.toFixed(2)})? You can undo this within 10 seconds.`}
+                    confirmText="Delete Voucher"
+                    onConfirm={() => {
+                        deletePaymentVoucher(voucherToDelete.id);
+                        setVoucherToDelete(null);
+                    }}
+                    onCancel={() => setVoucherToDelete(null)}
                 />
             )}
         </div>

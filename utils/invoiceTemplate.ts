@@ -18,7 +18,7 @@ import {
     isBillOfSupply,
 } from './gstCompliance.ts';
 import { buildUpiPayLink } from './upiQr.ts';
-import { computeTransactionBalanceDue, isNonSaleTransaction } from './transactionStatus.ts';
+import { computeTransactionBalanceDue, isQuotationTransaction } from './transactionStatus.ts';
 
 export const DEFAULT_BANK_DETAILS: InvoiceBankDetails = {
     bankName: '',
@@ -264,6 +264,8 @@ export interface InvoiceDocumentData {
     isMandatoryGstInvoice: boolean;
     isBillOfSupply?: boolean;
     compositionDeclaration?: string;
+    /** Set only on cancelled bills, which print with a void stamp. */
+    cancellation?: { date?: string; reason?: string; by?: string };
 }
 
 export function normalizeInvoiceDocumentFromTransaction(
@@ -272,7 +274,7 @@ export function normalizeInvoiceDocumentFromTransaction(
     productTypes: ProductType[] = [],
     loyaltySettings?: LoyaltySettings
 ): InvoiceDocumentData {
-    const isQuotation = isNonSaleTransaction(tx);
+    const isQuotation = isQuotationTransaction(tx);
     const isReturn = tx.type === 'Return';
 
     let runningItemDiscount = 0;
@@ -424,6 +426,9 @@ export function normalizeInvoiceDocumentFromTransaction(
         priceIncludesTax: Boolean(tx.priceIncludesTax),
         taxRegime: tx.taxRegime,
         gstRows,
+        cancellation: tx.status === 'Cancelled'
+            ? { date: tx.cancelledAt, reason: tx.cancelReason, by: tx.cancelledBy }
+            : undefined,
         taxAmount: tx.taxAmount,
         taxableValue: tx.total - tx.taxAmount,
         isInterstate,
@@ -600,6 +605,15 @@ export function sanitizePdfText(text: string): string {
         .replace(/•/g, '-')
         .replace(/×/g, 'x')
         .replace(/[^\x09\x0A\x0D\x20-\xFF]/g, '');
+}
+
+/** One-line cancellation note shared by the on-screen, printed and PDF bill. */
+export function formatCancellationNote(c: NonNullable<InvoiceDocumentData['cancellation']>): string {
+    return [
+        c.date ? `Cancelled on ${new Date(c.date).toLocaleDateString('en-IN')}` : 'Cancelled',
+        c.by ? ` by ${c.by}` : '',
+        c.reason ? `. Reason: ${c.reason}` : '',
+    ].join('');
 }
 
 /** True when any text in `value` would be dropped by `sanitizePdfText` (e.g. Devanagari names). */

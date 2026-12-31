@@ -1,6 +1,7 @@
 
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { Transaction } from '../types.ts';
@@ -84,7 +85,9 @@ export const ReportsPage: React.FC = () => {
         const range = getReportDateRange(filter);
         const inRangeTransactions = filterByDateRange(transactions, range);
         const inRangePurchases = filterByDateRange(purchases, range);
-        const firmFiltered = inRangeTransactions.filter(t => firmFilter === 'all' || t.firmId === firmFilter);
+        const firmFiltered = inRangeTransactions.filter(
+            t => !isNonSaleTransaction(t) && (firmFilter === 'all' || t.firmId === firmFilter)
+        );
 
         return {
             filteredTransactions: firmFiltered,
@@ -196,8 +199,9 @@ export const ReportsPage: React.FC = () => {
     }, [purchases, firmFilter]);
 
     const allFirmTransactions = useMemo(() => {
-        if (firmFilter === 'all') return transactions;
-        return transactions.filter(t => t.firmId === firmFilter);
+        const active = transactions.filter(t => !isNonSaleTransaction(t));
+        if (firmFilter === 'all') return active;
+        return active.filter(t => t.firmId === firmFilter);
     }, [transactions, firmFilter]);
 
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';

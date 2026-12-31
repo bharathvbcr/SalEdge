@@ -1,6 +1,6 @@
 import type { Firm, Transaction } from '../types.js';
 import { getReceiptDocumentTitle, resolveGstMetadata } from '../indianGST.js';
-import { isNonSaleStatus } from './transactionStatus.js';
+import { isNonSaleStatus, isQuotationStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
@@ -87,7 +87,7 @@ export function isInterstateCompositionSupply(params: {
 export function isBillOfSupply(
     transaction: Pick<Transaction, 'taxRegime' | 'status'>
 ): boolean {
-    return !isNonSaleStatus(transaction.status) && transaction.taxRegime === 'Composition';
+    return !isQuotationStatus(transaction.status) && transaction.taxRegime === 'Composition';
 }
 
 export { getReceiptDocumentTitle };

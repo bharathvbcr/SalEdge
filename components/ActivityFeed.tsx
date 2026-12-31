@@ -17,7 +17,9 @@ interface ActivityItem {
 export const ActivityFeed: React.FC<ActivityFeedProps> = ({ transactions, serviceJobs }) => {
     
     const combinedFeed = useMemo(() => {
-        const saleActivities: ActivityItem[] = transactions.map(t => ({
+        const saleActivities: ActivityItem[] = transactions
+            .filter(t => t.status !== 'Cancelled')
+            .map(t => ({
             id: t.id,
             type: 'sale',
             date: t.date,

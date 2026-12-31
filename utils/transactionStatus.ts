@@ -3,19 +3,28 @@ import type { Transaction } from '../types.js';
 export type TransactionStatus = Transaction['status'];
 export type EffectiveQuotationStatus = 'Open' | 'Converted' | 'Expired';
 
-const NON_SALE_STATUSES: ReadonlySet<TransactionStatus> = new Set([
+const QUOTATION_STATUSES: ReadonlySet<TransactionStatus> = new Set([
     'Quotation',
     'Converted',
     'Expired',
 ]);
 
+/** True for quotation-lifecycle documents only; use it for wording and routing, not totals. */
+export function isQuotationStatus(status: TransactionStatus): boolean {
+    return QUOTATION_STATUSES.has(status);
+}
+
+export function isQuotationTransaction(t: Pick<Transaction, 'status'>): boolean {
+    return isQuotationStatus(t.status);
+}
+
 /**
- * Returns true for any quotation-lifecycle status (open, converted, or expired).
+ * Returns true for quotations (open, converted, expired) and cancelled bills.
  * These records must never affect stock quantities, GST returns, revenue charts,
  * drawer balances, or customer spend/dues.
  */
 export function isNonSaleStatus(status: TransactionStatus): boolean {
-    return NON_SALE_STATUSES.has(status);
+    return status === 'Cancelled' || isQuotationStatus(status);
 }
 
 export function isNonSaleTransaction(t: Pick<Transaction, 'status'>): boolean {

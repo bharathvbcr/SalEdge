@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { Transaction } from '../types.ts';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useAppData } from '../context/AppDataContext.tsx';
@@ -32,6 +33,7 @@ export const CategoryPieChart: React.FC<CategoryPieChartProps> = ({ transactions
         };
 
         transactions.forEach(t => {
+            if (isNonSaleTransaction(t)) return;
             t.items.forEach(item => {
                 const saleValue = Math.abs(item.price * item.quantity);
                 if (item.isBuyback) {

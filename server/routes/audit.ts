@@ -1,9 +1,9 @@
 import { Request, Response } from 'express';
-import { appendAuditLog, listAuditLogs } from '../db.js';
+import { appendAuditLog, getAuditLogById, listAuditLogs } from '../db.js';
 
 export { appendAuditLog };
 
-const MAX_SNAPSHOT_LENGTH = 20_000;
+const MAX_SNAPSHOT_LENGTH = 200_000;
 
 /**
  * Client-forwarded audit entry. Identity is stamped from the verified JWT —
@@ -51,7 +51,38 @@ export function listAuditHandler(req: Request, res: Response): void {
         userRole: row.role,
         username: row.username,
         details: row.details,
+        hasSnapshot: Boolean(row.has_snapshot),
     }));
 
     res.json({ entries, limit, offset });
+}
+
+/** Admin-only lazy fetch of a single audit entry including its raw JSON snapshot. */
+export function getAuditSnapshotHandler(req: Request, res: Response): void {
+    const rawId = String(req.params.id ?? '').trim();
+    const numericStr = rawId.startsWith('SRV-') ? rawId.slice(4) : rawId;
+    const numericId = Number(numericStr);
+
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+        res.status(400).json({ error: 'Invalid audit log id' });
+        return;
+    }
+
+    const row = getAuditLogById(numericId);
+    if (!row) {
+        res.status(404).json({ error: 'Audit log entry not found' });
+        return;
+    }
+
+    res.json({
+        id: `SRV-${row.id}`,
+        date: row.ts,
+        action: row.action,
+        entityType: row.entity_type,
+        entityId: row.entity_id,
+        userRole: row.role,
+        username: row.username,
+        details: row.details,
+        snapshot: typeof row.snapshot === 'string' ? row.snapshot : null,
+    });
 }

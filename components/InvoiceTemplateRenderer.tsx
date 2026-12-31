@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Firm, InvoicePaperSize, InvoiceTemplateConfig } from '../types.ts';
 import {
     buildInvoiceUpiLink,
+    formatCancellationNote,
     hasBankDetails,
     InvoiceDocumentData,
     PAPER_SIZE_META,
@@ -80,6 +81,13 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
 
     const termsText = firm.shopDetails.invoiceTerms?.trim() || DEFAULT_TERMS;
 
+    const cancelledStamp = doc.cancellation && (
+        <div className="relative z-10 my-2 p-2 border-2 border-red-600 text-red-700 text-center">
+            <div className="font-black uppercase tracking-[0.25em]">Cancelled</div>
+            <div className="text-[0.85em] font-medium">{formatCancellationNote(doc.cancellation)}</div>
+        </div>
+    );
+
     // ── Thermal 58mm & 80mm Layout ──
     if (effectiveTheme === 'thermal-58mm' || effectiveTheme === 'thermal-80mm') {
         const is58 = effectiveTheme === 'thermal-58mm';
@@ -116,6 +124,8 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                         <div className="font-bold text-[9px] mt-0.5">GSTIN: {firm.shopDetails.gstin}</div>
                     )}
                 </div>
+
+                {cancelledStamp}
 
                 {/* Document Title & Meta (Mandatory) */}
                 <div className="text-center border-b border-dashed border-gray-500 pb-1.5 mb-2">
@@ -348,11 +358,18 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
             id={id}
             data-paper-size={paperSize}
             data-theme={effectiveTheme}
-            className={`bg-white text-gray-800 mx-auto print-paper-${paperSize} ${
+            className={`relative overflow-hidden bg-white text-gray-800 mx-auto print-paper-${paperSize} ${
                 isA5 ? 'text-xs p-4 print:p-2' : 'text-sm p-6 print:p-4'
             } ${className}`}
             style={{ maxWidth: `${paperMeta.previewMaxWidthPx}px` }}
         >
+            {doc.cancellation && (
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <span className="text-6xl font-black uppercase tracking-[0.25em] text-red-600/20 -rotate-12">Cancelled</span>
+                </div>
+            )}
+            {cancelledStamp}
+
             {/* Accent Top Bar for Compact Modern */}
             {isCompactModern && (
                 <div className="h-1.5 w-full rounded-full mb-4" style={{ backgroundColor: accent }} />

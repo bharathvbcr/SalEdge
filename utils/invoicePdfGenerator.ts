@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { Firm, InvoicePaperSize, InvoiceTemplateConfig } from '../types.ts';
 import {
     buildInvoiceUpiLink,
+    formatCancellationNote,
     formatPdfCurrency,
     hasBankDetails,
     InvoiceDocumentData,
@@ -65,7 +66,7 @@ export interface GenerateInvoicePdfOptions {
  * Programmatically builds a crisp vector jsPDF document for A4, A5, 80mm, or 58mm paper
  * with selectable text, automatic page breaks, repeated table headers, and safe INR formatting.
  */
-export function generateInvoicePdf(
+function drawInvoicePdf(
     doc: InvoiceDocumentData,
     firm: Firm,
     templateInput?: Partial<InvoiceTemplateConfig>,
@@ -992,6 +993,29 @@ export function generateInvoicePdf(
         pdf.text(`Page ${pageNum} of ${totalPages}`, pageWidth - margin, pageHeight - 5, { align: 'right' });
     }
 
+    return pdf;
+}
+
+/** Draws the bill, then stamps every page when it has been cancelled. */
+export function generateInvoicePdf(...args: Parameters<typeof drawInvoicePdf>): jsPDF {
+    const pdf = drawInvoicePdf(...args);
+    const { cancellation } = args[0];
+    if (!cancellation) return pdf;
+    const note = sanitizePdfText(formatCancellationNote(cancellation));
+    for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
+        pdf.setPage(page);
+        const w = pdf.internal.pageSize.getWidth();
+        const h = pdf.internal.pageSize.getHeight();
+        pdf.setTextColor(200, 30, 30);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(w * 0.3);
+        pdf.saveGraphicsState();
+        pdf.setGState(pdf.GState({ opacity: 0.2 }));
+        pdf.text('CANCELLED', w / 2, h / 2, { align: 'center' });
+        pdf.restoreGraphicsState();
+        pdf.setFontSize(Math.max(6, w * 0.04));
+        pdf.text(pdf.splitTextToSize(note, w * 0.8), w / 2, h / 2 + w * 0.05, { align: 'center' });
+    }
     return pdf;
 }
 

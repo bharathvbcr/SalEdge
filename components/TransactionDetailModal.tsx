@@ -2,11 +2,12 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Transaction, Firm, InvoicePaperSize } from '../types.ts';
 import { IconClock, IconDownload, IconPrint } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
-import { computeTransactionBalanceDue, getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
+import { computeTransactionBalanceDue, getEffectiveQuotationStatus, isQuotationTransaction } from '../utils/transactionStatus.ts';
 import {
     isBillOfSupply,
     isEInvoiceEligible,
@@ -45,6 +46,7 @@ interface TransactionDetailModalProps {
     onRevise?: (transaction: Transaction) => void;
     onViewLinkedTransaction?: (transactionId: string) => void;
     onDelete?: (transaction: Transaction) => void;
+    onCancel?: (transaction: Transaction) => void;
     autoPrint?: boolean;
 }
 
@@ -56,11 +58,13 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     onViewLinkedTransaction,
     onClose,
     onDelete,
+    onCancel,
     autoPrint = false,
 }) => {
     const { config } = useConfig();
     const { productTypes } = useMasterData();
     const { addToast } = useToast();
+    const { userRole } = useAuth();
     const { updateTransactionCompliance, transactions, reminderLogs, logReminder } = useAppData();
     const [confirmReminderCooldown, setConfirmReminderCooldown] = useState(false);
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -98,7 +102,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         [tx, firm, productTypes, loyaltySettings]
     );
 
-    const isQuotation = isNonSaleTransaction(tx);
+    const isQuotation = isQuotationTransaction(tx);
+    const isCancelled = tx.status === 'Cancelled';
     const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
     const balanceDue = computeTransactionBalanceDue(tx);
     const customerKey = buildCustomerKey(tx.customerName, tx.customerPhone);
@@ -273,7 +278,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
             closeOnBackdrop={false}
         >
             <ModalHeader
-                title={isQuotation ? 'Quotation Details' : 'Transaction Details'}
+                title={isQuotation ? 'Quotation Details' : isCancelled ? 'Cancelled Invoice' : 'Transaction Details'}
                 onClose={onClose}
                 className="print-hidden"
             />
@@ -340,7 +345,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 />
 
                 {/* E-Invoice / E-Way Bill compliance block (screen-only) */}
-                {!isQuotation && tx.type === 'Sale' && (
+                {!isQuotation && !isCancelled && tx.type === 'Sale' && (
                     <div className="p-4 border border-dashed border-gray-300 rounded-lg bg-white text-gray-800 print-hidden">
                         <p className="font-bold text-xs uppercase text-gray-500 mb-2">GST Compliance</p>
                         <div className={`grid grid-cols-1 ${eInvoiceAllowed ? 'md:grid-cols-2' : ''} gap-4 text-xs`}>
@@ -396,7 +401,16 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                     View Linked Invoice
                                 </button>
                             )}
+                            {onDelete && (
+                                <button type="button" onClick={() => onDelete(tx)} className="btn-sm btn-danger">
+                                    Delete Quotation
+                                </button>
+                            )}
                         </>
+                    ) : isCancelled ? (
+                        <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-red-100 text-red-700 text-xs font-bold uppercase tracking-wide">
+                            Cancelled Invoice (Read-Only)
+                        </span>
                     ) : (
                         <>
                             <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
@@ -424,8 +438,13 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                     </button>
                                 </>
                             )}
-                            {onDelete && (
-                                <button type="button" onClick={() => onDelete?.(tx)} className="btn-sm btn-danger">
+                            {onCancel && (
+                                <button type="button" onClick={() => onCancel(tx)} className="btn-sm btn-danger">
+                                    {tx.type === 'Return' ? 'Cancel Credit Note' : 'Cancel Invoice'}
+                                </button>
+                            )}
+                            {!onCancel && userRole === 'admin' && onDelete && (
+                                <button type="button" onClick={() => onDelete(tx)} className="btn-sm btn-danger">
                                     Delete
                                 </button>
                             )}

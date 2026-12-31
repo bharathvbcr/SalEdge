@@ -25,7 +25,7 @@ import {
     createBackupHandler,
     listBackupsHandler,
 } from './routes/data.js';
-import { createAuditHandler, listAuditHandler } from './routes/audit.js';
+import { createAuditHandler, getAuditSnapshotHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
@@ -162,6 +162,7 @@ app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler)
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
+app.get('/api/audit/:id', authMiddleware, adminMiddleware, getAuditSnapshotHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);
 
 app.get('/api/secrets', authMiddleware, adminMiddleware, listSecretsHandler);
