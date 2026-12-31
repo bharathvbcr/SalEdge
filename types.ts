@@ -94,6 +94,29 @@ export interface ServiceJob {
     };
 }
 
+export interface LineTaxBreakdown {
+    hsnCode?: string;
+    gstRate: number;
+    cgstRate: number;
+    sgstRate: number;
+    igstRate: number;
+    taxableValue: number;
+    cgstAmount: number;
+    sgstAmount: number;
+    igstAmount: number;
+    lineTotal: number;
+}
+
+export interface TransactionTaxBucket {
+    rate: number;
+    taxableValue: number;
+    cgstAmount: number;
+    sgstAmount: number;
+    igstAmount: number;
+    taxAmount: number;
+    lineTotal: number;
+}
+
 export interface Transaction {
     id: string;
     invoiceNumber?: string; // New: Manual Invoice Number
@@ -151,15 +174,22 @@ export interface Transaction {
         cgstRate?: number; // CGST rate (e.g., 9)
         sgstRate?: number; // SGST rate (e.g., 9)
         igstRate?: number; // IGST rate (e.g., 18 for interstate)
+        taxableValue?: number; // Reconciled ex-tax taxable value after pro-rata adjustments
         cgstAmount?: number;
         sgstAmount?: number;
         igstAmount?: number;
+        lineTotal?: number; // Reconciled tax-inclusive line total
     }[];
     additionalCharges?: { // New: Installation, Service, etc.
         description: string;
         amount: number;
         hsnCode?: string; // SAC for services
         gstRate?: number;
+        taxableValue?: number;
+        cgstAmount?: number;
+        sgstAmount?: number;
+        igstAmount?: number;
+        lineTotal?: number;
     };
     subtotal: number;
     discount: {
@@ -175,6 +205,7 @@ export interface Transaction {
     totalCgst?: number;
     totalSgst?: number;
     totalIgst?: number;
+    taxBuckets?: TransactionTaxBucket[];
     total: number;
     payments: {
         method: 'Cash' | 'Card' | 'UPI';
@@ -451,6 +482,19 @@ export interface AiSettings {
     /** Route text AI (chat, insights) through the local semantic layer middleware. */
     semanticLayerEnabled?: boolean;
     semanticLayerUrl?: string;
+    /** Explicit opt-in to fail over from local Ollama to Gemini when a server-side Gemini API key is configured. */
+    allowCloudFallback?: boolean;
+}
+
+export type AiEffectiveProvider = 'semantic' | 'ollama' | 'gemini' | 'cache';
+
+export interface AiResponseMeta {
+    provider: AiEffectiveProvider;
+    model?: string;
+    fallback: boolean;
+    fallbackReason?: string;
+    cacheHit?: boolean;
+    attemptedProviders?: string[];
 }
 
 export interface PurchaseExtractionResult {
@@ -472,6 +516,7 @@ export interface PurchaseExtractionResult {
     totalAmount?: number;
     confidence: 'high' | 'medium' | 'low';
     warnings: string[];
+    meta?: AiResponseMeta;
 }
 
 /**
@@ -526,6 +571,7 @@ export interface AiInsightsResult {
     highlights: string[];
     risks: string[];
     suggestedActions: string[];
+    meta?: AiResponseMeta;
 }
 
 export interface AiChatMessage {
@@ -605,6 +651,7 @@ export interface AiActionContext {
 export interface AiChatResult {
     reply: string;
     actions?: AiChatAction[];
+    meta?: AiResponseMeta;
 }
 
 export interface AppPreferences {
