@@ -454,6 +454,41 @@ export interface FinancialSettings {
     upiId?: string; // New: For QR Code generation
 }
 
+export type InvoiceTheme = 'classic-gst' | 'compact-modern' | 'thermal-80mm' | 'thermal-58mm';
+
+export type InvoicePaperSize = 'a4' | 'a5' | 'thermal-80mm' | 'thermal-58mm';
+
+export interface InvoiceBankDetails {
+    bankName: string;
+    accountHolderName: string;
+    accountNumber: string;
+    ifscCode: string;
+    branchName: string;
+}
+
+export interface InvoiceFieldVisibility {
+    showLogo: boolean;
+    showHsnSac: boolean;
+    showItemDiscount: boolean;
+    showSerialNumbers: boolean;
+    showVehicleDetails: boolean;
+    showUpiQr: boolean;
+    showBankDetails: boolean;
+    showSignature: boolean;
+    showAmountInWords: boolean;
+    showTerms: boolean;
+}
+
+export interface InvoiceTemplateConfig {
+    theme: InvoiceTheme;
+    paperSize: InvoicePaperSize;
+    accentColor: string;
+    bankDetails: InvoiceBankDetails;
+    signatoryImage?: string;
+    signatoryLabel: string;
+    fields: InvoiceFieldVisibility;
+}
+
 export interface LoyaltySettings {
     enabled: boolean;
     earnRate: number; // Amount spent to earn 1 point
@@ -676,6 +711,7 @@ export interface Firm {
     id: string;
     shopDetails: ShopDetails;
     financials: FinancialSettings;
+    invoiceTemplate?: InvoiceTemplateConfig;
 }
 
 export interface AppConfig {

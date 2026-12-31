@@ -1,7 +1,19 @@
-import React from 'react';
-import { ServiceJob } from '../types.ts';
+import React, { useEffect, useMemo, useState } from 'react';
+import { InvoicePaperSize, ServiceJob } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { IconDownload, IconPrint } from './icons.tsx';
+import { InvoiceTemplateRenderer } from './InvoiceTemplateRenderer.tsx';
+import {
+    applyDynamicPrintPageStyle,
+    normalizeInvoiceDocumentFromServiceJob,
+    PAPER_SIZE_META,
+    PAPER_SIZE_ORDER,
+    removeDynamicPrintPageStyle,
+    resolveInvoiceTemplate,
+} from '../utils/invoiceTemplate.ts';
+import { downloadInvoicePdf } from '../utils/invoicePdfGenerator.ts';
 
 interface PrintReceiptModalProps {
     job: ServiceJob;
@@ -9,46 +21,113 @@ interface PrintReceiptModalProps {
 }
 
 export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({ job, onClose }) => {
-    const { defaultFirm } = useConfig();
+    const { defaultFirm, config } = useConfig();
+    const { addToast } = useToast();
+    const firm = defaultFirm ?? config.firms[0];
+    const template = useMemo(() => resolveInvoiceTemplate(firm?.invoiceTemplate), [firm]);
+
+    const [selectedPaperSize, setSelectedPaperSize] = useState<InvoicePaperSize>(template.paperSize);
+    const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+    useEffect(() => {
+        setSelectedPaperSize(template.paperSize);
+    }, [template.paperSize]);
+
+    useEffect(() => {
+        applyDynamicPrintPageStyle(selectedPaperSize);
+        return () => {
+            removeDynamicPrintPageStyle();
+        };
+    }, [selectedPaperSize]);
+
+    const invoiceDoc = useMemo(
+        () => (firm ? normalizeInvoiceDocumentFromServiceJob(job, firm) : null),
+        [job, firm]
+    );
 
     const handlePrint = () => {
+        applyDynamicPrintPageStyle(selectedPaperSize);
         window.print();
     };
 
+    const handleDownloadPdf = async () => {
+        if (!firm || !invoiceDoc) return;
+        setIsGeneratingPdf(true);
+        try {
+            await downloadInvoicePdf(invoiceDoc, firm, template, {
+                paperSize: selectedPaperSize,
+                filename: `service-receipt-${job.id}.pdf`,
+            });
+        } catch (err) {
+            console.error('Service receipt PDF generation failed:', err);
+            addToast('Failed to generate service receipt PDF.', 'error');
+        } finally {
+            setIsGeneratingPdf(false);
+        }
+    };
+
+    if (!firm || !invoiceDoc) return null;
+
+    const modalSize = selectedPaperSize === 'a4' || selectedPaperSize === 'a5' ? 'lg' : 'md';
+
     return (
-        <Modal onClose={onClose} size="sm" ariaLabel="Service Receipt">
+        <Modal
+            onClose={onClose}
+            size={modalSize}
+            ariaLabel="Service Receipt"
+            overlayClassName="print-overlay print:p-0 print:bg-white print:static"
+            className="print-visible-modal print:shadow-none print:max-h-none print:max-w-none print:w-full print:rounded-none"
+        >
             <ModalHeader title="Service Receipt" onClose={onClose} className="print-hidden" />
-            <div className="p-6">
-                <div className="text-center mb-6">
-                    <h3 className="text-2xl font-bold text-gray-800">{defaultFirm?.shopDetails.name}</h3>
-                    <p className="text-sm text-gray-500">{defaultFirm?.shopDetails.address}</p>
-                </div>
-                <div className="grid grid-cols-2 gap-y-2 text-sm mb-4">
-                    <p className="font-semibold">Job ID:</p><p className="font-mono">{job.id}</p>
-                    <p className="font-semibold">Customer:</p><p>{job.customerName}</p>
-                    <p className="font-semibold">Phone:</p><p>{job.customerPhone}</p>
-                    <p className="font-semibold">Vehicle:</p><p>{job.vehicleDetails}</p>
-                    <p className="font-semibold">Date:</p><p>{new Date().toLocaleDateString()}</p>
-                </div>
-                <div className="border-t border-b py-2 my-2">
-                    <div className="flex justify-between font-semibold">
-                        <span>Service Description</span>
-                        <span>Amount</span>
-                    </div>
-                    <div className="flex justify-between mt-1">
-                        <span>{job.issueDescription}</span>
-                        <span>{defaultFirm?.financials.currencySymbol || '₹'}{job.chargeAmount?.toFixed(2)}</span>
-                    </div>
-                    {job.notes && <p className="text-xs text-gray-500 mt-1">Notes: {job.notes}</p>}
-                </div>
-                <div className="flex justify-between font-bold text-lg mt-4">
-                    <span>Total</span>
-                    <span>{defaultFirm?.financials.currencySymbol || '₹'}{job.chargeAmount?.toFixed(2)}</span>
+
+            {/* One-click paper size override toolbar */}
+            <div className="print-hidden px-4 py-2.5 bg-bg-tertiary/60 border-b border-border-color flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-text-secondary uppercase tracking-wide">Paper Format</span>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Paper size override">
+                    {PAPER_SIZE_ORDER.map(size => (
+                        <button
+                            key={size}
+                            type="button"
+                            onClick={() => setSelectedPaperSize(size)}
+                            className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                                selectedPaperSize === size
+                                    ? 'bg-brand-red text-white shadow-sm'
+                                    : 'bg-bg-secondary text-text-secondary border border-border-color hover:bg-bg-primary'
+                            }`}
+                            aria-pressed={selectedPaperSize === size}
+                        >
+                            {PAPER_SIZE_META[size].shortLabel}
+                        </button>
+                    ))}
                 </div>
             </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-100/70 print:bg-white print:p-0 print:overflow-visible max-h-[70vh]">
+                <InvoiceTemplateRenderer
+                    document={invoiceDoc}
+                    firm={firm}
+                    template={template}
+                    paperSizeOverride={selectedPaperSize}
+                    className="shadow-sm print:shadow-none"
+                />
+            </div>
+
             <ModalFooter className="print-hidden">
                 <button type="button" onClick={onClose} className="btn-secondary">Close</button>
-                <button type="button" onClick={handlePrint} className="btn-primary">Print</button>
+                <div className="flex gap-2">
+                    <button
+                        type="button"
+                        onClick={handleDownloadPdf}
+                        disabled={isGeneratingPdf}
+                        className="btn-secondary disabled:opacity-50"
+                    >
+                        <IconDownload className="h-4 w-4" />
+                        {isGeneratingPdf ? 'Generating...' : 'Download PDF'}
+                    </button>
+                    <button type="button" onClick={handlePrint} className="btn-primary">
+                        <IconPrint className="h-4 w-4" /> Print
+                    </button>
+                </div>
             </ModalFooter>
         </Modal>
     );
