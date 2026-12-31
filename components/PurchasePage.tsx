@@ -23,6 +23,8 @@ import { extractPurchaseFromImage, PurchaseOcrPrefill, rematchExtractionPrefill 
 import { CONFIDENCE_LABELS, CONFIDENCE_STYLES, productDraftFromExtractionRow } from '../utils/purchaseOcrHelpers.ts';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { serialsForQuantity, validateBatterySerials, fillSerialsFromPool } from '../utils/serialNumbers.ts';
+import { roundPaise } from '../indianGST.ts';
+import { QuickCreateEntityDrawer, QuickCreateEntityRequest } from './QuickCreateEntityDrawer.tsx';
 
 const PurchaseFormModal: React.FC<{
     onClose: () => void;
@@ -41,7 +43,7 @@ const PurchaseFormModal: React.FC<{
     ocrPrefill?: PurchaseOcrPrefill | null;
     aiEnabled?: boolean;
 }> = ({ onClose, onSave, onUpdate, existingPurchase, initialInvoiceImage, linkedUploadId, onConsumeUpload, initialDraft, ocrPrefill, aiEnabled }) => {
-    const { suppliers, productTypes, addSupplier, addProductType } = useMasterData();
+    const { suppliers, productTypes } = useMasterData();
     const { inventory } = useAppData();
     const { config } = useConfig();
     const { addToast } = useToast();
@@ -102,8 +104,7 @@ const PurchaseFormModal: React.FC<{
     const [lastExtraction, setLastExtraction] = useState(ocrPrefill?.extraction ?? null);
     const [unmatchedSupplier, setUnmatchedSupplier] = useState(ocrPrefill?.unmatchedSupplier);
     const [unmatchedItems, setUnmatchedItems] = useState(ocrPrefill?.unmatchedItems ?? []);
-    const [creatingProductIndex, setCreatingProductIndex] = useState<number | null>(null);
-    const [creatingSupplier, setCreatingSupplier] = useState(false);
+    const [quickCreateRequest, setQuickCreateRequest] = useState<QuickCreateEntityRequest | null>(null);
     // A fresh extraction that would REPLACE already-populated line items is
     // staged behind a confirmation — one click must not silently destroy
     // corrected prices or hand-entered serials.
@@ -167,42 +168,75 @@ const PurchaseFormModal: React.FC<{
     };
 
     const handleCreateSupplierFromOcr = () => {
-        if (!unmatchedSupplier || creatingSupplier) return;
-        setCreatingSupplier(true);
-        try {
-            const created = addSupplier({
-                name: unmatchedSupplier.name,
-                contactPerson: '—',
-                phone: '—',
-                gstin: unmatchedSupplier.gstin,
-            });
-            const updatedSuppliers = [...suppliers, created];
-            const prefill = rematchExtractionPrefill(lastExtraction!, {
-                suppliers: updatedSuppliers,
-                productTypes,
-            });
-            applyOcrPrefill(prefill);
-            addToast(`Created supplier "${created.name}" and re-matched.`, 'success');
-        } finally {
-            setCreatingSupplier(false);
-        }
+        if (!unmatchedSupplier) return;
+        setQuickCreateRequest({
+            kind: 'supplier',
+            initialName: unmatchedSupplier.name,
+            initialGstin: unmatchedSupplier.gstin,
+            subtitle: 'Confirm supplier details extracted from the invoice before saving and re-matching.',
+            onCreated: (created) => {
+                const updatedSuppliers = [...suppliers, created];
+                if (lastExtraction) {
+                    const prefill = rematchExtractionPrefill(lastExtraction, {
+                        suppliers: updatedSuppliers,
+                        productTypes,
+                    });
+                    applyOcrPrefill(prefill);
+                } else {
+                    setFormData(prev => ({ ...prev, supplierId: created.id }));
+                    setSupplierSearch(created.name);
+                    setUnmatchedSupplier(undefined);
+                }
+                addToast(`Created supplier "${created.name}" and re-matched.`, 'success');
+            },
+        });
     };
 
     const handleCreateProductFromOcr = (item: typeof unmatchedItems[0]) => {
-        if (creatingProductIndex !== null) return;
-        setCreatingProductIndex(item.index);
-        try {
-            const created = addProductType(productDraftFromExtractionRow(item.row));
-            const updatedProducts = [...productTypes, created];
-            const prefill = rematchExtractionPrefill(lastExtraction!, {
-                suppliers,
-                productTypes: updatedProducts,
-            });
-            applyOcrPrefill(prefill);
-            addToast(`Created product "${created.brandName} ${created.name}" and re-matched.`, 'success');
-        } finally {
-            setCreatingProductIndex(null);
-        }
+        const draft = productDraftFromExtractionRow(item.row);
+        setQuickCreateRequest({
+            kind: 'product',
+            initialBrandName: draft.brandName,
+            initialName: draft.name,
+            initialCategory: draft.category,
+            initialHsnCode: draft.hsnCode,
+            subtitle: `Confirm product details for "${item.description}" before saving and re-matching.`,
+            onCreated: (created) => {
+                const updatedProducts = [...productTypes, created];
+                if (lastExtraction) {
+                    const prefill = rematchExtractionPrefill(lastExtraction, {
+                        suppliers,
+                        productTypes: updatedProducts,
+                    });
+                    applyOcrPrefill(prefill);
+                }
+                addToast(`Created product "${created.brandName} ${created.name}" and re-matched.`, 'success');
+            },
+        });
+    };
+
+    const openQuickCreateSupplier = () => {
+        setShowSupplierDropdown(false);
+        setQuickCreateRequest({
+            kind: 'supplier',
+            initialName: supplierSearch.trim(),
+            onCreated: (created) => {
+                setFormData(prev => ({ ...prev, supplierId: created.id }));
+                setSupplierSearch(created.name);
+            },
+        });
+    };
+
+    const openQuickCreateProduct = () => {
+        setShowProductDropdown(false);
+        setQuickCreateRequest({
+            kind: 'product',
+            initialDescription: productSearch.trim(),
+            onCreated: (created) => {
+                setNewItem(prev => ({ ...prev, productTypeId: created.id }));
+                setProductSearch(`${created.brandName} ${created.name}`);
+            },
+        });
     };
 
     const filteredSuppliers = useMemo(() => {
@@ -273,9 +307,13 @@ const PurchaseFormModal: React.FC<{
             return;
         }
         
-        const quantity = Number(newItem.quantity) || 1;
+        const quantity = Math.max(1, Math.floor(Number(newItem.quantity) || 1));
         const price = Number(newItem.unitPrice) || 0;
-        const taxRate = Number(newItem.taxRate) || 0;
+        const taxRate = Number(newItem.taxRate ?? 0);
+        if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 28) {
+            addToast('GST tax rate must be between 0% and 28%.', 'warning');
+            return;
+        }
         let serialSlots = newItemSerials.map(s => s.trim());
 
         if (formData.status === 'Received') {
@@ -296,8 +334,8 @@ const PurchaseFormModal: React.FC<{
         const serialNumbers = serialSlots.filter(Boolean);
 
         const totalExclTax = price * quantity;
-        const taxAmount = totalExclTax * (taxRate / 100);
-        const total = totalExclTax + taxAmount;
+        const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
+        const total = roundPaise(totalExclTax + taxAmount);
 
         const item: PurchaseItem = {
             productTypeId: newItem.productTypeId,
@@ -333,13 +371,58 @@ const PurchaseFormModal: React.FC<{
         }));
     };
 
+    const handleUpdateItemNumericField = (
+        index: number,
+        field: 'quantity' | 'unitPrice' | 'mrp' | 'taxRate',
+        rawValue: number,
+    ) => {
+        setItems(prev => prev.map((item, i) => {
+            if (i !== index) return item;
+            const safeVal = Number.isFinite(rawValue) ? rawValue : 0;
+            const quantity = field === 'quantity' ? Math.max(1, Math.floor(safeVal)) : item.quantity;
+            const unitPrice = field === 'unitPrice' ? Math.max(0, safeVal) : item.unitPrice;
+            const mrp = field === 'mrp' ? Math.max(0, safeVal) : item.mrp;
+            const taxRate = field === 'taxRate' ? Math.min(28, Math.max(0, safeVal)) : item.taxRate;
+
+            const totalExclTax = unitPrice * quantity;
+            const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
+            const total = roundPaise(totalExclTax + taxAmount);
+
+            const serialNumbers = field === 'quantity' && formData.status === 'Received'
+                ? serialsForQuantity(quantity, item.serialNumbers ?? [])
+                : item.serialNumbers;
+
+            return {
+                ...item,
+                quantity,
+                unitPrice,
+                mrp,
+                taxRate,
+                taxAmount,
+                total,
+                serialNumbers,
+            };
+        }));
+    };
+
     const totals = useMemo(() => {
-        return items.reduce((acc, item) => ({
+        const raw = items.reduce((acc, item) => ({
             subtotal: acc.subtotal + (item.unitPrice * item.quantity),
             tax: acc.tax + item.taxAmount,
             total: acc.total + item.total
         }), { subtotal: 0, tax: 0, total: 0 });
+        return {
+            subtotal: roundPaise(raw.subtotal),
+            tax: roundPaise(raw.tax),
+            total: roundPaise(raw.total),
+        };
     }, [items]);
+
+    useEffect(() => {
+        if (formData.paymentStatus === 'Paid') {
+            setFormData(prev => prev.paidAmount === totals.total ? prev : { ...prev, paidAmount: totals.total });
+        }
+    }, [formData.paymentStatus, totals.total]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -352,6 +435,13 @@ const PurchaseFormModal: React.FC<{
             return;
         }
 
+        for (const item of items) {
+            if (!Number.isFinite(item.taxRate) || item.taxRate < 0 || item.taxRate > 28) {
+                addToast('GST tax rate must be between 0% and 28% for all line items.', 'warning');
+                return;
+            }
+        }
+
         if (formData.status === 'Received') {
             for (const item of items) {
                 const serialError = validatePurchaseItemSerials(item, formData.firmId);
@@ -362,6 +452,12 @@ const PurchaseFormModal: React.FC<{
             }
         }
 
+        const effectivePaidAmount = formData.paymentStatus === 'Paid'
+            ? totals.total
+            : formData.paymentStatus === 'Due'
+                ? 0
+                : roundPaise(Number(formData.paidAmount) || 0);
+
         const payload = {
             ...formData,
             entryDate: existingPurchase?.entryDate || new Date().toISOString(),
@@ -369,7 +465,7 @@ const PurchaseFormModal: React.FC<{
             subtotal: totals.subtotal,
             totalTax: totals.tax,
             totalAmount: totals.total,
-            paidAmount: Number(formData.paidAmount),
+            paidAmount: effectivePaidAmount,
             paymentDueDate: formData.paymentStatus !== 'Paid' && formData.paymentDueDate ? formData.paymentDueDate : undefined,
             invoiceImage,
         };
@@ -401,9 +497,10 @@ const PurchaseFormModal: React.FC<{
         <Modal onClose={onClose} size="xl" ariaLabel={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'}>
                 <ModalHeader title={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'} onClose={onClose} />
                 
+                <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
                 <main className="flex-1 overflow-y-auto p-6 space-y-6 max-h-[70vh]">
                     {/* Header Details */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                         <div>
                             <label className="block text-xs font-medium text-text-muted mb-1">Billing Firm</label>
                             <select value={formData.firmId} onChange={e => setFormData({...formData, firmId: e.target.value})} className="form-input">
@@ -430,7 +527,7 @@ const PurchaseFormModal: React.FC<{
                                 <IconChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted pointer-events-none" />
                             </div>
                             {showSupplierDropdown && (
-                                <ul className="absolute z-10 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-48 overflow-y-auto shadow-xl">
+                                <ul className="absolute z-20 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-56 overflow-y-auto shadow-xl">
                                     {filteredSuppliers.length > 0 ? (
                                         filteredSuppliers.map(s => (
                                             <li key={s.id} onMouseDown={() => handleSelectSupplier(s)} className="px-4 py-2 hover:bg-bg-tertiary cursor-pointer text-sm text-text-primary">
@@ -440,8 +537,33 @@ const PurchaseFormModal: React.FC<{
                                     ) : (
                                         <li className="px-4 py-2 text-sm text-text-muted italic">No suppliers found</li>
                                     )}
+                                    <li className="border-t border-border-color bg-bg-tertiary/40">
+                                        <button
+                                            type="button"
+                                            onMouseDown={(e) => {
+                                                e.preventDefault();
+                                                openQuickCreateSupplier();
+                                            }}
+                                            className="w-full text-left px-4 py-2 text-sm font-medium text-brand-red hover:bg-bg-tertiary inline-flex items-center gap-1.5"
+                                        >
+                                            <IconPlus className="h-4 w-4" />
+                                            {supplierSearch.trim() ? `Create "${supplierSearch.trim()}"` : 'Create new supplier'}
+                                        </button>
+                                    </li>
                                 </ul>
                             )}
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1">Order Status</label>
+                            <select
+                                aria-label="Order Status"
+                                value={formData.status}
+                                onChange={e => setFormData({ ...formData, status: e.target.value as 'Received' | 'Ordered' })}
+                                className="form-input"
+                            >
+                                <option value="Received">Received (requires serials)</option>
+                                <option value="Ordered">Ordered (serials optional)</option>
+                            </select>
                         </div>
                         <div>
                             <label className="block text-xs font-medium text-text-muted mb-1">Invoice No.</label>
@@ -450,6 +572,10 @@ const PurchaseFormModal: React.FC<{
                         <div>
                             <label className="block text-xs font-medium text-text-muted mb-1">Invoice Date</label>
                             <input type="date" value={formData.date} onChange={e => setFormData({...formData, date: e.target.value})} className="form-input" />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1">Notes (optional)</label>
+                            <input type="text" placeholder="Optional remarks" value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} className="form-input" />
                         </div>
                     </div>
 
@@ -498,10 +624,9 @@ const PurchaseFormModal: React.FC<{
                                 <button
                                     type="button"
                                     onClick={handleCreateSupplierFromOcr}
-                                    disabled={creatingSupplier}
-                                    className="btn-secondary btn-sm whitespace-nowrap"
+                                    className="btn-secondary btn-sm whitespace-nowrap inline-flex items-center gap-1"
                                 >
-                                    {creatingSupplier ? 'Creating…' : 'Create supplier'}
+                                    <IconPlus className="h-3.5 w-3.5" /> Create supplier
                                 </button>
                             </div>
                         )}
@@ -514,10 +639,9 @@ const PurchaseFormModal: React.FC<{
                                         <button
                                             type="button"
                                             onClick={() => handleCreateProductFromOcr(item)}
-                                            disabled={creatingProductIndex === item.index}
-                                            className="btn-secondary btn-sm whitespace-nowrap"
+                                            className="btn-secondary btn-sm whitespace-nowrap inline-flex items-center gap-1"
                                         >
-                                            {creatingProductIndex === item.index ? 'Creating…' : 'Create product'}
+                                            <IconPlus className="h-3.5 w-3.5" /> Create product
                                         </button>
                                     </div>
                                 ))}
@@ -581,7 +705,7 @@ const PurchaseFormModal: React.FC<{
                                     <IconChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted pointer-events-none" />
                                 </div>
                                 {showProductDropdown && (
-                                    <ul className="absolute z-10 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-48 overflow-y-auto shadow-xl left-0">
+                                    <ul className="absolute z-20 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-56 overflow-y-auto shadow-xl left-0">
                                         {filteredProducts.length > 0 ? (
                                             filteredProducts.map(pt => (
                                                 <li key={pt.id} onMouseDown={() => handleSelectProduct(pt)} className="px-4 py-2 hover:bg-bg-tertiary cursor-pointer text-sm text-text-primary">
@@ -591,6 +715,19 @@ const PurchaseFormModal: React.FC<{
                                         ) : (
                                             <li className="px-4 py-2 text-sm text-text-muted italic">No products found</li>
                                         )}
+                                        <li className="border-t border-border-color bg-bg-tertiary/40">
+                                            <button
+                                                type="button"
+                                                onMouseDown={(e) => {
+                                                    e.preventDefault();
+                                                    openQuickCreateProduct();
+                                                }}
+                                                className="w-full text-left px-4 py-2 text-sm font-medium text-brand-red hover:bg-bg-tertiary inline-flex items-center gap-1.5"
+                                            >
+                                                <IconPlus className="h-4 w-4" />
+                                                {productSearch.trim() ? `Create "${productSearch.trim()}"` : 'Create new product'}
+                                            </button>
+                                        </li>
                                     </ul>
                                 )}
                             </div>
@@ -640,7 +777,7 @@ const PurchaseFormModal: React.FC<{
                         <div className="flex justify-between items-center">
                              <div className="flex gap-4">
                                 <label className="flex items-center gap-2 text-sm text-text-secondary">
-                                    Tax Rate: <input type="number" value={newItem.taxRate} onChange={e => setNewItem({...newItem, taxRate: Number(e.target.value)})} className="form-input w-16 p-1 h-8" />%
+                                    Tax Rate: <input type="number" min={0} max={28} step="0.5" value={newItem.taxRate} onChange={e => setNewItem({...newItem, taxRate: Number(e.target.value)})} className="form-input w-16 p-1 h-8" />%
                                 </label>
                              </div>
                              <button type="button" onClick={handleAddItem} className="btn-info">Add Item</button>
@@ -649,7 +786,7 @@ const PurchaseFormModal: React.FC<{
 
                     {/* Items List Table */}
                     {items.length > 0 && (
-                        <div className="table-wrap rounded-lg border border-border-color overflow-hidden">
+                        <div className="table-wrap rounded-lg border border-border-color overflow-x-auto">
                         <table className="data-table">
                             <thead>
                                 <tr>
@@ -657,7 +794,8 @@ const PurchaseFormModal: React.FC<{
                                     <th scope="col" className="text-center">Qty</th>
                                     <th scope="col">Serials</th>
                                     <th scope="col" className="text-right">Rate</th>
-                                    <th scope="col" className="text-right">Tax</th>
+                                    <th scope="col" className="text-right">MRP</th>
+                                    <th scope="col" className="text-right">GST (%)</th>
                                     <th scope="col" className="text-right">Total</th>
                                     <th scope="col" className="text-center">Action</th>
                                 </tr>
@@ -673,7 +811,17 @@ const PurchaseFormModal: React.FC<{
                                                 {warning && <span className="text-xs text-warning block">{warning}</span>}
                                                 <span className="text-xs text-text-muted block">{item.batchNumber}</span>
                                             </td>
-                                            <td className="text-center">{item.quantity}</td>
+                                            <td className="text-center">
+                                                <input
+                                                    type="number"
+                                                    min={1}
+                                                    step={1}
+                                                    aria-label={`Quantity for row ${idx + 1}`}
+                                                    value={item.quantity}
+                                                    onChange={e => handleUpdateItemNumericField(idx, 'quantity', Number(e.target.value))}
+                                                    className="form-input w-16 text-center text-xs !px-1.5 !py-1"
+                                                />
+                                            </td>
                                             <td>
                                                 {formData.status === 'Received' ? (
                                                     <div className="grid grid-cols-1 gap-1 min-w-[140px]">
@@ -696,9 +844,44 @@ const PurchaseFormModal: React.FC<{
                                                     </span>
                                                 )}
                                             </td>
-                                            <td className="text-right">{item.unitPrice}</td>
-                                            <td className="text-right">{item.taxAmount.toFixed(2)} ({item.taxRate}%)</td>
-                                            <td className="text-right">{item.total.toFixed(2)}</td>
+                                            <td className="text-right">
+                                                <input
+                                                    type="number"
+                                                    min={0}
+                                                    step="0.01"
+                                                    aria-label={`Unit price for row ${idx + 1}`}
+                                                    value={item.unitPrice}
+                                                    onChange={e => handleUpdateItemNumericField(idx, 'unitPrice', Number(e.target.value))}
+                                                    className="form-input w-24 text-right text-xs !px-2 !py-1"
+                                                />
+                                            </td>
+                                            <td className="text-right">
+                                                <input
+                                                    type="number"
+                                                    min={0}
+                                                    step="0.01"
+                                                    aria-label={`MRP for row ${idx + 1}`}
+                                                    value={item.mrp}
+                                                    onChange={e => handleUpdateItemNumericField(idx, 'mrp', Number(e.target.value))}
+                                                    className="form-input w-24 text-right text-xs !px-2 !py-1"
+                                                />
+                                            </td>
+                                            <td className="text-right">
+                                                <div className="flex flex-col items-end gap-0.5">
+                                                    <input
+                                                        type="number"
+                                                        min={0}
+                                                        max={28}
+                                                        step="0.5"
+                                                        aria-label={`Tax rate for row ${idx + 1}`}
+                                                        value={item.taxRate}
+                                                        onChange={e => handleUpdateItemNumericField(idx, 'taxRate', Number(e.target.value))}
+                                                        className="form-input w-16 text-right text-xs !px-1.5 !py-1"
+                                                    />
+                                                    <span className="text-[11px] text-text-muted">{item.taxAmount.toFixed(2)}</span>
+                                                </div>
+                                            </td>
+                                            <td className="text-right font-medium">{item.total.toFixed(2)}</td>
                                             <td className="text-center"><button type="button" onClick={() => handleRemoveItem(idx)} className="btn-icon text-negative"><IconTrash className="h-4 w-4"/></button></td>
                                         </tr>
                                     )
@@ -710,7 +893,7 @@ const PurchaseFormModal: React.FC<{
 
                     {/* Footer / Summary */}
                     <div className="flex justify-end border-t border-border-color pt-4">
-                        <div className="w-1/3 space-y-2 text-right">
+                        <div className="w-full sm:w-2/3 md:w-1/2 lg:w-1/3 space-y-2 text-right">
                             <div className="flex justify-between text-text-secondary"><span>Subtotal:</span> <span>{activeFirm?.financials.currencySymbol}{totals.subtotal.toFixed(2)}</span></div>
                             <div className="flex justify-between text-text-secondary"><span>Total Tax:</span> <span>{activeFirm?.financials.currencySymbol}{totals.tax.toFixed(2)}</span></div>
                             <div className="flex justify-between font-bold text-lg text-text-primary"><span>Total Amount:</span> <span>{activeFirm?.financials.currencySymbol}{totals.total.toFixed(2)}</span></div>
@@ -718,7 +901,23 @@ const PurchaseFormModal: React.FC<{
                             <div className="pt-4 space-y-2">
                                 <div className="flex items-center justify-end gap-2">
                                     <label className="text-sm">Payment Status:</label>
-                                    <select value={formData.paymentStatus} onChange={e => setFormData({...formData, paymentStatus: e.target.value as any})} className="form-input w-auto py-1">
+                                    <select
+                                        aria-label="Payment Status"
+                                        value={formData.paymentStatus}
+                                        onChange={e => {
+                                            const nextStatus = e.target.value as 'Paid' | 'Due' | 'Partial';
+                                            setFormData(prev => ({
+                                                ...prev,
+                                                paymentStatus: nextStatus,
+                                                paidAmount: nextStatus === 'Paid'
+                                                    ? totals.total
+                                                    : nextStatus === 'Due'
+                                                        ? 0
+                                                        : prev.paidAmount,
+                                            }));
+                                        }}
+                                        className="form-input w-auto py-1"
+                                    >
                                         <option value="Due">Credit / Due</option>
                                         <option value="Paid">Paid Fully</option>
                                         <option value="Partial">Partial</option>
@@ -728,7 +927,15 @@ const PurchaseFormModal: React.FC<{
                                     <>
                                     <div className="flex items-center justify-end gap-2">
                                         <label className="text-sm">Paid Amount:</label>
-                                        <input type="number" value={formData.paidAmount} onChange={e => setFormData({...formData, paidAmount: Number(e.target.value)})} className="form-input w-32 text-right" />
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            aria-label="Paid Amount"
+                                            value={formData.paidAmount}
+                                            readOnly={formData.paymentStatus === 'Paid'}
+                                            onChange={e => setFormData({...formData, paidAmount: Number(e.target.value)})}
+                                            className={`form-input w-32 text-right ${formData.paymentStatus === 'Paid' ? 'bg-bg-tertiary/70 text-text-secondary' : ''}`}
+                                        />
                                     </div>
                                     <div className="flex items-center justify-end gap-2">
                                         <label className="text-sm">Payment Method:</label>
@@ -753,10 +960,15 @@ const PurchaseFormModal: React.FC<{
                 </main>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button onClick={onClose} className="btn-secondary">Cancel</button>
-                        <button onClick={handleSubmit} className="btn-primary">{isEdit ? 'Update Purchase' : 'Save Purchase'}</button>
+                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <button type="submit" className="btn-primary">{isEdit ? 'Update Purchase' : 'Save Purchase'}</button>
                     </div>
                 </ModalFooter>
+                </form>
+            <QuickCreateEntityDrawer
+                request={quickCreateRequest}
+                onClose={() => setQuickCreateRequest(null)}
+            />
             {pendingPrefill && (
                 <ConfirmationModal
                     variant="default"

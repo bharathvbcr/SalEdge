@@ -9,6 +9,7 @@ import { PageHeader } from './PageHeader.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { GstFilingPanel } from './GstFilingPanel.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
 import {
     computeReceivablesAging,
@@ -27,13 +28,17 @@ import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { DailyCloseSection } from './DailyCloseSection.tsx';
 import { WeeklySummarySection, AnnualSummarySection, MonthlyYearlyCloseSection } from './MonthlyYearlyCloseSection.tsx';
 import {
-    computeGstr3b,
+    buildGstr1Report,
     computeCmp08,
-    buildGstr1ExportData,
-    exportProfitLossCsv,
+    computeGstr3b,
     exportAgingCsv,
-    exportGstr3bCsv,
     exportCmp08Csv,
+    exportGstr1CsvBundle,
+    exportGstr1Json,
+    exportGstr3bCsv,
+    exportProfitLossCsv,
+    Gstr1Report,
+    Gstr3bSummary,
 } from '../utils/gstReports.ts';
 import { findLegacyRegimeMismatches } from '../utils/gstCompliance.ts';
 import {
@@ -77,20 +82,20 @@ export const ReportsPage: React.FC = () => {
 
     usePageIntent(applyReportsFilterIntent);
 
-    const { filteredTransactions, filteredExpenses, periodDays } = useMemo(() => {
+    const { filteredTransactions, periodTransactions, periodPurchases, filteredExpenses, periodDays } = useMemo(() => {
         const range = getReportDateRange(filter);
-        const firmFiltered = transactions.filter(t => {
-            const inPeriod = filterByDateRange([t], range).length > 0;
-            const inFirm = firmFilter === 'all' || t.firmId === firmFilter;
-            return inPeriod && inFirm;
-        });
+        const inRangeTransactions = filterByDateRange(transactions, range);
+        const inRangePurchases = filterByDateRange(purchases, range);
+        const firmFiltered = inRangeTransactions.filter(t => firmFilter === 'all' || t.firmId === firmFilter);
 
         return {
             filteredTransactions: firmFiltered,
+            periodTransactions: inRangeTransactions,
+            periodPurchases: inRangePurchases,
             filteredExpenses: filterByDateRange(expenses, range),
             periodDays: range.periodDays,
         };
-    }, [transactions, expenses, filter, firmFilter]);
+    }, [transactions, purchases, expenses, filter, firmFilter]);
 
     const salesReport = useMemo(() => {
         const totalRevenue = filteredTransactions.reduce((sum, t) => sum + t.total, 0);
@@ -330,55 +335,61 @@ export const ReportsPage: React.FC = () => {
         downloadCSV(data, `sales-by-category-${filter}-${new Date().toISOString().split('T')[0]}.csv`);
     };
 
+    const canExportGstr1 = Boolean(
+        selectedFirm &&
+        selectedFirm.financials.taxRegime === 'Regular' &&
+        selectedFirm.shopDetails.gstin?.trim()
+    );
+
+    const handleExportGstr1CsvReport = (report: Gstr1Report) => {
+        if (report.eligibleTransactionCount === 0) {
+            addToast('No eligible Regular-regime transactions to export for GSTR-1.', 'warning');
+            return;
+        }
+        exportGstr1CsvBundle(report, filter);
+        addToast(
+            `GSTR-1 CSV export complete (${report.gstin}) — B2B: ${report.b2b.length}, B2CS: ${report.b2cs.length}, CDNR: ${report.cdnr.length}, HSN: ${report.hsn.length}`,
+            'success'
+        );
+    };
+
+    const handleExportGstr1JsonReport = (report: Gstr1Report) => {
+        if (report.eligibleTransactionCount === 0) {
+            addToast('No eligible Regular-regime transactions to export for GSTR-1.', 'warning');
+            return;
+        }
+        exportGstr1Json(report, filter);
+        addToast(`GSTR-1 JSON exported for ${report.gstin} (period ${report.filingPeriod}).`, 'success');
+    };
+
     const handleGSTR1Export = () => {
         if (!selectedFirm) {
-            addToast('Select a single firm before exporting GSTR-1.', 'warning');
+            addToast('Select a single Regular-regime firm with a GSTIN before exporting GSTR-1.', 'warning');
             return;
         }
         if (isCompositionFirm) {
             addToast('GSTR-1 is not applicable to Composition firms under Section 10(4) of the CGST Act. Export CMP-08 instead.', 'warning');
             return;
         }
-
-        const { b2bData, b2csData, hsnData, cdnrData } = buildGstr1ExportData(
-            filteredTransactions,
-            config.firms,
-            productTypes,
-            gstRate
-        );
-
-        if (b2bData.length === 0 && b2csData.length === 0 && cdnrData.length === 0) {
-            addToast('No Regular GST sales transactions to export for GSTR-1.', 'warning');
+        if (!selectedFirm.shopDetails.gstin?.trim()) {
+            addToast('Configure a GSTIN for this firm in Settings before exporting GSTR-1.', 'warning');
             return;
         }
-
-        const dateStamp = new Date().toISOString().split('T')[0];
-        if (b2bData.length > 0) {
-            downloadCSV(b2bData, `GSTR1_B2B_${filter}_${dateStamp}.csv`);
-        }
-        if (b2csData.length > 0) {
-            downloadCSV(b2csData, `GSTR1_B2CS_${filter}_${dateStamp}.csv`);
-        }
-        if (hsnData.length > 0) {
-            downloadCSV(hsnData, `GSTR1_HSN_${filter}_${dateStamp}.csv`);
-        }
-        if (cdnrData.length > 0) {
-            downloadCSV(cdnrData, `GSTR1_CDNR_${filter}_${dateStamp}.csv`);
-        }
-
-        addToast(`GSTR-1 export complete — B2B: ${b2bData.length}, B2CS: ${b2csData.length}, HSN: ${hsnData.length}, Credit Notes: ${cdnrData.length}`, 'success');
+        const report = buildGstr1Report(periodTransactions, selectedFirm, productTypes);
+        handleExportGstr1CsvReport(report);
     };
 
-    const handleGSTR3BExport = () => {
-        if (!selectedFirm) {
+    const handleGSTR3BExport = (summaryOverride?: Gstr3bSummary) => {
+        const targetSummary = summaryOverride ?? gstr3b;
+        if (!selectedFirm && !summaryOverride) {
             addToast('Select a single firm before exporting GSTR-3B.', 'warning');
             return;
         }
-        if (isCompositionFirm || !gstr3b) {
+        if (isCompositionFirm || !targetSummary) {
             addToast('GSTR-3B is not applicable to Composition firms under Section 10(4) of the CGST Act. Export CMP-08 instead.', 'warning');
             return;
         }
-        exportGstr3bCsv(gstr3b, filter);
+        exportGstr3bCsv(targetSummary, filter);
     };
 
     const handleCmp08Export = () => {
@@ -429,15 +440,15 @@ export const ReportsPage: React.FC = () => {
                                 <button
                                     type="button"
                                     onClick={handleGSTR1Export}
-                                    disabled={isConsolidated}
-                                    title={isConsolidated ? 'Select a single firm to export statutory GST returns' : subtitle('gstr1Button')}
+                                    disabled={!canExportGstr1}
+                                    title={canExportGstr1 ? subtitle('gstr1Button') : 'Select a single Regular-regime firm with a GSTIN to export GSTR-1'}
                                     className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                     <IconDownload className="h-4 w-4" /> {t('gstr1Button')}
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={handleGSTR3BExport}
+                                    onClick={() => handleGSTR3BExport()}
                                     disabled={isConsolidated}
                                     title={isConsolidated ? 'Select a single firm to export statutory GST returns' : subtitle('gstr3bButton')}
                                     className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
@@ -776,6 +787,21 @@ export const ReportsPage: React.FC = () => {
                 </div>
             ) : gstr3b ? (
                 <>
+                    {/* Dedicated Per-GSTIN GSTR-1 Reconciliation & Filing Panel */}
+                    <GstFilingPanel
+                        firms={config.firms}
+                        selectedFirmId={firmFilter}
+                        onSelectFirmId={setFirmFilter}
+                        periodTransactions={periodTransactions}
+                        periodPurchases={periodPurchases}
+                        productTypes={productTypes}
+                        periodLabel={filter}
+                        currencySymbol={currencySymbol}
+                        onExportGstr1Csv={handleExportGstr1CsvReport}
+                        onExportGstr1Json={handleExportGstr1JsonReport}
+                        onExportGstr3bCsv={handleGSTR3BExport}
+                    />
+
                     {/* GSTR-3B Summary */}
                     <div className="card-section-padded">
                         <div className="flex flex-wrap justify-between items-start gap-2 mb-4">
@@ -789,7 +815,7 @@ export const ReportsPage: React.FC = () => {
                                     {subtitle('gstr3bHeading') ? ` • ${subtitle('gstr3bHeading')}` : ''}
                                 </p>
                             </div>
-                            <button type="button" onClick={handleGSTR3BExport} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
+                            <button type="button" onClick={() => handleGSTR3BExport()} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
                         </div>
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                             <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
@@ -813,7 +839,14 @@ export const ReportsPage: React.FC = () => {
                                     {selectedFirm?.shopDetails.name} — Regular taxable supplies only{subtitle('gstr1HsnHeading') ? ` • ${subtitle('gstr1HsnHeading')}` : ''}
                                 </p>
                             </div>
-                            <button type="button" onClick={handleGSTR1Export} className="text-sm text-blue-600 hover:underline font-medium">Export CSV →</button>
+                            <button
+                                type="button"
+                                onClick={handleGSTR1Export}
+                                disabled={!canExportGstr1}
+                                className="text-sm text-blue-600 hover:underline font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                Export CSV →
+                            </button>
                         </div>
                         {hsnSummary.length > 0 ? (
                             <div className="table-wrap rounded-lg border border-border-color overflow-hidden">
@@ -822,6 +855,7 @@ export const ReportsPage: React.FC = () => {
                                         <tr>
                                             <th scope="col">{t('hsnColumn')}</th>
                                             <th scope="col">Description</th>
+                                            <th scope="col" className="text-right">Rate</th>
                                             <th scope="col" className="text-right">Qty</th>
                                             <th scope="col" className="text-right">Taxable Value</th>
                                             <th scope="col" className="text-right">CGST</th>
@@ -832,9 +866,10 @@ export const ReportsPage: React.FC = () => {
                                     </thead>
                                     <tbody>
                                         {hsnSummary.map(row => (
-                                            <tr key={row.hsn}>
+                                            <tr key={`${row.hsn}-${row.rate ?? 0}`}>
                                                 <td className="font-mono">{row.hsn}</td>
                                                 <td>{row.description}</td>
+                                                <td className="text-right">{row.rate ?? 0}%</td>
                                                 <td className="text-right">{row.qty}</td>
                                                 <td className="text-right">{currencySymbol}{row.taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                                                 <td className="text-right">{currencySymbol}{row.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
