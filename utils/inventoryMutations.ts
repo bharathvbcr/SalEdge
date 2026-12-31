@@ -11,10 +11,12 @@ import { isFinalizedSaleStatus, isNonSaleStatus } from './transactionStatus.ts';
 
 export type PendingInventoryLog = Omit<InventoryLog, 'id' | 'date'>;
 
+/**
+ * Clamps serial units to 0/1. Sold-out batches are kept at zero stock: a later
+ * return, cancellation or edit must find the record to put the quantity back.
+ */
 export function normalizeInventoryRecords(items: InventoryItem[]): InventoryItem[] {
-    return items
-        .map(item => isSerialTrackedItem(item) ? { ...item, stock: clampSerialStock(item.stock) } : item)
-        .filter(item => item.stock > 0 || isSerialTrackedItem(item));
+    return items.map(item => isSerialTrackedItem(item) ? { ...item, stock: clampSerialStock(item.stock) } : item);
 }
 
 export type SaleValidationResult =
@@ -77,7 +79,7 @@ export function validateAndCanonicalizeSaleItems(
  * the given inventory array and returns the normalized inventory plus logs.
  */
 export function applySaleToInventory(
-    transaction: Transaction,
+    transaction: Pick<Transaction, 'id' | 'type' | 'status' | 'items'>,
     inventory: InventoryItem[],
     getProductName: (productTypeId: string) => string,
     reasonOverride?: string,
@@ -86,34 +88,71 @@ export function applySaleToInventory(
         return { inventory, logs: [] };
     }
 
-    const isReturn = transaction.type === 'Return';
-    const qtyById = new Map<string, number>();
+    return applyStockAdjustments(
+        inventory,
+        signedStockEffects(transaction),
+        getProductName,
+        reasonOverride || (transaction.type === 'Return' ? 'Sales Return' : 'Sale'),
+        transaction.id,
+    );
+}
+
+type StockAffectingTransaction = Pick<Transaction, 'status' | 'items'> & Partial<Pick<Transaction, 'type'>>;
+
+function signedStockEffects(transaction: StockAffectingTransaction): Map<string, number> {
+    const effects = new Map<string, number>();
+    if (!isFinalizedSaleStatus(transaction.status)) return effects;
+    const sign = transaction.type === 'Return' ? 1 : -1;
     for (const item of transaction.items) {
         if (item.isCustom || item.isBuyback) continue;
-        qtyById.set(item.id, (qtyById.get(item.id) ?? 0) + item.quantity);
+        effects.set(item.id, (effects.get(item.id) ?? 0) + sign * item.quantity);
     }
+    return effects;
+}
 
+/** Net stock change per inventory id needed to move from `original` to `updated`. */
+export function computeStockAdjustments(
+    original: StockAffectingTransaction,
+    updated: StockAffectingTransaction,
+): Map<string, number> {
+    const before = signedStockEffects(original);
+    const after = signedStockEffects(updated);
+    const adjustments = new Map<string, number>();
+    for (const itemId of new Set([...before.keys(), ...after.keys()])) {
+        const adjustment = (after.get(itemId) ?? 0) - (before.get(itemId) ?? 0);
+        if (adjustment !== 0) adjustments.set(itemId, adjustment);
+    }
+    return adjustments;
+}
+
+/** Applies per-id stock changes and emits logs whose `change` is the actual delta. */
+export function applyStockAdjustments(
+    inventory: InventoryItem[],
+    adjustments: Map<string, number>,
+    getProductName: (productTypeId: string) => string,
+    reason: string,
+    referenceId: string,
+): { inventory: InventoryItem[]; logs: PendingInventoryLog[] } {
+    if (adjustments.size === 0) return { inventory, logs: [] };
     const logs: PendingInventoryLog[] = [];
     const updatedInventory = normalizeInventoryRecords(
         inventory.map(invItem => {
-            const qty = qtyById.get(invItem.id);
-            if (!qty) return invItem;
-            const quantityChange = isReturn ? qty : -qty;
+            const change = adjustments.get(invItem.id);
+            if (!change) return invItem;
             const newStock = isSerialTrackedItem(invItem)
-                ? clampSerialStock(invItem.stock + quantityChange)
-                : invItem.stock + quantityChange;
+                ? clampSerialStock(invItem.stock + change)
+                : invItem.stock + change;
             logs.push({
                 inventoryItemId: invItem.id,
                 productName: getProductName(invItem.productTypeId),
                 change: newStock - invItem.stock,
                 newQuantity: newStock,
-                reason: reasonOverride || (isReturn ? 'Sales Return' : 'Sale'),
-                referenceId: transaction.id,
+                reason,
+                referenceId,
             });
             return { ...invItem, stock: newStock };
         }),
     );
-
     return { inventory: updatedInventory, logs };
 }
 
@@ -142,30 +181,12 @@ export function computeTransactionUpdateStockPlan(
     const wasQuotation = isNonSaleStatus(originalTransaction.status);
     const isNowSale = isFinalizedSaleStatus(updatedTransactionData.status);
 
-    const originalQuantities = new Map<string, number>();
-    for (const item of originalTransaction.items) {
-        if (item.isCustom || item.isBuyback) continue;
-        originalQuantities.set(item.id, (originalQuantities.get(item.id) ?? 0) + item.quantity);
-    }
-
-    const updatedQuantities = new Map<string, number>();
     const updatedNames = new Map<string, string>();
-    for (const item of updatedTransactionData.items) {
-        if (item.isCustom || item.isBuyback) continue;
-        updatedQuantities.set(item.id, (updatedQuantities.get(item.id) ?? 0) + item.quantity);
+    for (const item of [...updatedTransactionData.items, ...originalTransaction.items]) {
         if (!updatedNames.has(item.id)) updatedNames.set(item.id, item.name);
     }
 
-    const stockAdjustments = new Map<string, number>();
-    const allItemIds = new Set([...originalQuantities.keys(), ...updatedQuantities.keys()]);
-    for (const itemId of allItemIds) {
-        const originalQty = wasQuotation ? 0 : (originalQuantities.get(itemId) ?? 0);
-        const updatedQty = isNowSale ? (updatedQuantities.get(itemId) ?? 0) : 0;
-        const adjustment = originalQty - updatedQty;
-        if (adjustment !== 0) {
-            stockAdjustments.set(itemId, adjustment);
-        }
-    }
+    const stockAdjustments = computeStockAdjustments(originalTransaction, updatedTransactionData);
 
     const inventoryById = new Map(inventory.map(inv => [inv.id, inv]));
     for (const [itemId, change] of stockAdjustments.entries()) {
@@ -196,42 +217,20 @@ export function computeTransactionUpdateStockPlan(
         })
         : updatedTransactionData.items;
 
-    if (stockAdjustments.size === 0) {
-        return {
-            ok: true,
-            inventory,
-            logs: [],
-            items: canonicalItems,
-            hasStockChanges: false,
-        };
-    }
-
-    const logs: PendingInventoryLog[] = [];
-    const updatedInventory = normalizeInventoryRecords(
-        inventory.map(invItem => {
-            const change = stockAdjustments.get(invItem.id);
-            if (change === undefined) return invItem;
-            const newStock = isSerialTrackedItem(invItem)
-                ? clampSerialStock(invItem.stock + change)
-                : invItem.stock + change;
-            logs.push({
-                inventoryItemId: invItem.id,
-                productName: getProductName(invItem.productTypeId),
-                change: newStock - invItem.stock,
-                newQuantity: newStock,
-                reason: wasQuotation ? 'Sale from Quotation' : 'Sale Updated',
-                referenceId: originalTransaction.id,
-            });
-            return { ...invItem, stock: newStock };
-        }),
+    const applied = applyStockAdjustments(
+        inventory,
+        stockAdjustments,
+        getProductName,
+        wasQuotation ? 'Sale from Quotation' : 'Sale Updated',
+        originalTransaction.id,
     );
 
     return {
         ok: true,
-        inventory: updatedInventory,
-        logs,
+        inventory: applied.inventory,
+        logs: applied.logs,
         items: canonicalItems,
-        hasStockChanges: true,
+        hasStockChanges: stockAdjustments.size > 0,
     };
 }
 

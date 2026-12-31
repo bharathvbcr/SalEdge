@@ -753,7 +753,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         const saleData = {
             firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
             type: isReturn ? 'Return' as const : 'Sale' as const,
-            originalTransactionId: transactionToReturn?.id,
+            originalTransactionId: transactionToReturn?.id ?? transactionToEdit?.originalTransactionId,
             customerName, customerPhone, customerGst, billingAddress, vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {

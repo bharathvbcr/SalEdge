@@ -366,3 +366,23 @@ describe('inventoryMutations: purchase stock intake', () => {
         assert.equal(result.logs.length, 2);
     });
 });
+
+describe('inventoryMutations: sold-out batches and credit-note edits', () => {
+    const batch = (stock: number) => inv({ id: 'B1', serialNumber: '', stock });
+    const line = (quantity: number) => saleItem({ id: 'B1', serialNumbers: '', quantity });
+
+    it('keeps a sold-out batch so a later return can restore its stock', () => {
+        const sold = applySaleToInventory(tx({ items: [line(3)] }), [batch(3)], getProductName);
+        assert.equal(sold.inventory.find(i => i.id === 'B1')?.stock, 0);
+        const returned = applySaleToInventory(tx({ type: 'Return', items: [line(2)] }), sold.inventory, getProductName);
+        assert.equal(returned.inventory[0].stock, 2);
+    });
+
+    it('reduces stock when an edited credit note returns fewer units', () => {
+        const original = tx({ type: 'Return', items: [line(3)] });
+        const plan = computeTransactionUpdateStockPlan(original, tx({ type: 'Return', items: [line(1)] }), [batch(3)], getProductName);
+        assert.ok(plan.ok);
+        assert.equal(plan.inventory[0].stock, 1);
+        assert.equal(plan.logs[0].change, -2);
+    });
+});
