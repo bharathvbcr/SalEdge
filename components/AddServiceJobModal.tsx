@@ -12,6 +12,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
 import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts';
+import { formatWarrantyVehicleDetails, getWarrantyStatus, WarrantyStatus } from '../utils/warrantyLookup.ts';
 
 interface AddServiceJobModalProps {
     onClose: () => void;
@@ -25,7 +26,11 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState<any[]>([]);
     const [showDropdown, setShowDropdown] = useState(false);
-    const [warrantyAlert, setWarrantyAlert] = useState<{ type: 'valid' | 'expired' | 'info', message: string } | null>(null);
+    const [warrantyAlert, setWarrantyAlert] = useState<{
+        phase: WarrantyStatus['phase'];
+        className: string;
+        message: string;
+    } | null>(null);
 
     const [formData, setFormData] = useState({
         customerName: '',
@@ -39,6 +44,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         loanerStatus: 'Given' as 'Given' | 'Returned',
         isWarrantyClaim: false,
         warrantyCompany: '',
+        warrantyLogId: '',
     });
 
     const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
@@ -74,24 +80,36 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             setFormData(prev => ({
                 ...prev,
                 customerName: w.customerName,
-                customerPhone: w.customerPhone,
-                vehicleDetails: '', // Warranty log doesn't always have vehicle, could look up transaction
+                customerPhone: w.customerPhone || '',
+                vehicleDetails: formatWarrantyVehicleDetails(w, transactions),
                 issueDescription: `Issue with ${w.productName} (SN: ${w.serialNumber})`,
                 isWarrantyClaim: true,
-                warrantyCompany: w.productName.split(' ')[0] // Guess brand from name
+                warrantyCompany: w.productName ? w.productName.split(' ')[0] : '', // Guess brand from name
+                warrantyLogId: w.id,
             }));
-            
-            // Check warranty status
-            const now = new Date();
+
+            // Check warranty status using IST-safe local calendar-day comparison
+            const status = getWarrantyStatus(w);
             const guaranteeEnd = new Date(w.guaranteeEndDate);
             const warrantyEnd = new Date(w.warrantyEndDate);
-            
-            if (now <= guaranteeEnd) {
-                setWarrantyAlert({ type: 'valid', message: `✅ In Guarantee (Free Replacement) until ${guaranteeEnd.toLocaleDateString()}` });
-            } else if (now <= warrantyEnd) {
-                setWarrantyAlert({ type: 'valid', message: `⚠️ In ${t('proRataWarrantyStatus')} until ${warrantyEnd.toLocaleDateString()} — ${subtitle('proRataWarrantyStatus')}` });
+            if (status.phase === 'guarantee') {
+                setWarrantyAlert({
+                    phase: status.phase,
+                    className: status.className,
+                    message: `✅ In Guarantee (Free Replacement) until ${guaranteeEnd.toLocaleDateString()}`,
+                });
+            } else if (status.phase === 'warranty') {
+                setWarrantyAlert({
+                    phase: status.phase,
+                    className: status.className,
+                    message: `⚠️ In ${t('proRataWarrantyStatus')} until ${warrantyEnd.toLocaleDateString()} — ${subtitle('proRataWarrantyStatus')}`,
+                });
             } else {
-                setWarrantyAlert({ type: 'expired', message: `❌ Warranty Expired on ${warrantyEnd.toLocaleDateString()}` });
+                setWarrantyAlert({
+                    phase: status.phase,
+                    className: status.className,
+                    message: `❌ Warranty Expired on ${warrantyEnd.toLocaleDateString()}`,
+                });
             }
 
         } else if (result.type === 'customer') {
@@ -101,6 +119,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                 customerName: t.name ?? t.customerName,
                 customerPhone: t.phone ?? t.customerPhone ?? '',
                 vehicleDetails: `${t.saleCategory ? `[${t.saleCategory}] ` : ''}${t.vehicleModel || ''} ${t.vehicleNo || t.vehicleNumber || ''}`.trim(),
+                warrantyLogId: '',
             }));
             setWarrantyAlert(null);
         }
@@ -124,21 +143,30 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             addToast('Please fill all required fields.', 'warning');
             return;
         }
-        
-        const jobData: any = { ...formData };
-        if (!jobData.loanerItemDetails) {
-            delete jobData.loanerStatus;
-        }
-        
-        if (formData.isWarrantyClaim) {
-            jobData.warrantyClaim = {
+
+        const {
+            isWarrantyClaim,
+            warrantyCompany,
+            warrantyLogId,
+            loanerItemDetails,
+            loanerStatus,
+            ...baseFields
+        } = formData;
+
+        const trimmedCompany = warrantyCompany.trim();
+        const warrantyClaim: ServiceJob['warrantyClaim'] = isWarrantyClaim
+            ? {
                 isClaim: true,
-                companyName: formData.warrantyCompany,
-                status: 'Sent to Company'
-            };
-        }
-        delete jobData.isWarrantyClaim;
-        delete jobData.warrantyCompany;
+                ...(warrantyLogId ? { warrantyLogId } : {}),
+                ...(trimmedCompany ? { companyName: trimmedCompany } : {}),
+            }
+            : undefined;
+
+        const jobData: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'> = {
+            ...baseFields,
+            ...(loanerItemDetails ? { loanerItemDetails, loanerStatus } : {}),
+            ...(warrantyClaim ? { warrantyClaim } : {}),
+        };
 
         onAdd(jobData);
         onClose();
@@ -170,7 +198,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                         )}
                     </div>
                     {warrantyAlert && (
-                        <div className={`mt-3 p-3 rounded-lg text-sm font-bold flex items-center gap-2 ${warrantyAlert.type === 'expired' ? 'bg-status-red-bg text-status-red-text' : 'bg-status-green-bg text-status-green-text'}`}>
+                        <div className={`mt-3 p-3 rounded-lg text-sm font-bold flex items-center gap-2 ${warrantyAlert.className}`}>
                             <IconShieldCheck className="h-5 w-5" />
                             {warrantyAlert.message}
                         </div>

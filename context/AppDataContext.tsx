@@ -14,6 +14,7 @@ import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
+import { reconcileTransactionWarrantyLogs } from '../utils/warrantyLookup.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
 import { applyTransactionInventoryDelta, applyUpdatedTransactionInventoryDelta, buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
@@ -545,11 +546,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             buildBuybackScrapItems(updatedTransaction).forEach(addScrapItem);
         }
 
-        setWarrantyLogs(prev => prev.filter(log => log.transactionId !== originalTransaction.id));
-        if (isNowSale && updatedTransaction.type !== 'Return') manageWarrantyLogs(updatedTransaction);
+        setWarrantyLogs(prev => reconcileTransactionWarrantyLogs(prev, updatedTransaction));
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, getProductName, addToast]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
