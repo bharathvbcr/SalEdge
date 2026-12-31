@@ -30,7 +30,9 @@ export function dataEventsHandler(req: Request, res: Response): void {
     sseClients.add(res);
 
     writeSseEvent(res, 'connected', {
-        versions: getAllDataVersions(),
+        // periodCloses and saleQueue live outside app_data; the pseudo versions
+        // make a (re)connecting client refresh them too.
+        versions: { ...getAllDataVersions(), periodCloses: Date.now(), saleQueue: Date.now() },
         ts: new Date().toISOString(),
     });
 

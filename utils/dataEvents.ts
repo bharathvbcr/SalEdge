@@ -51,7 +51,7 @@ function dispatchFrame(rawFrame: string): void {
 
 async function connect(): Promise<void> {
     if (!running || listeners.size === 0) return;
-    if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+    if (typeof window === 'undefined' || typeof fetch === 'undefined' || document.hidden) return;
 
     const token = getToken();
     if (!token) {
@@ -113,6 +113,26 @@ async function connect(): Promise<void> {
     if (running && listeners.size > 0) {
         scheduleReconnect();
     }
+}
+
+// Browsers allow about six HTTP/1.1 connections per host across all tabs, so
+// hidden tabs give theirs up; the first event after reconnecting resyncs them.
+function handleVisibilityChange(): void {
+    if (document.hidden) {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        activeController?.abort();
+        activeController = null;
+    } else if (running && !activeController && !reconnectTimer) {
+        reconnectAttempt = 0;
+        void connect();
+    }
+}
+
+if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { broadcastDataVersions } from './events.js';
+import { broadcastQueueUpdate } from './saleQueue.js';
 import { PeriodLockedError, periodLockedBody } from '../services/periodLocks.js';
 import { CheckoutError, executeCheckout, type CheckoutPayload } from '../services/checkout.js';
 
@@ -11,7 +12,7 @@ export function checkoutHandler(req: Request, res: Response): void {
     }
 
     try {
-        const result = executeCheckout(
+        const { queueChanged, ...result } = executeCheckout(
             {
                 transaction: body.transaction,
                 transactionId: typeof body.transactionId === 'string' ? body.transactionId : undefined,
@@ -29,6 +30,7 @@ export function checkoutHandler(req: Request, res: Response): void {
             },
         );
         if (!result.replayed) broadcastDataVersions(result.versions);
+        if (queueChanged) broadcastQueueUpdate('sold');
         res.status(body.existingTransactionId || result.replayed ? 200 : 201).json(result);
     } catch (err) {
         if (err instanceof CheckoutError) {

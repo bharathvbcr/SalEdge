@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { appendAuditLog, getData, getDb, runImmediateTransaction, setData } from '../db.js';
+import { appendAuditLog, getData, getDb, removeSoldSaleQueueItems, runImmediateTransaction, setData } from '../db.js';
 import type {
     AppConfig,
     Firm,
@@ -69,6 +69,8 @@ export interface CheckoutResult {
     };
     /** True when an earlier request with the same transactionId already recorded this document. */
     replayed?: boolean;
+    /** True when queued mobile scans of now sold-out batteries were removed. */
+    queueChanged?: boolean;
 }
 
 export interface CheckoutTestHooks {
@@ -473,6 +475,12 @@ function checkoutInTransaction(
         if (value !== undefined) versions[key] = setData(key, value).version;
     }
 
+    // A battery sold at one counter must not stay queued for another.
+    const soldOut = new Set((mutated.inventory ?? []).filter(i => i.stock <= 0).map(i => i.id));
+    const queueChanged = removeSoldSaleQueueItems(
+        transaction.items.map(i => i.id).filter(id => soldOut.has(id)),
+    ) > 0;
+
     const docSummary = isNonSaleStatus(transaction.status)
         ? 'Quotation'
         : transaction.type === 'Return'
@@ -495,5 +503,5 @@ function checkoutInTransaction(
 
     hooks?.beforeCommit?.(transaction);
 
-    return { transaction, versions, collections: mutated };
+    return { transaction, versions, collections: mutated, queueChanged };
 }

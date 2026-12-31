@@ -7,7 +7,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { inferSaleCategoryFromProduct, getCategorySectionLabels } from '../utils/saleCategory.ts';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, wouldExceedCreditLimit, makeCustomerId } from '../utils/customerPricing.ts';
-import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
+import { api } from '../utils/api.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
 import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
 import { validateInvoiceNumber } from '../utils/invoiceNumbering.ts';
@@ -511,22 +511,27 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         }
         const serialUnit = isSerialTrackedItem(itemToAdd);
         const price = getCustomPriceForProduct(customerProfile, itemToAdd.productTypeId) ?? itemToAdd.mrp;
-        setCart(prev => [...prev, {
-            itemId: itemToAdd.id, name: itemToAdd.fullName, quantity: 1, price,
-            purchasePrice: itemToAdd.purchasePrice, maxStock: serialUnit ? 1 : itemToAdd.stock,
-            serialNumbers: [matchedSerial || ''], isSerialUnit: serialUnit,
-            hsnCode: itemToAdd.productType?.hsnCode,
-            gstRate: getGstRateForHsn(itemToAdd.productType?.hsnCode),
-            guaranteePeriodMonths: itemToAdd.productType?.defaultGuaranteeMonths || 0,
-            warrantyPeriodMonths: itemToAdd.productType?.defaultWarrantyMonths || 0,
-            discount: { type: 'fixed', value: 0 },
-            specifications: {
-                capacity: itemToAdd.productType?.specifications?.capacity,
-                voltage: itemToAdd.productType?.specifications?.voltage,
-                technology: itemToAdd.productType?.specifications?.technology,
-                cRating: itemToAdd.productType?.specifications?.cRating,
-            }, notes: '',
-        }]);
+        setCart(prev => {
+            if (prev.some(c => c.itemId === itemToAdd.id && !c.isCustom && !c.isBuyback)) {
+                return prev;
+            }
+            return [...prev, {
+                itemId: itemToAdd.id, name: itemToAdd.fullName, quantity: 1, price,
+                purchasePrice: itemToAdd.purchasePrice, maxStock: serialUnit ? 1 : itemToAdd.stock,
+                serialNumbers: [matchedSerial || ''], isSerialUnit: serialUnit,
+                hsnCode: itemToAdd.productType?.hsnCode,
+                gstRate: getGstRateForHsn(itemToAdd.productType?.hsnCode),
+                guaranteePeriodMonths: itemToAdd.productType?.defaultGuaranteeMonths || 0,
+                warrantyPeriodMonths: itemToAdd.productType?.defaultWarrantyMonths || 0,
+                discount: { type: 'fixed', value: 0 },
+                specifications: {
+                    capacity: itemToAdd.productType?.specifications?.capacity,
+                    voltage: itemToAdd.productType?.specifications?.voltage,
+                    technology: itemToAdd.productType?.specifications?.technology,
+                    cRating: itemToAdd.productType?.specifications?.cRating,
+                }, notes: '',
+            }];
+        });
         const inferred = inferSaleCategoryFromProduct(itemToAdd.productType, config.preferences.saleCategories ?? []);
         if (inferred) setSaleCategory(prev => prev || inferred);
         setItemSearchQuery('');
@@ -540,24 +545,71 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [productTypes, cart, customerProfile, itemSearchQuery, config.preferences.saleCategories]);
 
+    const claimedQueueTokenRef = useRef<string | null>(null);
+    const claimFinalizedRef = useRef(false);
+
     useEffect(() => {
-        if (mobileQueueLoaded.current || transactionToEdit || transactionToReturn) return;
-        const queue = getSaleQueue();
-        if (queue.length === 0) return;
+        if (
+            mobileQueueLoaded.current ||
+            transactionToEdit ||
+            transactionToReturn ||
+            quotationToConvert ||
+            quotationToRevise ||
+            heldBillToResume ||
+            initialViewMode
+        ) return;
         mobileQueueLoaded.current = true;
-        // Queue items stamp the SHARED-inventory firm id, which matches no
-        // real firm — only honour ids that exist, else keep the default firm.
-        const queueFirmId = queue[0]?.firmId;
-        if (queueFirmId && config.firms.some(f => f.id === queueFirmId)) {
-            setSelectedFirmId(queueFirmId);
-        }
-        queue.forEach(q => {
-            const inv = inventory.find(i => i.id === q.inventoryItemId);
-            if (inv && inv.stock > 0) addInventoryToCart(inv, q.serialNumber ?? q.scannedCode);
-        });
-        clearSaleQueue();
-        setWizardStep(0);
-    }, [inventory, productTypes, transactionToEdit, transactionToReturn, addInventoryToCart]);
+        let cancelled = false;
+
+        // Deferred so that an immediately discarded mount never takes the claim.
+        const claimTimer = setTimeout(() => {
+            api.claimSaleQueue().then(result => {
+                if (!result.claimToken || result.items.length === 0) return;
+                if (cancelled) {
+                    void api.releaseSaleQueue(result.claimToken, { keepalive: true }).catch(() => {});
+                    return;
+                }
+                claimedQueueTokenRef.current = result.claimToken;
+                // Queue items stamp the SHARED-inventory firm id, which matches no
+                // real firm — only honour ids that exist, else keep the default firm.
+                const queueFirmId = result.items[0]?.firmId;
+                if (queueFirmId && config.firms.some(f => f.id === queueFirmId)) {
+                    setSelectedFirmId(queueFirmId);
+                }
+                result.items.forEach(q => {
+                    const inv = inventory.find(i => i.id === q.inventoryItemId);
+                    if (inv && inv.stock > 0) addInventoryToCart(inv, q.serialNumber ?? q.scannedCode);
+                });
+                setWizardStep(0);
+            }).catch(() => {
+                // Non-blocking: cashier can still add items manually if offline.
+            });
+        }, 0);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(claimTimer);
+            mobileQueueLoaded.current = false;
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transactionToEdit, transactionToReturn, initialViewMode]);
+
+    // Release claimed server queue items back to pending if the form closes
+    // or the tab unloads without saving the invoice.
+    useEffect(() => {
+        const releaseClaim = () => {
+            if (claimFinalizedRef.current) return;
+            const token = claimedQueueTokenRef.current;
+            if (!token) return;
+            claimedQueueTokenRef.current = null;
+            void api.releaseSaleQueue(token, { keepalive: true }).catch(() => {});
+        };
+        window.addEventListener('pagehide', releaseClaim);
+        return () => {
+            window.removeEventListener('pagehide', releaseClaim);
+            releaseClaim();
+        };
+    }, []);
 
     const handleBarcodeScan = useCallback((code: string) => {
         setShowScanModal(false);
@@ -847,13 +899,18 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
         setIsSaving(true);
+        // The parent unmounts this form on success, before this function resumes:
+        // hold on to the queue claim until the outcome is known.
+        claimFinalizedRef.current = true;
+        let saved = false;
         try {
             const ok = (quotationToConvert && onConvertQuotation)
                 ? await onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>)
                 : transactionToEdit
                     ? await onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
                     : await onAddSale(saleData as Omit<Transaction, 'id'>);
-            if (ok !== false) {
+            saved = ok !== false;
+            if (saved) {
                 clearSaleDraft();
                 if (activeHeldBillId) {
                     removeHeldBill(activeHeldBillId);
@@ -863,6 +920,12 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 }
             }
         } finally {
+            const claimToken = claimedQueueTokenRef.current;
+            if (saved && claimToken) {
+                claimedQueueTokenRef.current = null;
+                void api.completeSaleQueue(claimToken).catch(() => {});
+            }
+            claimFinalizedRef.current = saved;
             setIsSaving(false);
         }
     };

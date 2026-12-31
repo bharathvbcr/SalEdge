@@ -53,6 +53,17 @@ import {
     ollamaModelsHandler,
     chatHandler,
 } from './routes/ai.js';
+import {
+    getSaleQueueHandler,
+    streamSaleQueueHandler,
+    addSaleQueueItemHandler,
+    removeSaleQueueItemHandler,
+    clearSaleQueueHandler,
+    claimSaleQueueHandler,
+    releaseSaleQueueHandler,
+    completeSaleQueueHandler,
+    closeSaleQueueStreams,
+} from './routes/saleQueue.js';
 import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai/semanticLayerProcess.js';
 import { getLanAddresses, logNetworkAccess } from './networkInfo.js';
 import { ensureLocalCerts } from './localCerts.js';
@@ -194,6 +205,15 @@ app.post('/api/commands/notifications/sync-due-reminders', authMiddleware, syncD
 
 app.post('/api/checkout', authMiddleware, checkoutHandler);
 
+app.get('/api/sale-queue', authMiddleware, getSaleQueueHandler);
+app.get('/api/sale-queue/events', authMiddleware, streamSaleQueueHandler);
+app.post('/api/sale-queue', authMiddleware, addSaleQueueItemHandler);
+app.delete('/api/sale-queue', authMiddleware, clearSaleQueueHandler);
+app.post('/api/sale-queue/claim', authMiddleware, claimSaleQueueHandler);
+app.post('/api/sale-queue/release', authMiddleware, releaseSaleQueueHandler);
+app.post('/api/sale-queue/complete', authMiddleware, completeSaleQueueHandler);
+app.delete('/api/sale-queue/:inventoryItemId', authMiddleware, removeSaleQueueItemHandler);
+
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);
 
@@ -306,6 +326,8 @@ function gracefulShutdown(signal: string) {
     let exiting = false;
     const exit = () => { if (!exiting) { exiting = true; process.exit(0); } };
 
+    closeSaleQueueStreams();
+    try { activeServer?.close(); } catch { /* already closed */ }
     shutdownSemanticLayer();
     closeAllEventStreams();
 

@@ -12,9 +12,11 @@ import { lookupWarrantyBySerial, getWarrantyStatus } from '../utils/warrantyLook
 import { requestWarrantySearch } from '../utils/pageActions.ts';
 import { getMobilePrefs, setMobilePrefs, MobilePrefs } from '../utils/mobilePrefs.ts';
 import {
-    getSaleQueue, addToSaleQueue, removeFromSaleQueue, clearSaleQueue, requestOpenSale,
+    requestOpenSale,
     MobileSaleQueueItem,
 } from '../utils/mobileSaleQueue.ts';
+import { api, ApiError } from '../utils/api.ts';
+import { useSaleQueue } from '../hooks/useSaleQueue.ts';
 import { hapticError, hapticSuccess, playScanBeep, playScanErrorBeep } from '../utils/haptics.ts';
 import { isSerialInInventory, isSerialTrackedItem, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
@@ -290,7 +292,12 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     const [searchQuery, setSearchQuery] = useState('');
     const [showScanner, setShowScanner] = useState(true);
     const [scanHistory, setScanHistory] = useState<ScanHistoryEntry[]>(loadScanHistory);
-    const [saleQueue, setSaleQueue] = useState<MobileSaleQueueItem[]>(getSaleQueue);
+    const {
+        items: allQueueItems,
+        pendingItems: saleQueue,
+        claimedCount,
+        applySnapshot: applyQueueSnapshot,
+    } = useSaleQueue();
     const [countMap, setCountMap] = useState<Record<string, number>>({});
     const [warrantyLog, setWarrantyLog] = useState<WarrantyLog | null>(null);
     const [prefs, setPrefs] = useState<MobilePrefs>(getMobilePrefs);
@@ -323,7 +330,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : DEFAULT_SALE_CATEGORIES;
-    const queuedInventoryIds = useMemo(() => new Set(saleQueue.map(q => q.inventoryItemId)), [saleQueue]);
+    const queuedInventoryIds = useMemo(() => new Set(allQueueItems.map(q => q.inventoryItemId)), [allQueueItems]);
 
     const searchResults = useMemo(
         () => searchInventory(searchQuery, inventory, productTypes),
@@ -432,33 +439,42 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         });
     }, []);
 
-    const queueSaleItem = useCallback((item: InventoryItem, code: string) => {
+    const queueSaleItem = useCallback(async (item: InventoryItem, code: string) => {
+        if (!isOnline) {
+            hapticError();
+            playScanErrorBeep();
+            addToast('You appear offline. Connect to add items to the sale queue.', 'error');
+            return;
+        }
         const pt = productTypes.find(p => p.id === item.productTypeId);
         const label = getProductName(pt);
         const serialNumber = item.serialNumber || code;
-        const existing = getSaleQueue();
-        const next = addToSaleQueue({
-            inventoryItemId: item.id,
-            firmId: item.firmId,
-            scannedCode: code,
-            label,
-            serialNumber: serialNumber || undefined,
-        });
-        if (next.length === existing.length) {
+        try {
+            const res = await api.addSaleQueueItem({
+                inventoryItemId: item.id,
+                firmId: item.firmId,
+                scannedCode: code,
+                label,
+                serialNumber: serialNumber || undefined,
+            });
+            applyQueueSnapshot(res);
+            feedbackSuccess();
+            setLastSaleScan({ serial: serialNumber || code, label });
+            addToast(`Added ${label}${serialNumber ? ` · ${serialNumber}` : ''}`, 'success');
+            if (prefs.continuousScan && mode === 'sale') {
+                clearScanInput();
+                focusScanInput();
+            }
+        } catch (err) {
             hapticError();
             playScanErrorBeep();
-            addToast('This battery is already in the sale queue.', 'warning');
-            return;
+            if (err instanceof ApiError && err.status === 409) {
+                addToast('This battery is already in the sale queue.', 'warning');
+                return;
+            }
+            addToast(err instanceof Error ? err.message : 'Failed to add item to sale queue.', 'error');
         }
-        setSaleQueue(next);
-        feedbackSuccess();
-        setLastSaleScan({ serial: serialNumber || code, label });
-        addToast(`Added ${label}${serialNumber ? ` · ${serialNumber}` : ''}`, 'success');
-        if (prefs.continuousScan && mode === 'sale') {
-            clearScanInput();
-            focusScanInput();
-        }
-    }, [productTypes, addToast, feedbackSuccess, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
+    }, [isOnline, productTypes, applyQueueSnapshot, addToast, feedbackSuccess, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
 
     const submitAddStock = useCallback(async (overrides?: { productId?: string; serial?: string; batch?: string; cost?: number; mrp?: number }) => {
         if (!isOnline) {
@@ -653,15 +669,32 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     }, [inventory, productTypes, activeFirm]);
 
     const executeQuickSale = useCallback(async () => {
-        const queue = getSaleQueue();
-        if (queue.length === 0) {
+        if (saleQueue.length === 0) {
             addToast('Scan items first', 'warning');
+            return;
+        }
+
+        let claimToken = '';
+        let claimedItems: MobileSaleQueueItem[] = [];
+        try {
+            const claimed = await api.claimSaleQueue(saleQueue.map(q => q.inventoryItemId));
+            claimToken = claimed.claimToken;
+            claimedItems = claimed.items;
+        } catch (err) {
+            hapticError();
+            playScanErrorBeep();
+            addToast(err instanceof Error ? err.message : 'Could not lock queued items for Quick Sale.', 'error');
+            return;
+        }
+
+        if (!claimToken || claimedItems.length === 0) {
+            addToast('Queued items are already claimed on another counter.', 'warning');
             return;
         }
 
         const cart: CartItem[] = [];
         const skipped: string[] = [];
-        for (const q of queue) {
+        for (const q of claimedItems) {
             const inv = inventory.find(i => i.id === q.inventoryItemId);
             if (!inv || inv.stock <= 0) {
                 skipped.push(q.label);
@@ -691,8 +724,10 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
 
         if (cart.length === 0) {
-            clearSaleQueue();
-            setSaleQueue([]);
+            try {
+                const completed = await api.completeSaleQueue(claimToken);
+                applyQueueSnapshot(completed);
+            } catch { /* the live queue feed reconciles */ }
             setLastSaleScan(null);
             return;
         }
@@ -766,32 +801,33 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         });
 
         if (!created) {
-            // Preserve bsms_mobile_sale_queue in sessionStorage so staff can review or retry.
+            // Put the items back in the queue so staff can review or retry.
+            void api.releaseSaleQueue(claimToken).then(applyQueueSnapshot).catch(() => { /* claim expires on its own */ });
             hapticError();
             playScanErrorBeep();
             return;
         }
 
-        clearSaleQueue();
-        setSaleQueue([]);
+        try {
+            applyQueueSnapshot(await api.completeSaleQueue(claimToken));
+        } catch { /* the live queue feed reconciles */ }
         setLastSaleScan(null);
         feedbackSuccess();
         addToast(`Sold ${items.length} battery(ies) (${created.invoiceNumber || created.id}) for ${currencySymbol}${total.toLocaleString()}.`, 'success');
-    }, [inventory, productTypes, firmId, activeFirm, addTransaction, addToast, currencySymbol, feedbackSuccess]);
+    }, [saleQueue, inventory, productTypes, firmId, activeFirm, addTransaction, addToast, currencySymbol, feedbackSuccess, applyQueueSnapshot]);
 
     const handleQuickSale = useCallback(() => {
         if (!isOnline) {
             addToast('You appear offline. Connect to record the sale.', 'error');
             return;
         }
-        const queue = getSaleQueue();
-        if (queue.length === 0) {
+        if (saleQueue.length === 0) {
             addToast('Scan items first', 'warning');
             return;
         }
 
         let inStockCount = 0;
-        for (const q of queue) {
+        for (const q of saleQueue) {
             const inv = inventory.find(i => i.id === q.inventoryItemId);
             if (inv && inv.stock > 0) inStockCount += 1;
         }
@@ -800,9 +836,9 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             return;
         }
 
-        const { total } = computeQuickSaleTotals(queue);
+        const { total } = computeQuickSaleTotals(saleQueue);
         setQuickSaleConfirm({ count: inStockCount, total });
-    }, [inventory, addToast, isOnline, computeQuickSaleTotals]);
+    }, [saleQueue, inventory, addToast, isOnline, computeQuickSaleTotals]);
 
     const processCode = useCallback((code: string) => {
         const trimmed = code.trim();
@@ -1144,12 +1180,31 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             <div className="p-4 space-y-4 pb-28">
                 <MobileInstallBanner />
                 {/* Sale queue */}
+                {mode === 'sale' && claimedCount > 0 && saleQueue.length === 0 && (
+                    <div className="bg-status-blue-bg border border-status-blue-text/25 rounded-xl px-3 py-2 text-xs text-status-blue-text">
+                        {claimedCount} item{claimedCount !== 1 ? 's' : ''} currently being billed on desktop.
+                    </div>
+                )}
                 {mode === 'sale' && saleQueue.length > 0 && (
                     <div className="bg-bg-secondary rounded-xl border border-border-color p-3 space-y-2">
                         <div className="flex justify-between items-center">
                             <h3 className="font-bold text-sm">Sale Queue ({saleQueue.length})</h3>
-                            <button onClick={() => { clearSaleQueue(); setSaleQueue([]); setLastSaleScan(null); }} className="text-xs text-text-muted">Clear</button>
+                            <button
+                                onClick={() => {
+                                    void api.clearSaleQueue()
+                                        .then(res => { applyQueueSnapshot(res); setLastSaleScan(null); })
+                                        .catch(err => addToast(err instanceof Error ? err.message : 'Failed to clear queue.', 'error'));
+                                }}
+                                className="text-xs text-text-muted"
+                            >
+                                Clear
+                            </button>
                         </div>
+                        {claimedCount > 0 && (
+                            <p className="text-xs text-text-muted">
+                                {claimedCount} other item{claimedCount !== 1 ? 's' : ''} currently claimed on desktop
+                            </p>
+                        )}
                         {lastSaleScan && (
                             <p className="text-xs text-status-green-text bg-status-green-bg/40 rounded-lg px-3 py-2 truncate">
                                 Last scan: {lastSaleScan.label} · <span className="font-mono">{lastSaleScan.serial}</span>
@@ -1163,7 +1218,15 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                                         <p className="text-xs font-mono text-text-muted truncate">{q.serialNumber}</p>
                                     )}
                                 </div>
-                                <button onClick={() => setSaleQueue(removeFromSaleQueue(q.inventoryItemId))} className="p-1 text-status-red-text flex-shrink-0" aria-label={`Remove ${q.label} from queue`}>
+                                <button
+                                    onClick={() => {
+                                        void api.removeSaleQueueItem(q.inventoryItemId)
+                                            .then(res => applyQueueSnapshot(res))
+                                            .catch(err => addToast(err instanceof Error ? err.message : 'Failed to remove item.', 'error'));
+                                    }}
+                                    className="p-1 text-status-red-text flex-shrink-0"
+                                    aria-label={`Remove ${q.label} from queue`}
+                                >
                                     <IconTrash className="h-4 w-4" />
                                 </button>
                             </div>

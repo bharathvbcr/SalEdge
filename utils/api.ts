@@ -34,6 +34,30 @@ export interface ApiUser {
     createdAt?: string;
     mustChangePassword?: boolean;
 }
+
+export interface SaleQueueItem {
+    id: number;
+    inventoryItemId: string;
+    firmId: string;
+    scannedCode: string;
+    label: string;
+    serialNumber?: string;
+    scannedByUserId: number;
+    scannedByUsername: string;
+    scannedByDisplayName: string;
+    status: 'pending' | 'claimed';
+    claimedByUserId: number | null;
+    claimedByUsername: string | null;
+    claimedAt: string | null;
+    createdAt: string;
+}
+
+export interface SaleQueueSnapshot {
+    items: SaleQueueItem[];
+    pendingCount: number;
+    claimedCount: number;
+    serverTime: string;
+}
 export class ApiError extends Error {
     status: number;
     code?: string;
@@ -115,7 +139,8 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         ...options,
         headers,
         // Bound every request so a hung connection can never stall saves forever.
-        signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+        // Omit AbortSignal when keepalive is set (pagehide release).
+        signal: options.keepalive ? options.signal : (options.signal ?? AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
     });
 
     if (!res.ok) {
@@ -499,6 +524,66 @@ export const api = {
                 body: JSON.stringify(payload),
             });
         },
+    },
+
+    getSaleQueue(): Promise<SaleQueueSnapshot> {
+        return request('/api/sale-queue');
+    },
+
+    addSaleQueueItem(item: {
+        inventoryItemId: string;
+        firmId: string;
+        scannedCode: string;
+        label: string;
+        serialNumber?: string;
+    }): Promise<{ item: SaleQueueItem } & SaleQueueSnapshot> {
+        return request('/api/sale-queue', {
+            method: 'POST',
+            body: JSON.stringify(item),
+        });
+    },
+
+    removeSaleQueueItem(inventoryItemId: string): Promise<{ ok: boolean; removed: boolean } & SaleQueueSnapshot> {
+        return request(`/api/sale-queue/${encodeURIComponent(inventoryItemId)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    clearSaleQueue(): Promise<{ ok: boolean; removedCount: number } & SaleQueueSnapshot> {
+        return request('/api/sale-queue', {
+            method: 'DELETE',
+        });
+    },
+
+    claimSaleQueue(inventoryItemIds?: string[]): Promise<{
+        claimToken: string;
+        items: SaleQueueItem[];
+        pendingCount: number;
+        claimedCount: number;
+        serverTime: string;
+    }> {
+        return request('/api/sale-queue/claim', {
+            method: 'POST',
+            body: JSON.stringify(inventoryItemIds ? { inventoryItemIds } : {}),
+        });
+    },
+
+    releaseSaleQueue(
+        claimToken: string,
+        options?: { keepalive?: boolean }
+    ): Promise<{ ok: boolean; releasedCount: number } & SaleQueueSnapshot> {
+        return request('/api/sale-queue/release', {
+            method: 'POST',
+            body: JSON.stringify({ claimToken }),
+            keepalive: options?.keepalive,
+        });
+    },
+
+    completeSaleQueue(claimToken: string): Promise<{ ok: boolean; removedCount: number } & SaleQueueSnapshot> {
+        return request('/api/sale-queue/complete', {
+            method: 'POST',
+            body: JSON.stringify({ claimToken }),
+        });
     },
 };
 

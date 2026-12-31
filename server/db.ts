@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './passwords.js';
@@ -124,6 +125,29 @@ export function initDb(): void {
         );
         CREATE INDEX IF NOT EXISTS idx_period_closes_lookup
             ON period_closes (period_type, period_key, firm_scope);
+        CREATE TABLE IF NOT EXISTS mobile_sale_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inventory_item_id TEXT NOT NULL UNIQUE,
+            firm_id TEXT NOT NULL,
+            scanned_code TEXT NOT NULL,
+            label TEXT NOT NULL,
+            serial_number TEXT,
+            serial_normalized TEXT,
+            scanned_by_user_id INTEGER NOT NULL,
+            scanned_by_username TEXT NOT NULL,
+            scanned_by_display_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            claim_token TEXT,
+            claimed_by_user_id INTEGER,
+            claimed_by_username TEXT,
+            claimed_at TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_mobile_sale_queue_serial
+            ON mobile_sale_queue(serial_normalized)
+            WHERE serial_normalized IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_mobile_sale_queue_status_claim
+            ON mobile_sale_queue(status, claim_token);
     `);
 
     // Append-only enforcement at the database level: no UPDATE or DELETE can ever succeed.
@@ -725,6 +749,7 @@ export function clearAllData(): void {
         db.prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
         db.prepare('DELETE FROM invoice_sequences').run();
         db.prepare('DELETE FROM issued_invoice_numbers').run();
+        db.prepare('DELETE FROM mobile_sale_queue').run();
     });
     clear();
 }
@@ -1153,6 +1178,249 @@ export function replacePeriodClosesByType(periodType: PeriodCloseType, inputs: P
 
 export function clearAllPeriodCloses(): void {
     db.prepare('DELETE FROM period_closes').run();
+}
+
+// ---------------------------------------------------------------------------
+// Mobile-to-desktop sale queue (atomic per-item records + claim locking)
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_SALE_QUEUE_CLAIM_TTL_MS = 5 * 60 * 1000;
+
+export interface SaleQueueRow {
+    id: number;
+    inventory_item_id: string;
+    firm_id: string;
+    scanned_code: string;
+    label: string;
+    serial_number: string | null;
+    serial_normalized: string | null;
+    scanned_by_user_id: number;
+    scanned_by_username: string;
+    scanned_by_display_name: string;
+    status: 'pending' | 'claimed';
+    claim_token: string | null;
+    claimed_by_user_id: number | null;
+    claimed_by_username: string | null;
+    claimed_at: string | null;
+    created_at: string;
+}
+
+export interface AddSaleQueueItemInput {
+    inventoryItemId: string;
+    firmId: string;
+    scannedCode: string;
+    label: string;
+    serialNumber?: string;
+    scannedByUserId: number;
+    scannedByUsername: string;
+    scannedByDisplayName: string;
+}
+
+function normalizeQueueSerial(serial?: string | null): { serialNumber: string | null; serialNormalized: string | null } {
+    const trimmed = serial?.trim() ?? '';
+    if (!trimmed) return { serialNumber: null, serialNormalized: null };
+    return { serialNumber: trimmed, serialNormalized: trimmed.toLowerCase() };
+}
+
+export function releaseExpiredSaleQueueClaims(ttlMs = DEFAULT_SALE_QUEUE_CLAIM_TTL_MS, nowMs = Date.now()): number {
+    const effectiveTtl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SALE_QUEUE_CLAIM_TTL_MS;
+    const cutoffIso = new Date(nowMs - effectiveTtl).toISOString();
+    const result = db.prepare(`
+        UPDATE mobile_sale_queue
+        SET status = 'pending',
+            claim_token = NULL,
+            claimed_by_user_id = NULL,
+            claimed_by_username = NULL,
+            claimed_at = NULL
+        WHERE status = 'claimed'
+          AND claimed_at IS NOT NULL
+          AND claimed_at <= ?
+    `).run(cutoffIso);
+    return result.changes;
+}
+
+export function listSaleQueue(ttlMs = DEFAULT_SALE_QUEUE_CLAIM_TTL_MS): SaleQueueRow[] {
+    releaseExpiredSaleQueueClaims(ttlMs);
+    return db.prepare(`
+        SELECT * FROM mobile_sale_queue
+        ORDER BY created_at ASC, id ASC
+    `).all() as SaleQueueRow[];
+}
+
+export function addSaleQueueItem(
+    input: AddSaleQueueItemInput,
+    ttlMs = DEFAULT_SALE_QUEUE_CLAIM_TTL_MS
+): { ok: true; item: SaleQueueRow } | { ok: false; error: 'duplicate'; existing: SaleQueueRow } {
+    const insertTx = db.transaction((payload: AddSaleQueueItemInput) => {
+        releaseExpiredSaleQueueClaims(ttlMs);
+        const { serialNumber, serialNormalized } = normalizeQueueSerial(payload.serialNumber);
+
+        const existing = (serialNormalized
+            ? db.prepare(`
+                SELECT * FROM mobile_sale_queue
+                WHERE inventory_item_id = ? OR serial_normalized = ?
+                LIMIT 1
+            `).get(payload.inventoryItemId, serialNormalized)
+            : db.prepare(`
+                SELECT * FROM mobile_sale_queue
+                WHERE inventory_item_id = ?
+                LIMIT 1
+            `).get(payload.inventoryItemId)) as SaleQueueRow | undefined;
+
+        if (existing) {
+            return { ok: false as const, error: 'duplicate' as const, existing };
+        }
+
+        const now = new Date().toISOString();
+        const result = db.prepare(`
+            INSERT INTO mobile_sale_queue (
+                inventory_item_id, firm_id, scanned_code, label, serial_number, serial_normalized,
+                scanned_by_user_id, scanned_by_username, scanned_by_display_name,
+                status, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        `).run(
+            payload.inventoryItemId,
+            payload.firmId,
+            payload.scannedCode,
+            payload.label,
+            serialNumber,
+            serialNormalized,
+            payload.scannedByUserId,
+            payload.scannedByUsername,
+            payload.scannedByDisplayName,
+            now
+        );
+
+        const created = db.prepare('SELECT * FROM mobile_sale_queue WHERE id = ?').get(Number(result.lastInsertRowid)) as SaleQueueRow;
+        return { ok: true as const, item: created };
+    });
+
+    return insertTx(input);
+}
+
+export function removeSaleQueueItem(inventoryItemId: string): { removed: boolean; item?: SaleQueueRow } {
+    const removeTx = db.transaction((itemId: string) => {
+        const existing = db.prepare(`
+            SELECT * FROM mobile_sale_queue
+            WHERE inventory_item_id = ? AND status = 'pending'
+            LIMIT 1
+        `).get(itemId) as SaleQueueRow | undefined;
+
+        if (!existing) {
+            return { removed: false as const };
+        }
+
+        db.prepare(`DELETE FROM mobile_sale_queue WHERE id = ?`).run(existing.id);
+        return { removed: true as const, item: existing };
+    });
+
+    return removeTx(inventoryItemId);
+}
+
+export function clearSaleQueue(options: { includeClaimed?: boolean } = {}): number {
+    if (options.includeClaimed) {
+        return db.prepare(`DELETE FROM mobile_sale_queue`).run().changes;
+    }
+    return db.prepare(`DELETE FROM mobile_sale_queue WHERE status = 'pending'`).run().changes;
+}
+
+export function claimSaleQueue(
+    user: { userId: number; username: string },
+    options: { claimToken?: string; inventoryItemIds?: string[]; ttlMs?: number } = {}
+): { claimToken: string; items: SaleQueueRow[] } {
+    const claimTx = db.transaction(() => {
+        releaseExpiredSaleQueueClaims(options.ttlMs ?? DEFAULT_SALE_QUEUE_CLAIM_TTL_MS);
+
+        const filterIds = options.inventoryItemIds?.map(id => id.trim()).filter(Boolean) ?? [];
+        let pendingRows: SaleQueueRow[];
+
+        if (filterIds.length > 0) {
+            const placeholders = filterIds.map(() => '?').join(', ');
+            pendingRows = db.prepare(`
+                SELECT * FROM mobile_sale_queue
+                WHERE status = 'pending' AND inventory_item_id IN (${placeholders})
+                ORDER BY created_at ASC, id ASC
+            `).all(...filterIds) as SaleQueueRow[];
+        } else {
+            pendingRows = db.prepare(`
+                SELECT * FROM mobile_sale_queue
+                WHERE status = 'pending'
+                ORDER BY created_at ASC, id ASC
+            `).all() as SaleQueueRow[];
+        }
+
+        if (pendingRows.length === 0) {
+            return { claimToken: '', items: [] as SaleQueueRow[] };
+        }
+
+        const claimToken = options.claimToken?.trim() || crypto.randomUUID();
+        const now = new Date().toISOString();
+        const ids = pendingRows.map(r => r.id);
+        const idPlaceholders = ids.map(() => '?').join(', ');
+
+        db.prepare(`
+            UPDATE mobile_sale_queue
+            SET status = 'claimed',
+                claim_token = ?,
+                claimed_by_user_id = ?,
+                claimed_by_username = ?,
+                claimed_at = ?
+            WHERE id IN (${idPlaceholders}) AND status = 'pending'
+        `).run(claimToken, user.userId, user.username, now, ...ids);
+
+        const claimedRows = db.prepare(`
+            SELECT * FROM mobile_sale_queue
+            WHERE claim_token = ?
+            ORDER BY created_at ASC, id ASC
+        `).all(claimToken) as SaleQueueRow[];
+
+        return { claimToken, items: claimedRows };
+    });
+
+    return claimTx();
+}
+
+export function releaseSaleQueue(claimToken: string): { releasedCount: number; items: SaleQueueRow[] } {
+    const releaseTx = db.transaction((token: string) => {
+        const claimed = db.prepare(`
+            SELECT * FROM mobile_sale_queue
+            WHERE status = 'claimed' AND claim_token = ?
+            ORDER BY created_at ASC, id ASC
+        `).all(token) as SaleQueueRow[];
+
+        if (claimed.length === 0) {
+            return { releasedCount: 0, items: [] as SaleQueueRow[] };
+        }
+
+        const result = db.prepare(`
+            UPDATE mobile_sale_queue
+            SET status = 'pending',
+                claim_token = NULL,
+                claimed_by_user_id = NULL,
+                claimed_by_username = NULL,
+                claimed_at = NULL
+            WHERE status = 'claimed' AND claim_token = ?
+        `).run(token);
+
+        return { releasedCount: result.changes, items: claimed };
+    });
+
+    return releaseTx(claimToken);
+}
+
+export function completeSaleQueue(claimToken: string): { removedCount: number } {
+    const result = db.prepare(`
+        DELETE FROM mobile_sale_queue
+        WHERE claim_token = ?
+    `).run(claimToken);
+    return { removedCount: result.changes };
+}
+
+/** Drop queued scans for batteries that have just been sold out, whoever claimed them. */
+export function removeSoldSaleQueueItems(inventoryItemIds: string[]): number {
+    const remove = db.prepare('DELETE FROM mobile_sale_queue WHERE inventory_item_id = ?');
+    return inventoryItemIds.reduce((removed, id) => removed + remove.run(id).changes, 0);
 }
 
 // ---------------------------------------------------------------------------
