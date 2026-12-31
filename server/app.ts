@@ -14,6 +14,7 @@ import { createAiRoutes, type AiRouteDeps } from './routes/ai.js';
 import { getLanAddresses } from './networkInfo.js';
 import type { SecretStore } from './services/secretStore.js';
 import type { DnsLookupFn } from './security/urlValidation.js';
+import type { GspTransportFn } from './services/gsp/index.js';
 import { PREFERRED_API_PORT } from './portUtils.js';
 import { getDevFrontendPort } from './devRuntime.js';
 
@@ -28,7 +29,8 @@ export interface CreateAppOptions {
     getServerUsesHttps?: () => boolean;
     authRateLimit?: RateLimitOptions;
     registerRateLimit?: RateLimitOptions;
-    fetchImpl?: typeof fetch;
+    /** Replaces the DNS-pinned GSP transport (tests). */
+    gspTransport?: GspTransportFn;
     /** Defaults to the process-wide SecretStore. */
     secretStore?: SecretStore;
     /** Override DNS resolution for GSP URL checks (tests). */
@@ -80,7 +82,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const einvoiceRoutes = createEInvoiceRoutes({
         db,
         getSecret: secretsRoutes.getSecret,
-        fetchImpl: options.fetchImpl,
+        transport: options.gspTransport,
         resolveDns: options.resolveDns,
     });
     const aiRoutes = createAiRoutes({
@@ -223,6 +225,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
     app.post('/api/einvoice/generate', auth.authMiddleware, einvoiceRoutes.generateEInvoiceHandler);
     app.post('/api/einvoice/ewaybill', auth.authMiddleware, einvoiceRoutes.generateEWayBillHandler);
+    app.post('/api/einvoice/cancel', auth.authMiddleware, einvoiceRoutes.cancelEInvoiceHandler);
+    app.post('/api/einvoice/ewaybill/cancel', auth.authMiddleware, einvoiceRoutes.cancelEWayBillHandler);
+    app.get('/api/einvoice/status/:transactionId', auth.authMiddleware, einvoiceRoutes.getEInvoiceStatusHandler);
 
     app.post('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupCreateRateLimiter, dataRoutes.createBackupHandler);
     app.get('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupListRateLimiter, dataRoutes.listBackupsHandler);

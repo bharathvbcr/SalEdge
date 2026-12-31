@@ -10,7 +10,8 @@ import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
 import { IconSun, IconMoon, IconX } from './icons.tsx';
 import { api, aiTestConnection, aiOllamaModels, aiSemanticStatus } from '../utils/api.ts';
-import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
+import { Firm, AiSettings, ReportPeriodPreference, GspProviderId } from '../types.ts';
+import { GSP_PROVIDER_PROFILES } from '../utils/eInvoiceService.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
@@ -838,6 +839,24 @@ export const SettingsPage: React.FC = () => {
                                 <option value="live">{t('eInvoiceLiveOption')}</option>
                             </select>
                         </FormField>
+                        <FormField label="GSP Adapter Profile">
+                            <div className="space-y-1">
+                                <select
+                                    value={preferences.eInvoiceGspProvider ?? 'generic'}
+                                    onChange={e => setPreferences(p => ({ ...p, eInvoiceGspProvider: e.target.value as GspProviderId }))}
+                                    className="form-input"
+                                >
+                                    {GSP_PROVIDER_PROFILES.map(profile => (
+                                        <option key={profile.id} value={profile.id}>
+                                            {profile.label}
+                                        </option>
+                                    ))}
+                                </select>
+                                <p className="text-xs text-text-muted">
+                                    {GSP_PROVIDER_PROFILES.find(p => p.id === (preferences.eInvoiceGspProvider ?? 'generic'))?.description}
+                                </p>
+                            </div>
+                        </FormField>
                         <FormField label="Turnover E-Invoice Mandate">
                             <div className="flex items-center gap-2 pt-1">
                                 <input
@@ -855,7 +874,10 @@ export const SettingsPage: React.FC = () => {
                             badge="Advanced"
                         >
                             <FormField label={`${t('gspEndpointUrlLabel')} ${secretStatus.eInvoiceGspUrl?.set ? `(saved: ${secretStatus.eInvoiceGspUrl.preview})` : ''}`}>
-                                <input type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
+                                <div className="space-y-1">
+                                    <input type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
+                                    <p className="text-xs text-text-muted">HTTPS public host required. Plaintext HTTP, localhost, private, and link-local addresses are blocked.</p>
+                                </div>
                             </FormField>
                             <FormField label={`${t('gspApiKeyLabel')} ${secretStatus.eInvoiceApiKey?.set ? `(saved: ${secretStatus.eInvoiceApiKey.preview})` : ''}`}>
                                 <input type="password" value={gspKeyDraft} onChange={e => setGspKeyDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceApiKey?.set ? 'Saved — enter a new key to replace' : 'Required for live generation'} autoComplete="new-password" />

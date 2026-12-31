@@ -69,7 +69,7 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
         getServerUsesHttps: options.getServerUsesHttps ?? (() => false),
         authRateLimit: options.authRateLimit,
         registerRateLimit: options.registerRateLimit,
-        fetchImpl: options.fetchImpl,
+        gspTransport: options.gspTransport,
         secretStore: options.secretStore
             ?? new EncryptedFileSecretStore({ dataDir: tmpDir, secretsKey: 'test-secrets-key' }),
         resolveDns: options.resolveDns ?? (async () => [{ address: '93.184.216.34', family: 4 }]),

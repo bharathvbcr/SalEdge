@@ -1,4 +1,15 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type {
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiInsightsResult,
+    AiSettings,
+    EInvoiceComplianceRecord,
+    EInvoiceErrorDetail,
+    GspProviderId,
+    PurchaseExtractionResult,
+} from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -16,12 +27,26 @@ export class ApiError extends Error {
     code?: string;
     conflictData?: unknown;
     conflictVersion?: number;
-    constructor(message: string, status: number, extras?: { code?: string; conflictData?: unknown; conflictVersion?: number }) {
+    errorCode?: string;
+    gspError?: EInvoiceErrorDetail;
+    constructor(
+        message: string,
+        status: number,
+        extras?: {
+            code?: string;
+            conflictData?: unknown;
+            conflictVersion?: number;
+            errorCode?: string;
+            gspError?: EInvoiceErrorDetail;
+        }
+    ) {
         super(message);
         this.status = status;
         this.code = extras?.code;
         this.conflictData = extras?.conflictData;
         this.conflictVersion = extras?.conflictVersion;
+        this.errorCode = extras?.errorCode;
+        this.gspError = extras?.gspError;
     }
 }
 
@@ -73,12 +98,16 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         let code: string | undefined;
         let conflictData: unknown;
         let conflictVersion: number | undefined;
+        let errorCode: string | undefined;
+        let gspError: EInvoiceErrorDetail | undefined;
         try {
             const body = await res.json();
             if (body.error) message = body.error;
             if (typeof body.code === 'string') code = body.code;
             if (body.data !== undefined) conflictData = body.data;
             if (typeof body.version === 'number') conflictVersion = body.version;
+            if (typeof body.errorCode === 'string') errorCode = body.errorCode;
+            if (body.gspError && typeof body.gspError === 'object') gspError = body.gspError as EInvoiceErrorDetail;
         } catch { /* ignore */ }
         // An expired or invalidated session is not a "connection problem" —
         // surface it by ending the session so the lock screen re-authenticates
@@ -91,7 +120,7 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         if (res.status === 401 && !isAuthEndpoint) {
             notifyUnauthorized();
         }
-        throw new ApiError(message, res.status, { code, conflictData, conflictVersion });
+        throw new ApiError(message, res.status, { code, conflictData, conflictVersion, errorCode, gspError });
     }
 
     if (res.status === 204) return undefined as T;
@@ -334,20 +363,60 @@ export const api = {
     },
 
     /** Server-side GSP proxy — credentials never reach the browser. */
-    generateEInvoiceProxy(transaction: unknown): Promise<{ irn: string; ackNo: string; ackDate: string }> {
+    generateEInvoiceProxy(
+        transaction: unknown,
+        provider?: GspProviderId
+    ): Promise<{ irn: string; ackNo: string; ackDate: string; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
         return request('/api/einvoice/generate', {
             method: 'POST',
-            body: JSON.stringify({ transaction }),
+            body: JSON.stringify({ transaction, ...(provider ? { provider } : {}) }),
             timeoutMs: UPLOAD_TIMEOUT_MS,
         });
     },
 
-    generateEWayBillProxy(transaction: unknown): Promise<{ eWayBillNo: string; eWayBillDate: string }> {
+    generateEWayBillProxy(
+        transaction: unknown,
+        provider?: GspProviderId
+    ): Promise<{ eWayBillNo: string; eWayBillDate: string; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
         return request('/api/einvoice/ewaybill', {
             method: 'POST',
-            body: JSON.stringify({ transaction }),
+            body: JSON.stringify({ transaction, ...(provider ? { provider } : {}) }),
             timeoutMs: UPLOAD_TIMEOUT_MS,
         });
+    },
+
+    cancelEInvoiceProxy(payload: {
+        transactionId: string;
+        irn?: string;
+        ackDate?: string;
+        reasonCode: string;
+        remarks: string;
+        provider?: GspProviderId;
+    }): Promise<{ irn: string; cancelDate: string; status: 'Cancelled'; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
+        return request('/api/einvoice/cancel', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+            timeoutMs: UPLOAD_TIMEOUT_MS,
+        });
+    },
+
+    cancelEWayBillProxy(payload: {
+        transactionId: string;
+        eWayBillNo?: string;
+        eWayBillDate?: string;
+        reasonCode: string;
+        remarks: string;
+        provider?: GspProviderId;
+    }): Promise<{ eWayBillNo: string; cancelDate: string; status: 'Cancelled'; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
+        return request('/api/einvoice/ewaybill/cancel', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+            timeoutMs: UPLOAD_TIMEOUT_MS,
+        });
+    },
+
+    getEInvoiceStatus(transactionId: string): Promise<{ found: boolean; record: EInvoiceComplianceRecord | null }> {
+        return request(`/api/einvoice/status/${encodeURIComponent(transactionId)}`);
     },
 };
 

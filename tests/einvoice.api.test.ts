@@ -1,5 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import type { GspTransportFn, GspTransportResponse } from '../server/services/gsp/index.ts';
 import { startTestApp, type TestAppHandle } from './helpers/testApp.ts';
 
 const B2B_GSTIN = '27AAAAA0000A1Z5';
@@ -7,17 +8,19 @@ const VALID_IRN = 'a'.repeat(64);
 const VALID_ACK_NO = '123456789012';
 const VALID_EWAY_NO = '123456789012';
 
+function gspReply(bodyJson: unknown, status = 200): GspTransportResponse {
+    return { status, headers: {}, bodyText: JSON.stringify(bodyJson), bodyJson };
+}
+
 describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
     let app: TestAppHandle;
     let adminToken: string;
     let staffToken: string;
-    let nextFetchHandler: (url: string, init?: RequestInit) => Promise<Response>;
+    let nextTransport: GspTransportFn;
 
     before(async () => {
-        nextFetchHandler = async () => new Response(JSON.stringify({}), { status: 200 });
-        app = await startTestApp({
-            fetchImpl: (input, init) => nextFetchHandler(String(input), init),
-        });
+        nextTransport = async () => gspReply({});
+        app = await startTestApp({ gspTransport: req => nextTransport(req) });
         adminToken = (await app.login('admin', 'admin123')).token;
         staffToken = (await app.login('staff', 'staff123')).token;
     });
@@ -99,16 +102,16 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
     });
 
     it('returns 502 when upstream GSP responds with an HTTP error or network error', async () => {
-        nextFetchHandler = async () => new Response('upstream bad gateway', { status: 503 });
+        nextTransport = async () => ({ ...gspReply(null, 503), bodyText: 'upstream bad gateway' });
         const httpErr = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
             body: { transaction: { id: 'INV-2', customerGst: B2B_GSTIN } },
         });
         assert.equal(httpErr.status, 502);
-        assert.match(httpErr.json.error, /503/);
+        assert.equal(httpErr.json.errorCode, 'HTTP_503');
 
-        nextFetchHandler = async () => {
+        nextTransport = async () => {
             throw new Error('ECONNREFUSED');
         };
         const netErr = await app.request('/api/einvoice/ewaybill', {
@@ -121,7 +124,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
     });
 
     it('rejects invalid IRN, Ack No, and E-Way Bill payloads with 502', async () => {
-        nextFetchHandler = async () => new Response(JSON.stringify({ irn: 'short-irn', ackNo: VALID_ACK_NO }), { status: 200 });
+        nextTransport = async () => gspReply({ irn: 'short-irn', ackNo: VALID_ACK_NO });
         const badIrn = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
@@ -130,7 +133,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         assert.equal(badIrn.status, 502);
         assert.match(badIrn.json.error, /invalid IRN format/);
 
-        nextFetchHandler = async () => new Response(JSON.stringify({ irn: VALID_IRN, ackNo: 'ABC-NOT-DIGITS' }), { status: 200 });
+        nextTransport = async () => gspReply({ irn: VALID_IRN, ackNo: 'ABC-NOT-DIGITS' });
         const badAck = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
@@ -139,7 +142,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         assert.equal(badAck.status, 502);
         assert.match(badAck.json.error, /invalid Ack No format/);
 
-        nextFetchHandler = async () => new Response(JSON.stringify({ eWayBillNo: '12345' }), { status: 200 });
+        nextTransport = async () => gspReply({ eWayBillNo: '12345' });
         const badEwb = await app.request('/api/einvoice/ewaybill', {
             method: 'POST',
             token: staffToken,
@@ -151,13 +154,12 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
 
     it('proxies valid e-invoice and e-way-bill responses with Bearer auth and returns 200', async () => {
         const calls: Array<{ url: string; auth: string | undefined }> = [];
-        nextFetchHandler = async (url, init) => {
-            const headers = init?.headers as Record<string, string>;
+        nextTransport = async ({ url, headers }) => {
             calls.push({ url, auth: headers.Authorization });
             if (url.endsWith('/einvoice/generate')) {
-                return new Response(JSON.stringify({ irn: VALID_IRN, ackNo: VALID_ACK_NO, status: 'ACT' }), { status: 200 });
+                return gspReply({ irn: VALID_IRN, ackNo: VALID_ACK_NO, status: 'ACT' });
             }
-            return new Response(JSON.stringify({ eWayBillNo: VALID_EWAY_NO, validUpto: '2026-12-31' }), { status: 200 });
+            return gspReply({ eWayBillNo: VALID_EWAY_NO, validUpto: '2026-12-31' });
         };
 
         const einv = await app.request('/api/einvoice/generate', {
