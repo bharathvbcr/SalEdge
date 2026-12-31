@@ -120,7 +120,7 @@ try {
             DATABASE_PATH: path.join(dataDir, 'bsms.sqlite'),
             SEMANTIC_LAYER_AUTO_START: 'false',
         },
-        stdio: ['ignore', logFd, logFd],
+        stdio: ['pipe', logFd, logFd],
     });
 
     const health = await waitForHealth(baseUrl, child, logPath);
@@ -181,6 +181,7 @@ try {
     if (child && child.exitCode === null) {
         await new Promise(resolve => {
             child.once('exit', resolve);
+            try { child.stdin?.end(); } catch { /* already closed */ }
             child.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
             setTimeout(() => {
                 try { child.kill('SIGKILL'); } catch { /* already exited */ }

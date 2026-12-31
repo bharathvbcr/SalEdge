@@ -22,7 +22,7 @@
     "build:desktop": "bun run build && bun run build:server && bun run stage:tauri-runtime",
     "typecheck": "tsc -b",
     "audit": "bun audit",
-    "ci:local": "bun run typecheck && bun run build && bun run build:server && bun run stage:tauri-runtime && bun run test && cargo check --manifest-path src-tauri/Cargo.toml",
+    "ci:local": "bun run typecheck && bun run build && bun run build:server && bun run stage:tauri-runtime && bun run test && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo check --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
     "start": "tsx server/index.ts",
     "preview": "vite preview",
     "tauri": "tauri",
