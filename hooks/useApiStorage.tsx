@@ -82,6 +82,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     const [storedValue, setStoredValue] = useState<T>(initialValue);
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
+    const hydrationFailedRef = useRef(false);
     const skipNextSave = useRef(true);
     const suppressNextSave = useRef(false);
     const versionRef = useRef<number | undefined>(undefined);
@@ -118,6 +119,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     }, [key, adoptServerValue]);
 
     const attemptSave = useCallback((value: T): Promise<boolean> => {
+        if (!isReady.current) return Promise.resolve(false);
         writingRef.current = true;
         return api.putData(key, value, versionRef.current)
             .then(result => {
@@ -187,6 +189,8 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     useEffect(() => {
         let cancelled = false;
         isReady.current = false;
+        hydrationFailedRef.current = false;
+        versionRef.current = undefined;
         skipNextSave.current = true;
         suppressNextSave.current = false;
 
@@ -198,17 +202,23 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                     // Direct set (not adoptServerValue): this IS the initial load,
                     // consumed by skipNextSave below.
                     setStoredValue(envelope.data);
+                } else {
+                    versionRef.current = 0;
+                    skipNextSave.current = false;
                 }
+                isReady.current = true;
+                hydrationFailedRef.current = false;
                 markHydrationRecovered(key);
             })
             .catch(err => {
+                if (cancelled) return;
                 console.error(`Failed to load ${key}:`, err);
+                hydrationFailedRef.current = true;
                 markHydrationFailed(key);
             })
             .finally(() => {
                 if (!cancelled) {
                     setIsLoading(false);
-                    isReady.current = true;
                 }
             });
 
@@ -236,15 +246,22 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     // whenever another tab broadcasts a newer version (cross-tab).
     // -----------------------------------------------------------------------
     const refreshIfStale = useCallback(async () => {
-        if (!isReady.current || writingRef.current || saveTimerRef.current || retryTimerRef.current) return;
+        if ((!isReady.current && !hydrationFailedRef.current) || writingRef.current || saveTimerRef.current || retryTimerRef.current) return;
         try {
             const fresh = await api.refetchData<T>(key);
-            if (fresh && versionRef.current !== undefined && fresh.version > versionRef.current) {
-                adoptServerValue(fresh.data, fresh.version);
-            } else if (fresh && versionRef.current === undefined) {
-                adoptServerValue(fresh.data, fresh.version);
+            if (fresh) {
+                if (!isReady.current || versionRef.current === undefined || fresh.version > versionRef.current) {
+                    adoptServerValue(fresh.data, fresh.version);
+                }
+            } else if (!isReady.current) {
+                versionRef.current = 0;
+                skipNextSave.current = false;
             }
-            if (fresh) markHydrationRecovered(key);
+            if (!isReady.current) {
+                isReady.current = true;
+                hydrationFailedRef.current = false;
+            }
+            markHydrationRecovered(key);
         } catch { /* offline — local state stays */ }
     }, [key, adoptServerValue]);
 

@@ -110,19 +110,12 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         }
 
         if (typeof body.version !== 'number' || !Number.isInteger(body.version) || body.version < 0) {
-            // Optimistic concurrency is mandatory: a write without the current
-            // version may only create a brand-new key.
-            const result = db.putDataStrict(key, value);
-            if (!result.ok) {
-                const current = db.getData(key);
-                res.status(409).json({
-                    error: 'Version required to modify existing data. Refetch and retry.',
-                    version: result.version,
-                    data: current?.value,
-                });
-                return;
-            }
-            res.json({ ok: true, version: result.version });
+            const current = db.getData(key);
+            res.status(409).json({
+                error: 'Version required to save data. Refetch and retry.',
+                version: current?.version ?? 0,
+                data: current?.value,
+            });
             return;
         }
 
@@ -159,10 +152,59 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             return;
         }
 
+        const expectedVersionsRaw = data.expectedVersions;
+        if (!expectedVersionsRaw || typeof expectedVersionsRaw !== 'object' || Array.isArray(expectedVersionsRaw)) {
+            const currentVersions = db.getAllDataVersions();
+            const conflicts = Object.keys(filtered).map(key => ({
+                key,
+                expected: undefined,
+                actual: currentVersions[key] ?? 0,
+            }));
+            res.status(409).json({
+                error: 'Expected versions are required for bulk import. Please refresh and retry.',
+                conflicts,
+                versions: currentVersions,
+            });
+            return;
+        }
+
+        const expectedVersions = expectedVersionsRaw as Record<string, number>;
+        const currentVersions = db.getAllDataVersions();
+        const preConflicts = Object.keys(filtered)
+            .map(key => {
+                const actual = currentVersions[key] ?? 0;
+                const expected = Object.prototype.hasOwnProperty.call(expectedVersions, key)
+                    ? expectedVersions[key]
+                    : undefined;
+                if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 0 || expected !== actual) {
+                    return { key, expected, actual };
+                }
+                return null;
+            })
+            .filter((c): c is { key: string; expected: number | undefined; actual: number } => c !== null);
+
+        if (preConflicts.length > 0) {
+            res.status(409).json({
+                error: 'Data was modified by another user. Please refresh and retry the import.',
+                conflicts: preConflicts,
+                versions: currentVersions,
+            });
+            return;
+        }
+
         // Safety net: snapshot current books before overwriting anything.
         const snapshotKey = db.createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
-        db.setBulkData(filtered);
+        const result = db.setBulkDataStrict(filtered, expectedVersions);
+        if (result.ok === false) {
+            res.status(409).json({
+                error: 'Data was modified by another user. Please refresh and retry the import.',
+                conflicts: result.conflicts,
+                versions: db.getAllDataVersions(),
+            });
+            return;
+        }
+
         db.appendAuditLog({
             userId: req.user?.userId,
             username: req.user?.username ?? 'unknown',
@@ -173,7 +215,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             details: `Imported ${Object.keys(filtered).length} collection(s); prior state saved to ${snapshotKey}`,
         });
 
-        res.json({ ok: true, imported: Object.keys(filtered), snapshotKey });
+        res.json({ ok: true, imported: Object.keys(filtered), versions: result.versions, snapshotKey });
     }
 
     function resetDataHandler(req: Request, res: Response): void {

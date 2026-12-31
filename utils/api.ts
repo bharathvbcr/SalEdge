@@ -221,10 +221,14 @@ export const api = {
         });
     },
 
-    importData(data: Record<string, unknown>): Promise<void> {
+    getAllDataVersions(): Promise<Record<string, number>> {
+        return hydrateAllData(true).then(({ versions }) => versions);
+    },
+
+    importData(data: Record<string, unknown>, expectedVersions: Record<string, number>): Promise<void> {
         return request('/api/data/import', {
             method: 'POST',
-            body: JSON.stringify(data),
+            body: JSON.stringify({ ...data, expectedVersions }),
         });
     },
 
