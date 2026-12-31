@@ -6,8 +6,9 @@ import { PREFERRED_API_PORT, PREFERRED_FRONTEND_PORT } from './server/portUtils.
 import { patchDevRuntime, readDevRuntime } from './server/devRuntime.ts';
 
 const host = process.env.TAURI_DEV_HOST;
+const useDevHttps = !host && process.env.BSMS_HTTPS !== 'false';
 
-function devRuntimePlugin(): Plugin {
+function devRuntimePlugin(frontendHttps: boolean): Plugin {
     return {
         name: 'bsms-dev-runtime',
         configureServer(server) {
@@ -16,7 +17,7 @@ function devRuntimePlugin(): Plugin {
                 const port = typeof addr === 'object' && addr ? addr.port : undefined;
                 if (port) {
                     try {
-                        patchDevRuntime({ frontendPort: port });
+                        patchDevRuntime({ frontendPort: port, frontendHttps });
                     } catch { /* non-fatal */ }
                 }
             });
@@ -61,7 +62,8 @@ export default defineConfig(({ command }) => {
       envPrefix: ['VITE_', 'TAURI_ENV_'],
       plugins: [
         react(),
-        ...(host ? [] : [basicSsl(), devRuntimePlugin()]),
+        ...(useDevHttps ? [basicSsl()] : []),
+        devRuntimePlugin(useDevHttps),
       ],
       resolve: {
         alias: {

@@ -16,7 +16,7 @@ import type { SecretStore } from './services/secretStore.js';
 import type { DnsLookupFn } from './security/urlValidation.js';
 import type { GspTransportFn } from './services/gsp/index.js';
 import { PREFERRED_API_PORT } from './portUtils.js';
-import { getDevFrontendPort } from './devRuntime.js';
+import { getDevFrontendPort, resolveHttpsAvailable } from './devRuntime.js';
 
 export interface CreateAppOptions {
     db?: DbStore;
@@ -189,7 +189,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.get('/api/network-info', auth.authMiddleware, (_req, res) => {
         const listeningPort = getListeningPort();
         const frontendPort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
-        const httpsAvailable = getServerUsesHttps() || !isServingBuiltFrontend;
+        const httpsAvailable = resolveHttpsAvailable({ isServingBuiltFrontend, serverUsesHttps: getServerUsesHttps() });
         res.json({
             lanHosts: getLanAddresses(),
             apiPort: listeningPort,
