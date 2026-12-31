@@ -1,5 +1,6 @@
 import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
-import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.ts';
+import { DEFAULT_BATTERY_HSN, calculateGSTSplit, roundPaise } from '../indianGST.ts';
+import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.ts';
 
 export type AgingBucket = {
     count: number;
@@ -122,7 +123,7 @@ export function computeHsnSummary(
     const hsnMap: Record<string, HsnSummaryRow> = {};
 
     transactions
-        .filter(t => (t.status === 'Paid' || t.status === 'Due') && t.type !== 'Return')
+        .filter(t => isFinalizedSaleTransaction(t) && t.type !== 'Return')
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback) return;
@@ -180,6 +181,7 @@ export function computeProfitLoss(
     let cogs = 0;
 
     transactions.forEach(t => {
+        if (isNonSaleTransaction(t)) return;
         if (t.type === 'Return') {
             // Track returns on the SAME ex-tax basis as revenue so
             // netRevenue reconciles; COGS reversal nets the original sale.
@@ -191,7 +193,6 @@ export function computeProfitLoss(
             });
             return;
         }
-        if (t.status === 'Quotation') return;
 
         revenue += t.total - t.taxAmount;
         t.items.forEach(item => {
@@ -205,6 +206,9 @@ export function computeProfitLoss(
     expenses.forEach(e => {
         expenseByCategory[e.category] = (expenseByCategory[e.category] || 0) + e.amount;
     });
+    for (const category of Object.keys(expenseByCategory)) {
+        expenseByCategory[category] = roundPaise(expenseByCategory[category]);
+    }
     const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
     // A credit note must REDUCE revenue — previously `netRevenue` ignored it,
     // so returns inflated profit twice (revenue kept + COGS reversed).
@@ -212,13 +216,13 @@ export function computeProfitLoss(
     const grossProfit = netRevenue - cogs;
 
     return {
-        revenue,
-        returns,
-        netRevenue,
-        cogs,
-        grossProfit,
-        expenses: totalExpenses,
-        netProfit: grossProfit - totalExpenses,
+        revenue: roundPaise(revenue),
+        returns: roundPaise(returns),
+        netRevenue: roundPaise(netRevenue),
+        cogs: roundPaise(cogs),
+        grossProfit: roundPaise(grossProfit),
+        expenses: roundPaise(totalExpenses),
+        netProfit: roundPaise(grossProfit - totalExpenses),
         expenseByCategory,
     };
 }
@@ -241,7 +245,7 @@ export function computeInventoryTurnover(
     const stockByProduct: Record<string, number> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation')
+        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -286,7 +290,7 @@ export function computeSlowMovingStock(
     const lastSaleByProduct: Record<string, string> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation')
+        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -360,7 +364,7 @@ export function computeSalesByCategory(transactions: Transaction[]): SalesCatego
     const map: Record<string, { count: number; revenue: number }> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && t.status !== 'Quotation')
+        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
         .forEach(t => {
             const cat = t.saleCategory || 'Uncategorized';
             if (!map[cat]) map[cat] = { count: 0, revenue: 0 };

@@ -4,11 +4,12 @@ import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { Transaction } from '../types.ts';
-import { IconDownload, IconCalendar } from './icons.tsx';
+import { IconDownload, IconCalendar, IconAlertTriangle } from './icons.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { DEFAULT_BATTERY_HSN } from '../indianGST.ts';
 import {
     computeReceivablesAging,
@@ -19,7 +20,7 @@ import {
     computeSlowMovingStock,
     computeSalesByCategory,
 } from '../utils/reports.ts';
-import { filterByDateRange, getReportDateRange, type ReportPeriod } from '../utils/reportPeriods.ts';
+import { filterByDateRange, getReportDateRange, toDateKey, type ReportPeriod } from '../utils/reportPeriods.ts';
 import { consumeReportsFilterRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { computeDayBook } from '../utils/periodSummary.ts';
@@ -27,6 +28,7 @@ import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { DailyCloseSection } from './DailyCloseSection.tsx';
 import { WeeklySummarySection, AnnualSummarySection, MonthlyYearlyCloseSection } from './MonthlyYearlyCloseSection.tsx';
 import { computeGstr3b, exportProfitLossCsv, exportAgingCsv, exportGstr3bCsv } from '../utils/gstReports.ts';
+import { findLegacyRegimeMismatches } from '../utils/gstCompliance.ts';
 import {
     computeMonthlySales,
     computeSeasonalYoY,
@@ -48,11 +50,13 @@ const ReportMetric: React.FC<{ label: string; value: string; subvalue?: string; 
 
 export const ReportsPage: React.FC = () => {
     const { addToast } = useToast();
-    const { transactions, expenses, inventory, purchases } = useAppData();
+    const { transactions, expenses, inventory, purchases, paymentVouchers } = useAppData();
     const { productTypes, suppliers } = useMasterData();
     const { defaultFirm, config } = useConfig();
+    const { t, subtitle, isSimpleMode } = useTerminology();
     const [filter, setFilter] = useState<FilterPeriod>('last7');
     const [firmFilter, setFirmFilter] = useState<string>('all');
+    const [showLegacyMismatchList, setShowLegacyMismatchList] = useState(false);
 
     const applyReportsFilterIntent = useCallback(() => {
         const request = consumeReportsFilterRequest();
@@ -137,15 +141,15 @@ export const ReportsPage: React.FC = () => {
     }, [filteredTransactions, filteredExpenses]);
 
     const dayBook = useMemo(() => {
-        const todayStr = new Date().toISOString().split('T')[0];
-        const book = computeDayBook(transactions, expenses, todayStr, firmFilter);
+        const todayStr = toDateKey(new Date());
+        const book = computeDayBook(transactions, expenses, todayStr, firmFilter, paymentVouchers, purchases);
         return {
             cashIn: book.cashIn,
             upiIn: book.upiIn,
             cardIn: book.cardIn,
             expenseOut: book.totalExpenses,
         };
-    }, [transactions, expenses, firmFilter]);
+    }, [transactions, expenses, firmFilter, paymentVouchers, purchases]);
 
 
     const customerReport = useMemo(() => {
@@ -235,6 +239,11 @@ export const ReportsPage: React.FC = () => {
     const gstr3b = useMemo(
         () => computeGstr3b(filteredTransactions, firmPurchases),
         [filteredTransactions, firmPurchases]
+    );
+
+    const legacyRegimeMismatches = useMemo(
+        () => findLegacyRegimeMismatches(allFirmTransactions, config.firms),
+        [allFirmTransactions, config.firms]
     );
 
     // Receivables Aging Analysis (legacy alias)
@@ -471,11 +480,11 @@ export const ReportsPage: React.FC = () => {
                     </select>
                     <div className="page-toolbar-actions">
                         <div className="btn-group">
-                            <button type="button" onClick={handleGSTR1Export} className="btn-secondary text-sm">
-                                <IconDownload className="h-4 w-4" /> GSTR-1
+                            <button type="button" onClick={handleGSTR1Export} className="btn-secondary text-sm" title={subtitle('gstr1Button')}>
+                                <IconDownload className="h-4 w-4" /> {t('gstr1Button')}
                             </button>
-                            <button type="button" onClick={handleGSTR3BExport} className="btn-secondary text-sm">
-                                <IconDownload className="h-4 w-4" /> GSTR-3B
+                            <button type="button" onClick={handleGSTR3BExport} className="btn-secondary text-sm" title={subtitle('gstr3bButton')}>
+                                <IconDownload className="h-4 w-4" /> {t('gstr3bButton')}
                             </button>
                         </div>
                         <button type="button" onClick={handleExport} className="btn-secondary text-sm">
@@ -485,6 +494,72 @@ export const ReportsPage: React.FC = () => {
                 </div>
                 <PeriodFilterBar value={filter} onChange={setFilter} fullWidth />
             </PageHeader>
+
+            {legacyRegimeMismatches.length > 0 && (
+                <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-sm space-y-3" role="alert">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5">
+                            <IconAlertTriangle className="h-5 w-5 text-amber-500 flex-shrink-0 mt-0.5" />
+                            <div>
+                                <p className="font-bold text-text-primary">
+                                    GST Compliance Audit: {legacyRegimeMismatches.length} legacy transaction{legacyRegimeMismatches.length === 1 ? ' conflicts' : 's conflict'} with firm tax regime
+                                </p>
+                                <p className="text-xs text-text-secondary mt-0.5">
+                                    These historical records have a stored tax regime that differs from their firm&apos;s GST registration. Review them before filing GSTR-1 or CMP-08 (records are not auto-modified).
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setShowLegacyMismatchList(prev => !prev)}
+                            className="btn-secondary btn-sm whitespace-nowrap"
+                        >
+                            {showLegacyMismatchList ? 'Hide details' : `Review ${legacyRegimeMismatches.length} record${legacyRegimeMismatches.length === 1 ? '' : 's'}`}
+                        </button>
+                    </div>
+
+                    {showLegacyMismatchList && (
+                        <div className="overflow-x-auto rounded-lg border border-border-color bg-bg-secondary">
+                            <table className="w-full text-xs text-left">
+                                <thead className="bg-bg-tertiary text-text-muted uppercase">
+                                    <tr>
+                                        <th className="px-3 py-2">Invoice / ID</th>
+                                        <th className="px-3 py-2">Date</th>
+                                        <th className="px-3 py-2">Customer</th>
+                                        <th className="px-3 py-2">Firm</th>
+                                        <th className="px-3 py-2">Stored Regime</th>
+                                        <th className="px-3 py-2">Firm Regime</th>
+                                        <th className="px-3 py-2 text-right">Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-border-color">
+                                    {legacyRegimeMismatches.map(({ transaction, firm, transactionRegime, firmRegime }) => (
+                                        <tr key={transaction.id}>
+                                            <td className="px-3 py-2 font-mono font-semibold text-text-primary">
+                                                {transaction.invoiceNumber || transaction.id}
+                                            </td>
+                                            <td className="px-3 py-2 text-text-secondary">
+                                                {new Date(transaction.date).toLocaleDateString('en-IN')}
+                                            </td>
+                                            <td className="px-3 py-2 text-text-primary">{transaction.customerName}</td>
+                                            <td className="px-3 py-2 text-text-secondary">{firm.shopDetails.name}</td>
+                                            <td className="px-3 py-2">
+                                                <span className="badge badge-red">{transactionRegime}</span>
+                                            </td>
+                                            <td className="px-3 py-2">
+                                                <span className="badge badge-blue">{firmRegime}</span>
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-medium text-text-primary">
+                                                {firm.financials.currencySymbol || currencySymbol}{transaction.total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            )}
 
             <DailyCloseSection firmFilter={firmFilter} />
 
@@ -539,7 +614,7 @@ export const ReportsPage: React.FC = () => {
             <div className="card-section-padded">
                 <h3 className="text-lg font-bold text-text-primary mb-4">Profit & Loss Summary</h3>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.grossProfit.toLocaleString('en-IN')}`} subvalue="(Net Revenue - COGS)" colorClass="text-yellow-500" />
+                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.grossProfit.toLocaleString('en-IN')}`} subvalue={t('grossProfitSubvalue')} colorClass="text-yellow-500" />
                     <ReportMetric label="Total Expenses" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.totalExpenses.toLocaleString('en-IN')}`} colorClass="text-red-500" />
                     <ReportMetric label="Net Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.netProfit.toLocaleString('en-IN')}`} colorClass="text-green-500" />
                 </div>
@@ -622,7 +697,7 @@ export const ReportsPage: React.FC = () => {
                         </div>
                     )}
                     <div className="flex justify-between py-2 border-b border-border-color">
-                        <span className="text-text-secondary">Cost of Goods Sold</span>
+                        <span className="text-text-secondary">{t('costOfGoodsSold')}</span>
                         <span className="font-semibold text-red-500">-{currencySymbol}{profitLoss.cogs.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between py-2 border-b border-border-color font-bold">
@@ -644,14 +719,17 @@ export const ReportsPage: React.FC = () => {
 
             {/* GSTR-3B Summary */}
             <div className="card-section-padded">
-                <div className="flex justify-between items-center mb-4">
-                    <h3 className="text-lg font-bold text-text-primary">GSTR-3B Summary</h3>
+                <div className="flex justify-between items-start gap-2 mb-4">
+                    <div>
+                        <h3 className="text-lg font-bold text-text-primary">{t('gstr3bHeading')}</h3>
+                        <p className="text-xs text-text-muted mt-0.5">{subtitle('gstr3bHeading')}</p>
+                    </div>
                     <button onClick={handleGSTR3BExport} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                     <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
                     <ReportMetric label="Outward Tax" value={`${currencySymbol}${gstr3b.outwardTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-blue-600" />
-                    <ReportMetric label="Input Tax Credit" value={`${currencySymbol}${gstr3b.inputTaxCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-green-600" />
+                    <ReportMetric label={t('inputTaxCredit')} value={`${currencySymbol}${gstr3b.inputTaxCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subvalue={isSimpleMode ? subtitle('inputTaxCredit') : undefined} colorClass="text-green-600" />
                     <ReportMetric label="Net Tax Payable" value={`${currencySymbol}${gstr3b.netTaxPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-red-600" />
                 </div>
                 <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-text-muted">
@@ -663,8 +741,11 @@ export const ReportsPage: React.FC = () => {
 
             {/* GSTR-1 HSN Summary (on-screen) */}
             <div className="card-section-padded">
-                <div className="flex justify-between items-center mb-4">
-                    <h3 className="text-lg font-bold text-text-primary">GSTR-1 HSN-wise Summary</h3>
+                <div className="flex justify-between items-start gap-2 mb-4">
+                    <div>
+                        <h3 className="text-lg font-bold text-text-primary">{t('gstr1HsnHeading')}</h3>
+                        <p className="text-xs text-text-muted mt-0.5">{subtitle('gstr1HsnHeading')}</p>
+                    </div>
                     <button onClick={handleGSTR1Export} className="text-sm text-blue-600 hover:underline font-medium">Export CSV →</button>
                 </div>
                 {hsnSummary.length > 0 ? (
@@ -672,7 +753,7 @@ export const ReportsPage: React.FC = () => {
                         <table className="data-table">
                             <thead>
                                 <tr>
-                                    <th scope="col">HSN</th>
+                                    <th scope="col">{t('hsnColumn')}</th>
                                     <th scope="col">Description</th>
                                     <th scope="col" className="text-right">Qty</th>
                                     <th scope="col" className="text-right">Taxable Value</th>
@@ -837,11 +918,11 @@ export const ReportsPage: React.FC = () => {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                     <ReportMetric label="30-Day Forecast" value={`${currencySymbol}${forecast30Total.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`} subvalue="Simple moving avg" colorClass="text-blue-600" />
                     <ReportMetric label="90-Day Forecast" value={`${currencySymbol}${forecast90Total.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`} subvalue="Simple moving avg" colorClass="text-indigo-600" />
-                    <ReportMetric label="Months Tracked" value={String(monthlySales.length)} subvalue="MoM trend available" />
+                    <ReportMetric label="Months Tracked" value={String(monthlySales.length)} subvalue={t('momTrendAvailable')} />
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <div>
-                        <h4 className="font-semibold text-text-primary mb-2 text-sm">Monthly Revenue (MoM)</h4>
+                        <h4 className="font-semibold text-text-primary mb-2 text-sm">{t('monthlyRevenueMom')}</h4>
                         {monthlySales.length > 0 ? (
                             <ResponsiveContainer width="100%" height={220}>
                                 <BarChart data={monthlySales.slice(-12)}>
@@ -855,12 +936,12 @@ export const ReportsPage: React.FC = () => {
                         ) : <p className="text-text-muted text-sm">Not enough sales data.</p>}
                         {momGrowth.filter(m => m.growth !== null).slice(-3).map(m => (
                             <p key={m.month} className="text-xs text-text-muted mt-1">
-                                {m.month}: {m.growth! >= 0 ? '+' : ''}{m.growth!.toFixed(1)}% MoM
+                                {m.month}: {m.growth! >= 0 ? '+' : ''}{m.growth!.toFixed(1)}% {t('momSuffix')}
                             </p>
                         ))}
                     </div>
                     <div>
-                        <h4 className="font-semibold text-text-primary mb-2 text-sm">Seasonal YoY Comparison</h4>
+                        <h4 className="font-semibold text-text-primary mb-2 text-sm">{t('seasonalYoY')}</h4>
                         <ResponsiveContainer width="100%" height={220}>
                             <BarChart data={seasonalYoY}>
                                 <CartesianGrid strokeDasharray="3 3" />

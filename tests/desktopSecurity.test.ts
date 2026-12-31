@@ -71,7 +71,9 @@ async function startTestServer(extraEnv: Record<string, string | undefined>): Pr
     const child = spawn(process.execPath, ['dist-server/index.mjs'], {
         cwd: process.cwd(),
         env: env as NodeJS.ProcessEnv,
-        stdio: ['ignore', logFd, logFd],
+        // Keep stdin open like Tauri's Stdio::piped() so desktop-managed
+        // STDIN_EOF graceful shutdown does not terminate the server immediately.
+        stdio: ['pipe', logFd, logFd],
     });
 
     await waitForHealth(baseUrl, child, logPath);
@@ -86,6 +88,7 @@ async function stopTestServer(srv: StartedServer | null): Promise<void> {
             return;
         }
         srv.child.once('exit', () => resolve());
+        try { srv.child.stdin?.end(); } catch { /* already closed */ }
         srv.child.kill('SIGTERM');
         setTimeout(() => {
             try { srv.child.kill('SIGKILL'); } catch { /* already gone */ }

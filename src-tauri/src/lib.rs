@@ -1,6 +1,6 @@
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -22,7 +22,11 @@ fn node_executable() -> PathBuf {
     // saledge-node so a deb install can never shadow a system `node`.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sidecar = dir.join(if cfg!(windows) { "saledge-node.exe" } else { "saledge-node" });
+            let sidecar = dir.join(if cfg!(windows) {
+                "saledge-node.exe"
+            } else {
+                "saledge-node"
+            });
             if sidecar.is_file() {
                 return sidecar;
             }
@@ -117,12 +121,9 @@ fn port_in_use(port: u16) -> bool {
 }
 
 fn find_available_port() -> Result<u16, String> {
-    let listener =
-        TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Failed to find an open port: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .port();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to find an open port: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     Ok(port)
 }
 
@@ -183,11 +184,11 @@ fn generate_instance_token() -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let pid = std::process::id();
-        for chunk in bytes.chunks_exact_mut(8) {
+        for chunk in bytes.as_chunks_mut::<8>().0 {
             let mut hasher = RandomState::new().build_hasher();
             hasher.write_u128(now);
             hasher.write_u32(pid);
-            chunk.copy_from_slice(&hasher.finish().to_ne_bytes());
+            *chunk = hasher.finish().to_ne_bytes();
         }
     }
     let mut token = String::with_capacity(bytes.len() * 2);
@@ -211,9 +212,8 @@ fn check_api_health(port: u16, expected_token: &str) -> bool {
 
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let request = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let request =
+        format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -243,6 +243,33 @@ fn check_api_health(port: u16, expected_token: &str) -> bool {
 
 const MIN_NODE_MAJOR: u32 = 18;
 
+fn parse_node_major(version: &str) -> Option<u32> {
+    version
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+        .filter(|segment| !segment.is_empty())?
+        .parse()
+        .ok()
+}
+
+fn validate_node_version(version: &str) -> Result<u32, String> {
+    let trimmed = version.trim();
+    let major = parse_node_major(trimmed).unwrap_or(0);
+    if major < MIN_NODE_MAJOR {
+        let hint = if cfg!(target_os = "macos") {
+            "Upgrade with: brew upgrade node"
+        } else {
+            "Upgrade Node.js from https://nodejs.org"
+        };
+        return Err(format!(
+            "SalEdge needs Node.js {MIN_NODE_MAJOR}+ but found {trimmed}. {hint}"
+        ));
+    }
+    Ok(major)
+}
+
 /// Probe `node --version` BEFORE spawning so users get an actionable dialog
 /// instead of a cryptic NODE_MODULE_VERSION crash from an ABI-matched bundle.
 fn ensure_node_runtime() -> Result<PathBuf, String> {
@@ -255,24 +282,8 @@ fn ensure_node_runtime() -> Result<PathBuf, String> {
     if !output.status.success() {
         return Err("Node.js exists but could not be executed.".to_string());
     }
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let major: u32 = version
-        .trim_start_matches('v')
-        .split('.')
-        .next()
-        .unwrap_or("0")
-        .parse()
-        .unwrap_or(0);
-    if major < MIN_NODE_MAJOR {
-        let hint = if cfg!(target_os = "macos") {
-            "Upgrade with: brew upgrade node"
-        } else {
-            "Upgrade Node.js from https://nodejs.org"
-        };
-        return Err(format!(
-            "SalEdge needs Node.js {MIN_NODE_MAJOR}+ but found {version}. {hint}"
-        ));
-    }
+    let version = String::from_utf8_lossy(&output.stdout);
+    validate_node_version(&version)?;
     Ok(exe)
 }
 
@@ -295,7 +306,11 @@ fn spawn_api_server(
 
     let mut command = if cfg!(debug_assertions) {
         let mut cmd = Command::new("bun");
-        cmd.args(["x", "tsx", server_entry.to_str().unwrap_or("server/index.ts")]);
+        cmd.args([
+            "x",
+            "tsx",
+            server_entry.to_str().unwrap_or("server/index.ts"),
+        ]);
         cmd
     } else {
         let mut cmd = Command::new(node_exe);
@@ -308,6 +323,9 @@ fn spawn_api_server(
     // is redirected out of the signed .app bundle into the user's app-data dir.
     command
         .current_dir(&cwd)
+        // Keep stdin piped so closing it signals a cross-platform graceful
+        // shutdown (including Windows, where SIGTERM is unavailable).
+        .stdin(Stdio::piped())
         .env("PATH", augmented_path())
         .env("PORT", port.to_string())
         .env("BSMS_HOST", "127.0.0.1")
@@ -317,32 +335,50 @@ fn spawn_api_server(
         // app-data dir; without this it (correctly) refuses to start.
         .env("BSMS_DESKTOP_MANAGED", "true")
         .env("BSMS_DATA_DIR", data_dir.to_string_lossy().into_owned())
-        .env(
-            "DATABASE_PATH",
-            db_path.to_string_lossy().into_owned(),
-        );
+        .env("DATABASE_PATH", db_path.to_string_lossy().into_owned());
 
-    command.spawn().map_err(|e| {
-        format!(
-            "Failed to start API server (is Node.js installed?): {e}"
-        )
-    })
+    command
+        .spawn()
+        .map_err(|e| format!("Failed to start API server (is Node.js installed?): {e}"))
 }
 
-fn wait_for_api_server(port: u16, instance_token: &str) -> Result<(), String> {
-    // 120 x 500ms = 60s: first launch on Windows can spend tens of seconds in
-    // antivirus scans over the bundled node_modules before Node even binds.
-    for _ in 0..120 {
+fn wait_for_api_server_with_retries(
+    port: u16,
+    instance_token: &str,
+    child: &mut Child,
+    max_attempts: usize,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    for _ in 0..max_attempts {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "API server exited unexpectedly with status {status} before becoming ready on port {port}."
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(format!(
+                    "Failed to check API server process status on port {port}: {e}"
+                ));
+            }
+        }
         if check_api_health(port, instance_token) {
             thread::sleep(Duration::from_millis(300));
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(500));
+        thread::sleep(poll_interval);
     }
     Err(format!(
         "API server did not start on port {port} within 60 seconds. {}",
         node_install_hint()
     ))
+}
+
+fn wait_for_api_server(port: u16, instance_token: &str, child: &mut Child) -> Result<(), String> {
+    // 120 x 500ms = 60s: first launch on Windows can spend tens of seconds in
+    // antivirus scans over the bundled node_modules before Node even binds.
+    wait_for_api_server_with_retries(port, instance_token, child, 120, Duration::from_millis(500))
 }
 
 fn open_main_window(handle: &tauri::AppHandle, port: u16) -> Result<(), String> {
@@ -370,22 +406,31 @@ fn stop_api_server(handle: &tauri::AppHandle) {
     }
 }
 
-/// SIGTERM first (lets the Express shutdown hook run its final backup and WAL
-/// checkpoint), then SIGKILL if it refuses to die within the grace period.
+/// Close stdin (cross-platform EOF signal for desktop-managed Express) and send
+/// SIGTERM on Unix so the shutdown hook runs its final backup and WAL
+/// checkpoint, then fall back to SIGKILL / TerminateProcess if it refuses to
+/// exit within the grace period.
 fn terminate_gracefully(child: &mut Child) {
+    terminate_gracefully_with_timeout(child, 40, Duration::from_millis(100));
+}
+
+fn terminate_gracefully_with_timeout(child: &mut Child, max_polls: usize, poll_interval: Duration) {
+    drop(child.stdin.take());
+
     #[cfg(unix)]
     {
         let pid = child.id() as i32;
-        if libc_kill_term(pid) {
-            for _ in 0..40 {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) => thread::sleep(Duration::from_millis(100)),
-                    Err(_) => break,
-                }
-            }
+        let _ = libc_kill_term(pid);
+    }
+
+    for _ in 0..max_polls {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(poll_interval),
+            Err(_) => break,
         }
     }
+
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -417,12 +462,14 @@ pub fn run() {
                 let startup = (|| -> Result<u16, String> {
                     let port = resolve_api_port()?;
                     let instance_token = generate_instance_token();
-                    let child = spawn_api_server(&handle, port, &instance_token)?;
-                    // Register the child IMMEDIATELY so any failure path below
-                    // can still terminate it — previously a failed health wait
-                    // orphaned the Node process holding the preferred port.
+                    let mut child = spawn_api_server(&handle, port, &instance_token)?;
+                    if let Err(err) = wait_for_api_server(port, &instance_token, &mut child) {
+                        terminate_gracefully(&mut child);
+                        return Err(err);
+                    }
+                    // Register the child so open_main_window failures and
+                    // RunEvent::Exit terminate it cleanly.
                     app.manage(ServerProcess(Mutex::new(Some(child))));
-                    wait_for_api_server(port, &instance_token)?;
                     open_main_window(&handle, port)?;
                     Ok(port)
                 })();
@@ -476,6 +523,7 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    use std::time::Instant;
 
     fn spawn_mock_health_server(body: String) -> (u16, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock health listener");
@@ -553,5 +601,94 @@ mod tests {
         assert_eq!(second.len(), 64);
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn wait_for_api_server_detects_early_child_exit() {
+        let free_port = find_available_port().expect("find free port");
+        #[cfg(unix)]
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 42"])
+            .spawn()
+            .expect("spawn exiting child");
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit 42"])
+            .spawn()
+            .expect("spawn exiting child");
+
+        let start = Instant::now();
+        let err = wait_for_api_server_with_retries(
+            free_port,
+            "expected-token",
+            &mut child,
+            50,
+            Duration::from_millis(50),
+        )
+        .expect_err("expected error on early child exit");
+
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "early exit should fail fast, took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("exited unexpectedly") && err.contains("42"),
+            "unexpected error message: {err}"
+        );
+    }
+
+    #[test]
+    fn terminate_gracefully_closes_stdin_and_exits_cleanly() {
+        #[cfg(unix)]
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; cat >/dev/null; exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn stdin-waiting child");
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "more >nul"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn stdin-waiting child");
+
+        // Give the shell a moment to install the TERM trap and start reading stdin.
+        thread::sleep(Duration::from_millis(50));
+
+        let start = Instant::now();
+        terminate_gracefully_with_timeout(&mut child, 30, Duration::from_millis(50));
+        let elapsed = start.elapsed();
+
+        let status = child
+            .try_wait()
+            .expect("query child status")
+            .expect("child should have exited");
+        assert!(
+            status.success(),
+            "expected clean exit via stdin EOF, got {status}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "graceful shutdown should complete quickly, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn parse_and_validate_node_versions() {
+        assert_eq!(parse_node_major("v22.14.0"), Some(22));
+        assert_eq!(parse_node_major("v18.0.0\n"), Some(18));
+        assert_eq!(parse_node_major("20.11.1"), Some(20));
+        assert_eq!(parse_node_major(""), None);
+        assert_eq!(parse_node_major("not-a-version"), None);
+
+        assert_eq!(validate_node_version("v22.14.0"), Ok(22));
+        assert_eq!(validate_node_version("v18.0.0"), Ok(18));
+        assert!(validate_node_version("v16.20.2").is_err());
+        assert!(validate_node_version("invalid").is_err());
     }
 }

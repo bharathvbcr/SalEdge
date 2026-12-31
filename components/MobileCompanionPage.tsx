@@ -610,7 +610,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             const inv = inventory.find(i => i.id === q.inventoryItemId);
             if (inv && inv.stock > 0) subtotal += inv.mrp;
         }
-        const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
+        const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
         const total = subtotal;
         // Per-item HSN rates so mixed-brand carts are taxed correctly.
@@ -670,7 +670,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
 
         const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-        const taxRegime = activeFirm?.financials.taxRegime ?? 'Composition';
+        const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
         const total = subtotal;
         // Per-item HSN rates + reconciled component split (matches desktop POS).
@@ -1044,7 +1044,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 {showSettings && (
                     <div className="mb-3 p-3 bg-bg-secondary rounded-lg border border-border-color space-y-2 text-sm">
                         <label className="flex items-center justify-between">
-                            <span>Continuous scan (Sale/Count/Add/Bill)</span>
+                            <span>Continuous scan (Sale/Count/Add/Vendor Bill)</span>
                             <input type="checkbox" checked={prefs.continuousScan} onChange={e => updatePrefs({ continuousScan: e.target.checked })} />
                         </label>
                         <label className="flex items-center justify-between">
@@ -1060,7 +1060,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
                     <ModeTab label="Scan" active={mode === 'scan'} onClick={() => switchMode('scan')} />
                     <ModeTab label="Sale" active={mode === 'sale'} onClick={() => switchMode('sale')} badge={saleQueue.length} />
-                    <ModeTab label="Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
+                    <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
                     <ModeTab label="Warranty" active={mode === 'warranty'} onClick={() => switchMode('warranty')} />
                     <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={addSessionCount || undefined} />
                     <ModeTab label="Count" active={mode === 'count'} onClick={() => switchMode('count')} badge={countRows.length} />
