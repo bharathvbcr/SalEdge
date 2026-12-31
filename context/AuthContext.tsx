@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useState, ReactNode, useEffect, useCallback } from 'react';
 import { UserRole } from '../types.ts';
-import { api, ApiUser, clearToken, getToken, setToken, UNAUTHORIZED_EVENT } from '../utils/api.ts';
+import { api, ApiError, ApiUser, clearToken, getToken, setToken, UNAUTHORIZED_EVENT } from '../utils/api.ts';
 import { TEST_LOGIN_ENABLED, getAutoLoginAccount } from '../utils/testLogin.ts';
+import { clearAiChatDraft } from '../utils/offlineDraftStore.ts';
+import { clearUserOutbox, setOutboxActiveUser } from '../utils/offlineOutbox.ts';
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -27,8 +29,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const [allowRegistration, setAllowRegistration] = useState(false);
     const [lastActivity, setLastActivity] = useState<number>(Date.now());
 
-    const logout = useCallback(() => {
+    useEffect(() => {
+        setOutboxActiveUser(user?.id ?? null);
+    }, [user?.id]);
+
+    const endSession = useCallback((discardOutbox: boolean) => {
+        const currentUserId = user?.id ?? null;
         clearToken();
+        setOutboxActiveUser(null);
+        clearAiChatDraft();
+        if (discardOutbox && currentUserId !== null) {
+            void clearUserOutbox(currentUserId).catch(() => { /* storage unavailable */ });
+        }
         // Queues/intents live in sessionStorage keyed only by tab — on a shared
         // phone they would leak the previous user's scans into the next session.
         try {
@@ -40,7 +52,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             stale.forEach(k => sessionStorage.removeItem(k));
         } catch { /* storage unavailable */ }
         setUser(null);
-    }, []);
+    }, [user?.id]);
+
+    const logout = useCallback(() => endSession(true), [endSession]);
 
     const updateActivity = useCallback(() => {
         setLastActivity(Date.now());
@@ -72,7 +86,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 setUser(me);
                 setAllowRegistration(allow);
             })
-            .catch(() => clearToken())
+            .catch(err => {
+                // Only clear the stored token when the server explicitly rejects it.
+                // On a transient server outage during reload, keeping the token lets
+                // a subsequent reload resume seamlessly once the server comes back.
+                if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+                    clearToken();
+                }
+            })
             .finally(() => setIsLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -82,13 +103,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         const checkTimeout = () => {
             if (Date.now() - lastActivity > SESSION_TIMEOUT_MS) {
-                logout();
+                // Nobody chose to discard anything here: unsynced edits stay queued
+                // under this user id until the same user signs in again.
+                endSession(false);
             }
         };
 
         const interval = setInterval(checkTimeout, 60000);
         return () => clearInterval(interval);
-    }, [user, lastActivity, logout]);
+    }, [user, lastActivity, endSession]);
 
     useEffect(() => {
         if (!user) return;

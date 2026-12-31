@@ -9,6 +9,7 @@ export const STAFF_PAGES: readonly Page[] = [
     'Charging Services',
     'Customers',
     'Warranty',
+    'Support',
 ];
 
 export const ADMIN_ONLY_PAGES: readonly Page[] = [

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Page } from '../types.ts';
-import { IconDashboard, IconSales, IconInventory, IconCharging, IconSettings, IconCustomers, IconReceipt, IconShieldCheck, IconReports, IconShoppingBag, IconBuildingBank, IconChevronDown, IconScan, IconX } from './icons.tsx';
+import { IconDashboard, IconSales, IconInventory, IconCharging, IconSettings, IconCustomers, IconReceipt, IconShieldCheck, IconReports, IconShoppingBag, IconBuildingBank, IconChevronDown, IconScan, IconX, IconHelpCircle } from './icons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useNotifications } from '../context/NotificationContext.tsx';
+import { useOfflineOutbox } from '../context/OfflineOutboxContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { isPageAllowed } from '../utils/roleAccess.ts';
@@ -104,6 +105,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isSidebarOpen, setSidebarOpen,
     ariaLabel: 'Navigation menu',
     lockScroll: true,
   });
+  const { pendingCount: outboxCount } = useOfflineOutbox();
 
   const { lowStockCount, overdueCount } = useMemo(() => {
     const lowStock = productTypes.filter(pt => {
@@ -206,6 +208,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isSidebarOpen, setSidebarOpen,
           )}
 
           <div className="mt-auto pt-4 border-t border-border-color space-y-1">
+            <NavLink
+              icon={<IconHelpCircle />}
+              label="Support & Diagnostics"
+              isActive={activePage === 'Support'}
+              onClick={() => handleNavSafe('Support')}
+              badge={outboxCount}
+            />
             {isAdmin && (
               <NavLink icon={<IconSettings />} label="Settings" isActive={activePage === 'Settings'} onClick={() => handleNavSafe('Settings')} />
             )}
