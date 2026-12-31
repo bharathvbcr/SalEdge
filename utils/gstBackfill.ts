@@ -1,6 +1,6 @@
-import { Firm, LineTaxBreakdown, ProductType, Transaction, TransactionTaxBucket } from '../types.ts';
-import { DEFAULT_BATTERY_HSN, getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.ts';
-import { aggregateTaxBuckets, computeReconciledLineBreakdowns, LineAllocationInput } from './salePricing.ts';
+import { Firm, LineTaxBreakdown, ProductType, Transaction, TransactionTaxBucket } from '../types.js';
+import { DEFAULT_BATTERY_HSN, getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.js';
+import { aggregateTaxBuckets, computeReconciledLineBreakdowns, LineAllocationInput } from './salePricing.js';
 
 export interface ResolvedTransactionTaxLine {
     hsnCode: string;

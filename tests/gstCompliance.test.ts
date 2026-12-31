@@ -318,7 +318,7 @@ describe('server GST compliance handlers', () => {
             taxRegime: 'Composition',
             taxAmount: 0,
         });
-        const v1 = dbModule.putDataStrict('transactions', [legacyTx]);
+        const v1 = dbModule.putDataStrict('transactions', [legacyTx], 0);
         assert.equal(v1.ok, true);
 
         // Editing an unrelated field on the grandfathered legacy record MUST succeed.

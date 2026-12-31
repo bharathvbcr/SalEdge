@@ -88,6 +88,88 @@ describe('extractGstFromFinalMulti', () => {
         const r = extractGstFromFinalMulti(5000, 18, 'Composition', [{ rate: 28, net: 5000 }]);
         assert.equal(r.taxAmount, 0);
     });
+
+    it('pure 0% exempt cart yields zero tax even with a 28% firm fallback', () => {
+        const result = extractGstFromFinalMulti(5000, 28, 'Regular', [
+            { rate: 0, net: 5000 },
+        ]);
+        assert.equal(result.taxAmount, 0);
+        assert.equal(result.taxableAmount, 5000);
+        assert.deepEqual(result.perRateTax, []);
+    });
+
+    it('mixed 0% and 18% cart taxes only the 18% bucket', () => {
+        const result = extractGstFromFinalMulti(10000, 28, 'Regular', [
+            { rate: 0, net: 5000 },
+            { rate: 18, net: 5000 },
+        ]);
+        const expected18 = Math.round((5000 * 18 / 118) * 100) / 100; // 762.71
+        assert.equal(result.taxAmount, expected18);
+        assert.equal(result.taxableAmount, Math.round((10000 - expected18) * 100) / 100);
+        assert.equal(result.perRateTax.find(p => p.rate === 0)!.tax, 0);
+        assert.equal(result.perRateTax.find(p => p.rate === 18)!.tax, expected18);
+    });
+
+    it('three-slab 0% + 18% + 28% cart keeps 0% net in baseTotal without inflating allocationFactor', () => {
+        const result = extractGstFromFinalMulti(15000, 28, 'Regular', [
+            { rate: 0, net: 5000 },
+            { rate: 18, net: 5000 },
+            { rate: 28, net: 5000 },
+        ]);
+        const expected18 = Math.round((5000 * 18 / 118) * 100) / 100; // 762.71
+        const expected28 = Math.round((5000 * 28 / 128) * 100) / 100; // 1093.75
+        const expectedTotal = Math.round((expected18 + expected28) * 100) / 100; // 1856.46
+        assert.equal(result.taxAmount, expectedTotal);
+        assert.equal(result.taxableAmount, Math.round((15000 - expectedTotal) * 100) / 100);
+        assert.equal(result.perRateTax.find(p => p.rate === 0)!.tax, 0);
+        assert.equal(result.perRateTax.find(p => p.rate === 18)!.tax, expected18);
+        assert.equal(result.perRateTax.find(p => p.rate === 28)!.tax, expected28);
+    });
+
+    it('overall discount on a mixed exempt cart scales taxable and exempt buckets pro-rata', () => {
+        const result = extractGstFromFinalMulti(8000, 18, 'Regular', [
+            { rate: 0, net: 5000 },
+            { rate: 18, net: 5000 },
+        ]);
+        const k = 8000 / 10000;
+        const expected18 = Math.round((5000 * k * 18 / 118) * 100) / 100; // 610.17
+        assert.equal(result.taxAmount, expected18);
+        assert.equal(result.taxableAmount, Math.round((8000 - expected18) * 100) / 100);
+        assert.equal(result.perRateTax.find(p => p.rate === 0)!.tax, 0);
+        assert.equal(result.perRateTax.find(p => p.rate === 18)!.tax, expected18);
+    });
+
+    it('degenerate baseTotal === 0 with negative finalAmount preserves negative sign on both taxAmount and perRateTax', () => {
+        const result = extractGstFromFinalMulti(-1000, 28, 'Regular', [
+            { rate: 28, net: 5000 },
+            { rate: 18, net: -5000 },
+        ]);
+        assert.equal(result.taxAmount, -218.75);
+        assert.equal(result.taxableAmount, -781.25);
+        assert.deepEqual(result.perRateTax, [{ rate: 28, tax: -218.75 }]);
+        assert.equal(result.taxableAmount + result.taxAmount, -1000);
+    });
+
+    it('degenerate baseTotal === 0 with non-positive fallbackGstRate returns zero tax and empty perRateTax', () => {
+        const result = extractGstFromFinalMulti(-1000, 0, 'Regular', [
+            { rate: 28, net: 5000 },
+            { rate: 18, net: -5000 },
+        ]);
+        assert.equal(result.taxAmount, 0);
+        assert.equal(result.taxableAmount, -1000);
+        assert.deepEqual(result.perRateTax, []);
+    });
+
+    it('excludes negative and non-finite bucket rates', () => {
+        const result = extractGstFromFinalMulti(5000, 18, 'Regular', [
+            { rate: -5, net: 2000 },
+            { rate: Number.NaN, net: 2000 },
+            { rate: Number.POSITIVE_INFINITY, net: 1000 },
+        ]);
+        const legacy = extractGstFromFinal(5000, 18, 'Regular');
+        assert.equal(result.taxAmount, legacy.taxAmount);
+        assert.equal(result.taxableAmount, legacy.taxableAmount);
+    });
 });
 
 describe('computeSaleTotals end-to-end', () => {

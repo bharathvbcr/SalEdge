@@ -6,10 +6,10 @@ import { Transaction } from '../types.ts';
 import { EmptyState } from './EmptyState.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { SearchInput } from './SearchInput.tsx';
-import { IconBox, IconChevronUp, IconChevronDown, IconPrint, IconTrash } from './icons.tsx';
+import { IconBox, IconChevronUp, IconChevronDown, IconPrint, IconTrash, IconX } from './icons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { getEffectiveQuotationStatus } from '../utils/transactionStatus.ts';
+import { getEffectiveQuotationStatus, isQuotationTransaction } from '../utils/transactionStatus.ts';
 
 type SortKey = keyof Transaction;
 
@@ -17,6 +17,7 @@ interface TransactionsLogProps {
     transactions: Transaction[];
     onViewDetails: (transaction: Transaction) => void;
     onViewReceipt: (transaction: Transaction) => void;
+    onCancel?: (transaction: Transaction) => void;
     onDelete?: (transaction: Transaction) => void;
     onAddTransaction: () => void;
     searchQuery: string;
@@ -44,6 +45,7 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
     transactions,
     onViewDetails,
     onViewReceipt,
+    onCancel,
     onDelete,
     onAddTransaction,
     searchQuery,
@@ -138,16 +140,20 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                     <tbody>
                         {transactions.length > 0 ? transactions.map(t => {
                             const firm = config.firms.find(f => f.id === t.firmId);
+                            const isCancelled = t.status === 'Cancelled';
+                            const isQuotation = isQuotationTransaction(t);
                             const quoteStatus = logMode === 'quotations' ? getEffectiveQuotationStatus(t) : null;
                             const displayStatus = quoteStatus ?? t.status;
                             const statusBadgeClass = displayStatus === 'Paid' || displayStatus === 'Converted'
                                 ? 'badge-green'
                                 : displayStatus === 'Due' || displayStatus === 'Expired'
                                     ? 'badge-red'
-                                    : 'badge-yellow';
+                                    : displayStatus === 'Cancelled'
+                                        ? 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300'
+                                        : 'badge-yellow';
                             return (
-                                <tr key={t.id}>
-                                    <td className="font-mono font-medium text-text-primary text-xs">
+                                <tr key={t.id} className={isCancelled ? 'opacity-65 bg-bg-tertiary/40' : undefined}>
+                                    <td className={`font-mono font-medium text-text-primary text-xs ${isCancelled ? 'line-through' : ''}`}>
                                         <div>{t.invoiceNumber || t.id}</div>
                                         {logMode === 'quotations' && t.revisedFromTransactionId && (
                                             <div className="text-[10px] text-text-muted">Rev. of {t.revisedFromTransactionId}</div>
@@ -162,9 +168,14 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                             <span className="text-text-muted text-xs">—</span>
                                         )}
                                     </td>
-                                    <td className="text-right font-semibold text-text-primary whitespace-nowrap">{firm?.financials.currencySymbol || '₹'}{t.total.toFixed(2)}</td>
+                                    <td className={`text-right font-semibold text-text-primary whitespace-nowrap ${isCancelled ? 'line-through text-text-muted' : ''}`}>
+                                        {firm?.financials.currencySymbol || '₹'}{t.total.toFixed(2)}
+                                    </td>
                                     <td className="text-center">
-                                        <span className={`badge ${statusBadgeClass}`}>
+                                        <span
+                                            className={`badge ${statusBadgeClass}`}
+                                            title={isCancelled && t.cancelReason ? `Reason: ${t.cancelReason}` : undefined}
+                                        >
                                             {displayStatus}
                                         </span>
                                     </td>
@@ -189,13 +200,47 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                                     </button>
                                                 )}
                                             </div>
-                                        ) : t.eInvoiceIrn ? (
-                                            <span className="text-green-600 font-semibold" title={t.eInvoiceIrn}>IRN ✓</span>
-                                        ) : t.eWayBillNo ? (
-                                            <span className="text-purple-600 font-semibold">EWB ✓</span>
-                                        ) : (
-                                            <span className="text-text-muted">—</span>
-                                        )}
+                                        ) : (() => {
+                                            const hasLiveIrn = t.eInvoiceStatus === 'Generated' && Boolean(t.eInvoiceIrn);
+                                            const hasMockIrn = t.eInvoiceStatus === 'MockGenerated' && Boolean(t.eInvoiceIrn);
+                                            const hasLiveEwb = t.eWayBillStatus === 'Generated' && Boolean(t.eWayBillNo);
+                                            const hasMockEwb = t.eWayBillStatus === 'MockGenerated' && Boolean(t.eWayBillNo);
+
+                                            if (!hasLiveIrn && !hasMockIrn && !hasLiveEwb && !hasMockEwb) {
+                                                return <span className="text-text-muted">—</span>;
+                                            }
+
+                                            return (
+                                                <div className="flex items-center justify-center gap-1 flex-wrap">
+                                                    {hasLiveIrn && (
+                                                        <span className="text-green-600 font-semibold" title={`Live IRN: ${t.eInvoiceIrn}`}>
+                                                            IRN ✓
+                                                        </span>
+                                                    )}
+                                                    {hasMockIrn && (
+                                                        <span
+                                                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700"
+                                                            title={`Sandbox Mock IRN (not filed with IRP): ${t.eInvoiceIrn}`}
+                                                        >
+                                                            Mock IRN
+                                                        </span>
+                                                    )}
+                                                    {hasLiveEwb && (
+                                                        <span className="text-purple-600 font-semibold" title={`Live E-Way Bill: ${t.eWayBillNo}`}>
+                                                            EWB ✓
+                                                        </span>
+                                                    )}
+                                                    {hasMockEwb && (
+                                                        <span
+                                                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700"
+                                                            title={`Sandbox Mock E-Way Bill (not filed with portal): ${t.eWayBillNo}`}
+                                                        >
+                                                            Mock EWB
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
                                     </td>
                                     <td className="text-right">
                                         <div className="flex flex-wrap justify-end items-center gap-1">
@@ -223,7 +268,29 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                                     Revise
                                                 </button>
                                             )}
-                                            {userRole === 'admin' && onDelete && (
+                                            {!isQuotation && !isCancelled && onCancel && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onCancel(t)}
+                                                    title="Cancel Invoice"
+                                                    className="btn-icon !p-1.5 text-amber-600 hover:text-amber-700"
+                                                    aria-label="Cancel invoice"
+                                                >
+                                                    <IconX className="w-4 h-4" />
+                                                </button>
+                                            )}
+                                            {isQuotation && onDelete && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onDelete(t)}
+                                                    title="Delete Quotation"
+                                                    className="btn-icon !p-1.5 text-red-500 hover:text-red-700"
+                                                    aria-label="Delete quotation"
+                                                >
+                                                    <IconTrash className="w-4 h-4" />
+                                                </button>
+                                            )}
+                                            {!isQuotation && !isCancelled && !onCancel && userRole === 'admin' && onDelete && (
                                                 <button onClick={() => onDelete(t)} title="Delete" className="btn-icon !p-1.5 text-red-500 hover:text-red-700" aria-label="Delete transaction">
                                                     <IconTrash className="w-4 h-4" />
                                                 </button>

@@ -108,12 +108,12 @@ export const TERMINOLOGY_DICTIONARY = {
 
     // --- SettingsPage: Backups & Data Management ---
     backupSectionDesc: {
-        simple: 'Automatic server backups of your shop data (newest 10 kept).',
-        accounting: 'Server-side SQLite backups (kept in data/backups, newest 10). The server also snapshots before imports/resets and on shutdown.',
+        simple: 'Verified automatic and manual backups of your shop data with optional off-host copy and safe restore. API keys and e-invoicing credentials are intentionally excluded from backups and must be re-entered when restoring on a new machine.',
+        accounting: 'Integrity-verified SQLite backups with separate retention tiers (manual, scheduled, shutdown), optional off-host export, staged cold restore, and in-place pre-reset snapshots. API keys and GSP credentials are intentionally excluded from backups and must be re-entered when restoring on a new machine.',
     },
     backupTechnicalDetails: {
-        simple: 'Server database backups are saved automatically before imports, resets, and shutdowns.',
-        accounting: 'Server-side SQLite backups are kept in data/backups (newest 10) and snapshotted before imports, resets, and shutdown.',
+        simple: 'Server database backups are verified automatically and saved on schedule, before imports or resets, and on shutdown.',
+        accounting: 'Integrity-verified SQLite backups are stored in data/backups with per-tier retention caps, optional off-host export, and pre-reset snapshots.',
     },
     legacyBrowserStorageName: {
         simple: 'older browser data',

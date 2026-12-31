@@ -4,6 +4,7 @@ import type {
     ExpenseCategory,
     Page,
     PaymentMethod,
+    PaymentVoucher,
     Purchase,
     Supplier,
     Transaction,
@@ -18,6 +19,7 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
 ];
 
 const PAYMENT_METHODS: PaymentMethod[] = ['Cash', 'Card', 'UPI', 'Bank Transfer'];
+const VOUCHER_METHODS: PaymentVoucher['method'][] = ['Cash', 'Card', 'UPI', 'Bank Transfer', 'Cheque'];
 
 const EXAMPLE_UTTERANCES = [
     'Log ₹5000 rent expense in cash',
@@ -65,7 +67,7 @@ export function buildAiActionContext(
         allowedPages,
         expenseCategories: EXPENSE_CATEGORIES,
         paymentMethods: PAYMENT_METHODS,
-        voucherMethods: PAYMENT_METHODS,
+        voucherMethods: VOUCHER_METHODS,
         parties: [...supplierParties, ...buildCustomerParties(transactions)],
         cashBalance: balances.cashBalance,
         bankBalance: balances.bankBalance,

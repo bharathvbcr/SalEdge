@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { InventoryItem, Transaction, ProductType, HeldBill } from '../types.ts';
 import { IconX, IconPrint, IconClock, IconAlertTriangle } from './icons.tsx';
@@ -7,13 +9,13 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { inferSaleCategoryFromProduct, getCategorySectionLabels } from '../utils/saleCategory.ts';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, wouldExceedCreditLimit, makeCustomerId } from '../utils/customerPricing.ts';
-import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
+import { api } from '../utils/api.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
 import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
+import { validateInvoiceNumber } from '../utils/invoiceNumbering.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { clearSaleDraft, findHeldBillSerialConflicts, isValidHeldBill } from '../utils/saleDraft.ts';
 import { defaultValidUntilDate, isNonSaleTransaction } from '../utils/transactionStatus.ts';
-import { computeEditableMaxStock } from '../utils/quotationLifecycle.ts';
 import {
     computeSaleTotals,
     computeBaseBeforeOverallDiscount,
@@ -21,28 +23,32 @@ import {
     normalizeBreakdownForReturn,
     normalizeTaxBucketsForReturn,
 } from '../utils/salePricing.ts';
-import { getGstRateForHsn } from '../indianGST.ts';
+import { getGstRateForHsn, resolveGstMetadata } from '../indianGST.ts';
+import { restoreCartItemsFromTransaction } from '../utils/posGstMetadata.ts';
 import {
-    resolveSupplyStateCodes,
     validateTransactionGstCompliance,
     findAlternativeRegularFirm,
 } from '../utils/gstCompliance.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
-import { consumeSaleCustomerPrefill } from '../utils/pageActions.ts';
+import { consumeSaleCustomerPrefill, consumeProRataSalePrefill, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
+import { addDaysToDateKey, todayKeyLocal } from '../utils/localDate.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { MobileScanModal } from './MobileScanModal.tsx';
-import { Modal } from './Modal.tsx';
+import { Modal, ModalCloseButton } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { ModalCloseReason } from '../context/ModalManagerContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { CartItem, Payment, CustomerData, WizardStep, SaleTotals, PricingMode } from './sales/types.ts';
 import { SalesFormWizard } from './sales/SalesFormWizard.tsx';
-import { SalesFormCustomerSection } from './sales/SalesFormCustomerSection.tsx';
+import { SalesFormCustomerSection, InlineNewCustomerDraft } from './sales/SalesFormCustomerSection.tsx';
+import { findMatchingCustomer, normalizeCustomerPhone } from '../utils/customerMigration.ts';
 import { SalesFormCartSection } from './sales/SalesFormCartSection.tsx';
 import { SalesFormPaymentSection } from './sales/SalesFormPaymentSection.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
 import { ShortcutsCheatsheet } from './sales/ShortcutsCheatsheet.tsx';
+import { salesFormSchema, SalesFormValues, getFirstSalesErrorStep } from '../utils/formSchemas.ts';
 
 const getProductName = (productType: ProductType): string =>
     productType ? `${productType.brandName} ${productType.name}` : 'Unknown Product';
@@ -58,9 +64,9 @@ interface SalesFormProps {
     heldBillToResume?: HeldBill | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>) => void;
-    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => void;
-    onConvertQuotation?: (quotation: Transaction, sale: Omit<Transaction, 'id'>) => void;
+    onAddSale: (sale: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => Promise<boolean>;
+    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => Promise<boolean>;
+    onConvertQuotation?: (quotation: Transaction, sale: Omit<Transaction, 'id'>) => Promise<boolean>;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
     onStepChange?: (step: WizardStep) => void;
@@ -74,7 +80,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 }) => {
     const { config, defaultFirm } = useConfig();
     const { paymentVouchers, heldBills, holdBill, removeHeldBill } = useAppData();
-    const { getCustomerProfile } = useMasterData();
+    const { customers, addCustomer, ensureCustomer, getCustomerById, getCustomerProfile } = useMasterData();
     const searchInputRef = useRef<HTMLInputElement>(null);
     const [selectedFirmId, setSelectedFirmId] = useState(config.preferences.defaultFirmId);
     const [viewMode, setViewMode] = useState(initialViewMode);
@@ -101,28 +107,82 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         tierDiscounts: { silver: 0, gold: 2, platinum: 5 },
     };
 
-    const [saleDate, setSaleDate] = useState(new Date().toISOString().split('T')[0]);
-    const [invoiceNumber, setInvoiceNumber] = useState('');
-    const [customerName, setCustomerName] = useState('');
-    const [customerPhone, setCustomerPhone] = useState('');
+    const {
+        watch,
+        setValue,
+        getValues,
+        trigger,
+        setError,
+        clearErrors,
+        handleSubmit: rhfHandleSubmit,
+        formState: { errors },
+    } = useForm<SalesFormValues>({
+        resolver: zodResolver(salesFormSchema),
+        defaultValues: {
+            saleDate: new Date().toISOString().split('T')[0],
+            invoiceNumber: '',
+            customerName: '',
+            customerPhone: '',
+            customerGst: '',
+            placeOfSupply: '',
+            billingAddress: '',
+            vehicleNumber: '',
+            vehicleModel: '',
+            saleCategory: '',
+            paymentDueDate: '',
+            notes: '',
+        },
+    });
+
+    const saleDate = watch('saleDate');
+    const invoiceNumber = watch('invoiceNumber');
+    const customerName = watch('customerName');
+    const customerPhone = watch('customerPhone');
+    const customerGst = watch('customerGst');
+    const placeOfSupply = watch('placeOfSupply');
+    const billingAddress = watch('billingAddress');
+    const vehicleNumber = watch('vehicleNumber');
+    const vehicleModel = watch('vehicleModel');
+    const saleCategory = watch('saleCategory');
+    const paymentDueDate = watch('paymentDueDate');
+    const notes = watch('notes');
+
+    const [showValidation, setShowValidation] = useState(false);
+    const [focusField, setFocusField] = useState<string | null>(null);
+    const handleFocusHandled = useCallback(() => setFocusField(null), []);
+
+    const updateField = useCallback((field: keyof SalesFormValues, value: string) => {
+        setValue(field, value, { shouldValidate: showValidation || !!errors[field] });
+    }, [setValue, showValidation, errors]);
+
+    const setSaleDate = useCallback((v: string) => updateField('saleDate', v), [updateField]);
+    const setInvoiceNumber = useCallback((v: string) => updateField('invoiceNumber', v), [updateField]);
+    const setCustomerName = useCallback((v: string) => updateField('customerName', v), [updateField]);
+    const setCustomerPhone = useCallback((v: string) => updateField('customerPhone', v), [updateField]);
+    const setCustomerGst = useCallback((v: string) => updateField('customerGst', v), [updateField]);
+    const setPlaceOfSupply = useCallback((v: string) => updateField('placeOfSupply', v), [updateField]);
+    const setBillingAddress = useCallback((v: string) => updateField('billingAddress', v), [updateField]);
+    const setVehicleNumber = useCallback((v: string) => updateField('vehicleNumber', v), [updateField]);
+    const setVehicleModel = useCallback((v: string) => updateField('vehicleModel', v), [updateField]);
+    const setSaleCategory = useCallback((v: string) => updateField('saleCategory', v), [updateField]);
+    const setPaymentDueDate = useCallback((v: string) => {
+        updateField('paymentDueDate', v);
+        if (v) clearErrors('paymentDueDate');
+    }, [updateField, clearErrors]);
+    const setNotes = useCallback((v: string) => updateField('notes', v), [updateField]);
+    const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>(undefined);
     const [customerSearchQuery, setCustomerSearchQuery] = useState('');
-    const [customerGst, setCustomerGst] = useState('');
-    const [billingAddress, setBillingAddress] = useState('');
-    const [vehicleNumber, setVehicleNumber] = useState('');
-    const [vehicleModel, setVehicleModel] = useState('');
-    const [saleCategory, setSaleCategory] = useState('');
-    const [placeOfSupply, setPlaceOfSupply] = useState('');
     const categoryLabels = useMemo(() => getCategorySectionLabels(saleCategory), [saleCategory]);
     const [additionalCharges, setAdditionalCharges] = useState({ description: 'Installation / Service', amount: 0 });
-    const [paymentDueDate, setPaymentDueDate] = useState('');
+    const [isCreditMode, setIsCreditMode] = useState(false);
     const [creditLimitWarning, setCreditLimitWarning] = useState<string | null>(null);
     const [selectedCustomerData, setSelectedCustomerData] = useState<CustomerData | null>(null);
     const customerProfile = useMemo(() => {
+        if (selectedCustomerId) return getCustomerById(selectedCustomerId);
         if (!customerName || !customerPhone) return undefined;
         return getCustomerProfile(makeCustomerId(customerName, customerPhone));
-    }, [customerName, customerPhone, getCustomerProfile]);
-    const [phoneError, setPhoneError] = useState('');
-    const [showValidation, setShowValidation] = useState(false);
+    }, [selectedCustomerId, customerName, customerPhone, getCustomerById, getCustomerProfile]);
+    const [isSaving, setIsSaving] = useState(false);
     const taxRegime: 'Regular' | 'Composition' = activeFirm?.financials.taxRegime ?? 'Regular';
     const [overallDiscount, setOverallDiscount] = useState({ type: 'percentage' as 'percentage' | 'fixed', value: 0 });
     const [finalPriceOverride, setFinalPriceOverride] = useState<number | null>(null);
@@ -132,20 +192,23 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const [pointsToRedeem, setPointsToRedeem] = useState(0);
     const [cart, setCart] = useState<CartItem[]>([]);
     const [payments, setPayments] = useState<Payment[]>([]);
-    const [notes, setNotes] = useState('');
     const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
     const [itemSearchQuery, setItemSearchQuery] = useState('');
     const [showItemSuggestions, setShowItemSuggestions] = useState(false);
     const [showScanModal, setShowScanModal] = useState(false);
+    const [proRataClaimContext, setProRataClaimContext] = useState<ProRataSalePrefill | null>(null);
     const [saveConfirm, setSaveConfirm] = useState<{ saveAs: 'sale' | 'quotation'; step: 'credit' | 'due' } | null>(null);
     const { addToast } = useToast();
     const mobileQueueLoaded = useRef(false);
     const draftLoaded = useRef(false);
+    const hydratedKeyRef = useRef<string | null>(null);
+    // True while the buyer details came from a customer record, not from typing.
+    const customerAutofilledRef = useRef(false);
     // Set the moment the user (or a restored draft) deliberately chooses a
     // payment amount, so total changes stop snapping it back to full.
     const paymentTouchedRef = useRef(false);
 
-    const customerIndex = useMemo(() => buildCustomerIndex(transactions), [transactions]);
+    const customerIndex = useMemo(() => buildCustomerIndex(transactions, customers), [transactions, customers]);
     const customerSuggestions = useMemo(
         () => searchCustomers(customerIndex, customerSearchQuery),
         [customerIndex, customerSearchQuery]
@@ -153,18 +216,32 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     useEffect(() => {
         const sourceTransaction = transactionToEdit || transactionToReturn || quotationToConvert || quotationToRevise;
+        // Hydrate once per source: background inventory/config refreshes must
+        // not wipe edits (or un-negate return prices) mid-entry.
+        const hydrationKey = sourceTransaction
+            ? `${transactionToReturn ? 'return' : 'source'}:${sourceTransaction.id}`
+            : heldBillToResume ? `held:${heldBillToResume.id}` : 'new';
+        if (hydratedKeyRef.current === hydrationKey) return;
+        hydratedKeyRef.current = hydrationKey;
         if (sourceTransaction) {
             const isQuotationSource = isNonSaleTransaction(sourceTransaction);
             setSelectedFirmId(sourceTransaction.firmId);
+            setSelectedCustomerId(sourceTransaction.customerId);
             setCustomerName(sourceTransaction.customerName);
             setCustomerPhone(sourceTransaction.customerPhone || '');
             setCustomerSearchQuery(sourceTransaction.customerName);
             setCustomerGst(sourceTransaction.customerGst || '');
+            const sourceFirm = config.firms.find(f => f.id === sourceTransaction.firmId) ?? defaultFirm ?? config.firms[0];
+            const hydratedGst = resolveGstMetadata({
+                placeOfSupply: sourceTransaction.placeOfSupply,
+                customerGst: sourceTransaction.customerGst,
+                sellerGstin: sourceFirm?.shopDetails.gstin,
+            });
+            setPlaceOfSupply(hydratedGst.placeOfSupply || '');
             setBillingAddress(sourceTransaction.billingAddress || '');
             setVehicleNumber(sourceTransaction.vehicleNumber || '');
             setVehicleModel(sourceTransaction.vehicleModel || '');
             setSaleCategory(sourceTransaction.saleCategory || '');
-            setPlaceOfSupply(sourceTransaction.placeOfSupply || '');
             setAdditionalCharges(sourceTransaction.additionalCharges || { description: 'Installation / Service', amount: 0 });
             setOverallDiscount(sourceTransaction.discount || { type: 'percentage', value: 0 });
 
@@ -175,7 +252,6 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setValidUntil(sourceTransaction.validUntil ? sourceTransaction.validUntil.slice(0, 10) : defaultValidUntilDate(sourceTransaction.date));
                 setPointsToRedeem(sourceTransaction.redeemedPoints || 0);
                 setPayments(sourceTransaction.payments.map((p, index) => ({ ...p, id: index })));
-                setPlaceOfSupply(sourceTransaction.placeOfSupply || '');
                 setNotes(sourceTransaction.notes || '');
                 setFinalPriceOverride(sourceTransaction.total);
                 setFinalPriceLocked(true);
@@ -202,37 +278,12 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setPointsToRedeem(0);
             }
 
-            const restoredCart = sourceTransaction.items.flatMap(item => {
-                if (transactionToReturn && (item.isBuyback || item.isCustom)) return [];
-                const invItem = inventory.find(i => i.id === item.id);
-                const serials = parseTransactionSerials(item.serialNumbers);
-                const serialUnit = invItem ? isSerialTrackedItem(invItem) : serials.length === 1;
-
-                if (transactionToReturn) {
-                    return [{
-                        itemId: item.id, name: item.name, quantity: 1, price: item.price,
-                        purchasePrice: item.purchasePrice, serialNumbers: serials.length > 0 ? serials : [''],
-                        isBuyback: item.isBuyback, buybackBrand: item.buybackBrand, buybackCapacity: item.buybackCapacity,
-                        buybackSerialNumber: item.buybackSerialNumber, isCustom: item.isCustom,
-                        guaranteePeriodMonths: item.guaranteePeriodMonths, warrantyPeriodMonths: item.warrantyPeriodMonths,
-                        maxStock: serials.length || item.quantity, isSerialUnit: serialUnit,
-                        discount: item.discount || { type: 'fixed', value: 0 },
-                        specifications: item.specifications || {}, notes: item.notes || '',
-                        hsnCode: item.hsnCode, gstRate: item.gstRate,
-                    }];
-                }
-                const maxStock = computeEditableMaxStock(invItem, item.quantity, isQuotationSource);
-                return [{
-                    itemId: item.id, name: item.name, quantity: item.quantity, price: item.price,
-                    purchasePrice: item.purchasePrice, serialNumbers: serials.length > 0 ? serials : serialsForQuantity(item.quantity),
-                    isBuyback: item.isBuyback, buybackBrand: item.buybackBrand, buybackCapacity: item.buybackCapacity,
-                    buybackSerialNumber: item.buybackSerialNumber, isCustom: item.isCustom,
-                    guaranteePeriodMonths: item.guaranteePeriodMonths, warrantyPeriodMonths: item.warrantyPeriodMonths,
-                    maxStock, isSerialUnit: serialUnit && item.quantity === 1,
-                    discount: item.discount || { type: 'fixed', value: 0 },
-                    specifications: item.specifications || {}, notes: item.notes || '',
-                    hsnCode: item.hsnCode, gstRate: item.gstRate,
-                }];
+            const restoredCart = restoreCartItemsFromTransaction({
+                sourceTransaction,
+                isReturnMode: !!transactionToReturn,
+                isQuotationSource,
+                inventory,
+                productTypes,
             });
             setCart(restoredCart);
         } else if (heldBillToResume && isValidHeldBill(heldBillToResume) && !draftLoaded.current) {
@@ -241,6 +292,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             setSelectedFirmId(heldBillToResume.selectedFirmId);
             setSaleDate(heldBillToResume.saleDate);
             if (heldBillToResume.validUntil) setValidUntil(heldBillToResume.validUntil);
+            customerAutofilledRef.current = Boolean(heldBillToResume.customerId);
+            setSelectedCustomerId(heldBillToResume.customerId);
             setCustomerName(heldBillToResume.customerName);
             setCustomerPhone(heldBillToResume.customerPhone);
             setCustomerSearchQuery(heldBillToResume.customerName || heldBillToResume.customerPhone);
@@ -261,23 +314,85 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             if (heldBillToResume.pricingMode) setPricingMode(heldBillToResume.pricingMode);
             if (heldBillToResume.clubBuybackWithDiscount != null) setClubBuybackWithDiscount(heldBillToResume.clubBuybackWithDiscount);
         } else if (!draftLoaded.current) {
+            const proRataPrefill = consumeProRataSalePrefill();
             const customerPrefill = consumeSaleCustomerPrefill();
-            if (customerPrefill) {
+            if (proRataPrefill) {
                 draftLoaded.current = true;
-                setCustomerName(customerPrefill.customerName);
-                setCustomerPhone(customerPrefill.customerPhone);
-                setCustomerSearchQuery(customerPrefill.customerPhone
-                    ? `${customerPrefill.customerName} (${customerPrefill.customerPhone})`
-                    : customerPrefill.customerName);
-                if (customerPrefill.vehicleNumber) setVehicleNumber(customerPrefill.vehicleNumber);
-                if (customerPrefill.vehicleModel) setVehicleModel(customerPrefill.vehicleModel);
-                if (customerPrefill.saleCategory) setSaleCategory(customerPrefill.saleCategory);
-                setWizardStep(1);
+                setProRataClaimContext(proRataPrefill);
+                customerAutofilledRef.current = true;
+                setCustomerName(proRataPrefill.customerName);
+                setCustomerPhone(proRataPrefill.customerPhone);
+                setCustomerSearchQuery(proRataPrefill.customerPhone
+                    ? `${proRataPrefill.customerName} (${proRataPrefill.customerPhone})`
+                    : proRataPrefill.customerName);
+                if (proRataPrefill.vehicleNumber) setVehicleNumber(proRataPrefill.vehicleNumber);
+                if (proRataPrefill.vehicleModel) setVehicleModel(proRataPrefill.vehicleModel);
+                if (proRataPrefill.saleCategory) setSaleCategory(proRataPrefill.saleCategory);
+                if (proRataPrefill.notes) setNotes(proRataPrefill.notes);
+
+                let addedCartItem = false;
+                if (proRataPrefill.replacementInventoryId) {
+                    const invItem = inventory.find(i => i.id === proRataPrefill.replacementInventoryId && i.stock > 0);
+                    const pt = invItem ? productTypes.find(p => p.id === invItem.productTypeId) : undefined;
+                    if (invItem && pt) {
+                        const serialUnit = isSerialTrackedItem(invItem);
+                        setCart([{
+                            itemId: invItem.id,
+                            name: getProductName(pt),
+                            quantity: 1,
+                            price: invItem.mrp || proRataPrefill.basisPrice,
+                            purchasePrice: invItem.purchasePrice,
+                            maxStock: serialUnit ? 1 : invItem.stock,
+                            serialNumbers: [proRataPrefill.replacementSerialNumber || invItem.serialNumber || ''],
+                            isSerialUnit: serialUnit,
+                            hsnCode: pt.hsnCode,
+                            gstRate: getGstRateForHsn(pt.hsnCode),
+                            guaranteePeriodMonths: pt.defaultGuaranteeMonths || 0,
+                            warrantyPeriodMonths: pt.defaultWarrantyMonths || 0,
+                            discount: { type: 'fixed', value: 0 },
+                            specifications: {
+                                capacity: pt.specifications?.capacity,
+                                voltage: pt.specifications?.voltage,
+                                technology: pt.specifications?.technology,
+                                cRating: pt.specifications?.cRating,
+                            },
+                            notes: `Pro-rata replacement for claim ${proRataPrefill.claimId}`,
+                        }]);
+                        addedCartItem = true;
+                    }
+                }
+
+                setFinalPriceOverride(proRataPrefill.proRataPayable);
+                setFinalPriceLocked(true);
+                setPricingMode('final-drives');
+                const lastMethod = getLastPaymentMethod();
+                setPayments([{ id: Date.now(), method: lastMethod, amount: proRataPrefill.proRataPayable }]);
+                setWizardStep(addedCartItem ? 2 : 0);
+            } else {
+                if (customerPrefill) {
+                    draftLoaded.current = true;
+                    customerAutofilledRef.current = true;
+                    setSelectedCustomerId(customerPrefill.customerId);
+                    setCustomerName(customerPrefill.customerName);
+                    setCustomerPhone(customerPrefill.customerPhone);
+                    setCustomerSearchQuery(customerPrefill.customerPhone
+                        ? `${customerPrefill.customerName} (${customerPrefill.customerPhone})`
+                        : customerPrefill.customerName);
+                    if (customerPrefill.customerGst) {
+                        setCustomerGst(customerPrefill.customerGst);
+                        setPlaceOfSupply(resolveGstMetadata({ customerGst: customerPrefill.customerGst }).placeOfSupply ?? '');
+                    }
+                    if (customerPrefill.billingAddress) setBillingAddress(customerPrefill.billingAddress);
+                    if (customerPrefill.vehicleNumber) setVehicleNumber(customerPrefill.vehicleNumber);
+                    if (customerPrefill.vehicleModel) setVehicleModel(customerPrefill.vehicleModel);
+                    if (customerPrefill.saleCategory) setSaleCategory(customerPrefill.saleCategory);
+                    setWizardStep(1);
+                }
+                const lastMethod = getLastPaymentMethod();
+                setPayments([{ id: Date.now(), method: lastMethod, amount: 0 }]);
             }
-            const lastMethod = getLastPaymentMethod();
-            setPayments([{ id: Date.now(), method: lastMethod, amount: 0 }]);
         }
-    }, [transactionToEdit, transactionToReturn, quotationToConvert, quotationToRevise, heldBillToResume, inventory]);
+    }, [transactionToEdit, transactionToReturn, quotationToConvert, quotationToRevise, heldBillToResume, inventory, productTypes, config.firms, defaultFirm]);
 
     useEffect(() => {
         if (isReturnMode) {
@@ -288,16 +403,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const pointsRedemptionValue = loyaltySettings.enabled ? loyaltySettings.redemptionValue : 0;
 
-    // Place of supply: derived from seller GSTIN vs buyer GSTIN or Place of Supply.
-    const supplyStates = useMemo(
-        () => resolveSupplyStateCodes({
-            sellerGstin: activeFirm?.shopDetails.gstin,
-            customerGst,
-            placeOfSupply,
-        }),
-        [activeFirm?.shopDetails.gstin, customerGst, placeOfSupply]
-    );
-    const interstateSale = supplyStates.isInterstate;
+    // Effective Place of Supply and interstate status resolved via shared helper
+    // (explicit placeOfSupply > customerGst prefix > seller firm GSTIN state).
+    const gstMetadata = useMemo(() => resolveGstMetadata({
+        placeOfSupply,
+        customerGst,
+        sellerGstin: activeFirm?.shopDetails.gstin,
+    }), [placeOfSupply, customerGst, activeFirm?.shopDetails.gstin]);
+    const interstateSale = gstMetadata.isInterstate;
 
     const gstCompliance = useMemo(
         () => validateTransactionGstCompliance(
@@ -305,14 +418,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 firmId: selectedFirmId,
                 taxRegime,
                 customerGst,
-                placeOfSupply,
+                placeOfSupply: gstMetadata.placeOfSupply,
                 isInterstate: interstateSale,
                 type: isReturnMode ? 'Return' : 'Sale',
                 status: 'Paid',
             },
             activeFirm
         ),
-        [selectedFirmId, taxRegime, customerGst, placeOfSupply, interstateSale, isReturnMode, activeFirm]
+        [selectedFirmId, taxRegime, customerGst, gstMetadata.placeOfSupply, interstateSale, isReturnMode, activeFirm]
     );
 
     const alternativeRegularFirm = useMemo(
@@ -352,28 +465,37 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     }, [total, transactionToEdit, viewMode, payments.length]);
 
     useEffect(() => {
-        if (customerName && customerPhone) {
-            const idKey = `${customerName.toLowerCase().trim()}|${customerPhone.trim()}`;
-            const relevantVouchers = paymentVouchers.filter(v => v.partyType === 'Customer' && v.partyId === idKey);
-            const financials = computeCustomerFinancials(
-                transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone),
-                relevantVouchers,
-                loyaltySettings
+        if (selectedCustomerId || (customerName && customerPhone)) {
+            const idKey = customerName && customerPhone ? `${customerName.toLowerCase().trim()}|${customerPhone.trim()}` : '';
+            const matchingTxns = transactions.filter(t =>
+                selectedCustomerId
+                    ? t.customerId === selectedCustomerId
+                    : (t.customerName === customerName && t.customerPhone === customerPhone)
             );
-            const customerTransactions = transactions.filter(t => t.customerName === customerName && t.customerPhone === customerPhone && !isNonSaleTransaction(t));
-            if (customerTransactions.length > 0) {
-                const lastSeen = [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date;
-                let usedPoints = 0;
-                customerTransactions.forEach(t => {
-                    usedPoints += (t.redeemedPoints || 0);
-                });
-                if (transactionToEdit?.redeemedPoints) usedPoints -= transactionToEdit.redeemedPoints;
-                // Shared aggregation: returns claw points back via financials;
-                // only THIS transaction's pending redemption is excluded.
+            const relevantVouchers = paymentVouchers.filter(v =>
+                v.partyType === 'Customer' && (
+                    (selectedCustomerId && v.partyId === selectedCustomerId) ||
+                    (idKey && v.partyId === idKey)
+                )
+            );
+            const profile = selectedCustomerId
+                ? getCustomerById(selectedCustomerId)
+                : (idKey ? findMatchingCustomer(customers, customerName, customerPhone) ?? getCustomerProfile(idKey) : undefined);
+            const master = customers.find(c => c.id === profile?.id);
+            const financials = computeCustomerFinancials(
+                matchingTxns,
+                relevantVouchers,
+                loyaltySettings,
+                master?.openingBalance ?? 0
+            );
+            const customerTransactions = matchingTxns.filter(t => !isNonSaleTransaction(t));
+            if (customerTransactions.length > 0 || profile) {
+                const lastSeen = customerTransactions.length > 0
+                    ? [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date
+                    : (master?.openingBalanceDate || master?.createdAt || new Date().toISOString());
                 const loyaltyPoints = Math.max(0, financials.loyaltyPoints + (transactionToEdit?.redeemedPoints ?? 0));
                 const tier = getCustomerTier(financials.totalSpent, loyaltySettings.tiers);
                 const tierDiscountPercent = getTierDiscountPercent(tier, loyaltySettings);
-                const profile = getCustomerProfile(makeCustomerId(customerName, customerPhone));
                 setSelectedCustomerData({ totalSpent: financials.totalSpent, totalDue: financials.totalDue, lastSeen, loyaltyPoints, tier, creditLimit: profile?.creditLimit, tierDiscountPercent });
                 if (tierDiscountPercent > 0 && !transactionToEdit && overallDiscount.value === 0 && !finalPriceLocked) {
                     setOverallDiscount({ type: 'percentage', value: tierDiscountPercent });
@@ -385,7 +507,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         } else {
             setSelectedCustomerData(null);
         }
-    }, [customerName, customerPhone, transactions, paymentVouchers, transactionToEdit, loyaltySettings, getCustomerProfile, overallDiscount.value, finalPriceLocked]);
+    }, [selectedCustomerId, customerName, customerPhone, transactions, paymentVouchers, transactionToEdit, loyaltySettings, customers, getCustomerById, getCustomerProfile, overallDiscount.value, finalPriceLocked]);
 
     const handleOverallDiscountChange: React.Dispatch<React.SetStateAction<{ type: 'percentage' | 'fixed'; value: number }>> = (updater) => {
         setPricingMode('discount-drives');
@@ -453,6 +575,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const handleCustomerSearchChange = (value: string) => {
         setCustomerSearchQuery(value);
+        setSelectedCustomerId(undefined);
+        const detached = detachCustomerRecord();
         const digits = value.replace(/\D/g, '');
         if (/^\d{10}$/.test(digits)) {
             const match = findCustomerByPhone(customerIndex, digits);
@@ -461,19 +585,42 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 return;
             }
             setCustomerPhone(digits);
-            setCustomerName(prev => prev || '');
+            if (detached || !getValues('customerName')) setCustomerName('');
         } else {
             setCustomerName(value);
-            if (phoneError) setPhoneError('');
+            if (errors.customerPhone) clearErrors('customerPhone');
         }
         setShowCustomerSuggestions(!!value.trim());
     };
 
+    // Drop details auto-filled from a customer record once that customer is no
+    // longer the buyer, so one party's GSTIN or phone never lands on another's bill.
+    const detachCustomerRecord = () => {
+        if (!customerAutofilledRef.current) return false;
+        customerAutofilledRef.current = false;
+        setCustomerPhone('');
+        setCustomerGst('');
+        setPlaceOfSupply('');
+        setBillingAddress('');
+        setVehicleNumber('');
+        setVehicleModel('');
+        return true;
+    };
+
     const applyCustomerRecord = (customer: CustomerRecord) => {
+        if (!customer.id || customer.id !== selectedCustomerId) detachCustomerRecord();
+        customerAutofilledRef.current = true;
+        setSelectedCustomerId(customer.id);
         setCustomerName(customer.name);
         setCustomerPhone(customer.phone);
         setCustomerSearchQuery(customer.phone ? `${customer.name} (${customer.phone})` : customer.name);
-        if (customer.gst) setCustomerGst(customer.gst);
+        setCustomerGst(customer.gst ?? '');
+        // Always reset, so a previously picked customer's state cannot leak in;
+        // blank means "firm state" and is resolved by gstMetadata.
+        setPlaceOfSupply(resolveGstMetadata({
+            placeOfSupply: customer.placeOfSupply,
+            customerGst: customer.gst,
+        }).placeOfSupply ?? '');
         if (customer.address) setBillingAddress(customer.address);
         if (customer.vehicleNo) setVehicleNumber(customer.vehicleNo);
         if (customer.vehicleModel) setVehicleModel(customer.vehicleModel);
@@ -481,7 +628,50 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         setShowCustomerSuggestions(false);
     };
 
+    const handleCreateInlineCustomer = (draft: InlineNewCustomerDraft): boolean => {
+        const normalizedPhone = normalizeCustomerPhone(draft.phone);
+        if (normalizedPhone) {
+            const duplicate = customers.find(c => normalizeCustomerPhone(c.phone) === normalizedPhone);
+            if (duplicate) {
+                addToast(`A customer (${duplicate.name}) already uses phone ${normalizedPhone}. Selecting existing profile.`, 'info');
+                applyCustomerRecord({
+                    id: duplicate.id,
+                    name: duplicate.name,
+                    phone: duplicate.phone,
+                    gst: duplicate.gstin,
+                    address: duplicate.address,
+                    vehicleNo: duplicate.vehicleNumber,
+                    vehicleModel: duplicate.vehicleModel,
+                    saleCategory: duplicate.saleCategory,
+                });
+                return true;
+            }
+        }
+        const created = addCustomer({
+            name: draft.name,
+            phone: normalizedPhone,
+            address: draft.address || undefined,
+            gstin: draft.gstin || undefined,
+            vehicleNumber: draft.vehicleNumber || undefined,
+            vehicleModel: draft.vehicleModel || undefined,
+            saleCategory: draft.saleCategory || undefined,
+        });
+        applyCustomerRecord({
+            id: created.id,
+            name: created.name,
+            phone: created.phone,
+            gst: created.gstin,
+            address: created.address,
+            vehicleNo: created.vehicleNumber,
+            vehicleModel: created.vehicleModel,
+            saleCategory: created.saleCategory,
+        });
+        return true;
+    };
+
     const handleWalkInPreset = () => {
+        detachCustomerRecord();
+        setSelectedCustomerId(undefined);
         setCustomerName('Walk-in');
         setCustomerPhone('');
         setCustomerSearchQuery('Walk-in');
@@ -509,24 +699,29 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         }
         const serialUnit = isSerialTrackedItem(itemToAdd);
         const price = getCustomPriceForProduct(customerProfile, itemToAdd.productTypeId) ?? itemToAdd.mrp;
-        setCart(prev => [...prev, {
-            itemId: itemToAdd.id, name: itemToAdd.fullName, quantity: 1, price,
-            purchasePrice: itemToAdd.purchasePrice, maxStock: serialUnit ? 1 : itemToAdd.stock,
-            serialNumbers: [matchedSerial || ''], isSerialUnit: serialUnit,
-            hsnCode: itemToAdd.productType?.hsnCode,
-            gstRate: getGstRateForHsn(itemToAdd.productType?.hsnCode),
-            guaranteePeriodMonths: itemToAdd.productType?.defaultGuaranteeMonths || 0,
-            warrantyPeriodMonths: itemToAdd.productType?.defaultWarrantyMonths || 0,
-            discount: { type: 'fixed', value: 0 },
-            specifications: {
-                capacity: itemToAdd.productType?.specifications?.capacity,
-                voltage: itemToAdd.productType?.specifications?.voltage,
-                technology: itemToAdd.productType?.specifications?.technology,
-                cRating: itemToAdd.productType?.specifications?.cRating,
-            }, notes: '',
-        }]);
+        setCart(prev => {
+            if (prev.some(c => c.itemId === itemToAdd.id && !c.isCustom && !c.isBuyback)) {
+                return prev;
+            }
+            return [...prev, {
+                itemId: itemToAdd.id, name: itemToAdd.fullName, quantity: 1, price,
+                purchasePrice: itemToAdd.purchasePrice, maxStock: serialUnit ? 1 : itemToAdd.stock,
+                serialNumbers: [matchedSerial || ''], isSerialUnit: serialUnit,
+                hsnCode: itemToAdd.productType?.hsnCode,
+                gstRate: getGstRateForHsn(itemToAdd.productType?.hsnCode),
+                guaranteePeriodMonths: itemToAdd.productType?.defaultGuaranteeMonths || 0,
+                warrantyPeriodMonths: itemToAdd.productType?.defaultWarrantyMonths || 0,
+                discount: { type: 'fixed', value: 0 },
+                specifications: {
+                    capacity: itemToAdd.productType?.specifications?.capacity,
+                    voltage: itemToAdd.productType?.specifications?.voltage,
+                    technology: itemToAdd.productType?.specifications?.technology,
+                    cRating: itemToAdd.productType?.specifications?.cRating,
+                }, notes: '',
+            }];
+        });
         const inferred = inferSaleCategoryFromProduct(itemToAdd.productType, config.preferences.saleCategories ?? []);
-        if (inferred) setSaleCategory(prev => prev || inferred);
+        if (inferred && !getValues('saleCategory')) setSaleCategory(inferred);
         setItemSearchQuery('');
         setShowItemSuggestions(false);
     };
@@ -538,24 +733,71 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [productTypes, cart, customerProfile, itemSearchQuery, config.preferences.saleCategories]);
 
+    const claimedQueueTokenRef = useRef<string | null>(null);
+    const claimFinalizedRef = useRef(false);
+
     useEffect(() => {
-        if (mobileQueueLoaded.current || transactionToEdit || transactionToReturn) return;
-        const queue = getSaleQueue();
-        if (queue.length === 0) return;
+        if (
+            mobileQueueLoaded.current ||
+            transactionToEdit ||
+            transactionToReturn ||
+            quotationToConvert ||
+            quotationToRevise ||
+            heldBillToResume ||
+            initialViewMode
+        ) return;
         mobileQueueLoaded.current = true;
-        // Queue items stamp the SHARED-inventory firm id, which matches no
-        // real firm — only honour ids that exist, else keep the default firm.
-        const queueFirmId = queue[0]?.firmId;
-        if (queueFirmId && config.firms.some(f => f.id === queueFirmId)) {
-            setSelectedFirmId(queueFirmId);
-        }
-        queue.forEach(q => {
-            const inv = inventory.find(i => i.id === q.inventoryItemId);
-            if (inv && inv.stock > 0) addInventoryToCart(inv, q.serialNumber ?? q.scannedCode);
-        });
-        clearSaleQueue();
-        setWizardStep(0);
-    }, [inventory, productTypes, transactionToEdit, transactionToReturn, addInventoryToCart]);
+        let cancelled = false;
+
+        // Deferred so that an immediately discarded mount never takes the claim.
+        const claimTimer = setTimeout(() => {
+            api.claimSaleQueue().then(result => {
+                if (!result.claimToken || result.items.length === 0) return;
+                if (cancelled) {
+                    void api.releaseSaleQueue(result.claimToken, { keepalive: true }).catch(() => {});
+                    return;
+                }
+                claimedQueueTokenRef.current = result.claimToken;
+                // Queue items stamp the SHARED-inventory firm id, which matches no
+                // real firm — only honour ids that exist, else keep the default firm.
+                const queueFirmId = result.items[0]?.firmId;
+                if (queueFirmId && config.firms.some(f => f.id === queueFirmId)) {
+                    setSelectedFirmId(queueFirmId);
+                }
+                result.items.forEach(q => {
+                    const inv = inventory.find(i => i.id === q.inventoryItemId);
+                    if (inv && inv.stock > 0) addInventoryToCart(inv, q.serialNumber ?? q.scannedCode);
+                });
+                setWizardStep(0);
+            }).catch(() => {
+                // Non-blocking: cashier can still add items manually if offline.
+            });
+        }, 0);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(claimTimer);
+            mobileQueueLoaded.current = false;
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transactionToEdit, transactionToReturn, initialViewMode]);
+
+    // Release claimed server queue items back to pending if the form closes
+    // or the tab unloads without saving the invoice.
+    useEffect(() => {
+        const releaseClaim = () => {
+            if (claimFinalizedRef.current) return;
+            const token = claimedQueueTokenRef.current;
+            if (!token) return;
+            claimedQueueTokenRef.current = null;
+            void api.releaseSaleQueue(token, { keepalive: true }).catch(() => {});
+        };
+        window.addEventListener('pagehide', releaseClaim);
+        return () => {
+            window.removeEventListener('pagehide', releaseClaim);
+            releaseClaim();
+        };
+    }, []);
 
     const handleBarcodeScan = useCallback((code: string) => {
         setShowScanModal(false);
@@ -608,6 +850,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             selectedFirmId,
             saleDate,
             validUntil,
+            customerId: selectedCustomerId,
             customerName,
             customerPhone,
             customerGst,
@@ -656,6 +899,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleUpdateCart = (itemId: string, field: string, value: unknown) => {
         setCart(prev => prev.map(item => {
             if (item.itemId !== itemId) return item;
+            if (field === 'serialNumbers' && item.isSerialUnit) return item;
             const updatedItem = { ...item };
             if (field.startsWith('discount.')) {
                 const [, subField] = field.split('.');
@@ -682,14 +926,58 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleRemoveItem = (itemId: string) => setCart(prev => prev.filter(item => item.itemId !== itemId));
     const handleAddPayment = () => setPayments(prev => [...prev, { id: Date.now(), method: getLastPaymentMethod(), amount: amountDue > 0 ? amountDue : 0 }]);
     const handleRemovePayment = (id: number) => { if (payments.length > 1) setPayments(prev => prev.filter(p => p.id !== id)); };
-    const handleUpdatePayment = (id: number, field: 'method' | 'amount', value: string | number) => {
+    const handleUpdatePayment = (id: number, field: 'method' | 'amount' | 'referenceNumber', value: string | number) => {
         if (field === 'amount') paymentTouchedRef.current = true;
-        setPayments(prev => prev.map(p => p.id === id ? { ...p, [field]: value } : p));
+        setPayments(prev => prev.map(p => {
+            if (p.id !== id) return p;
+            if (field === 'method' && (value === 'Cash' || value === 'Card')) {
+                return { ...p, method: value, referenceNumber: undefined };
+            }
+            return { ...p, [field]: value };
+        }));
     };
     const handleSetFullPayment = (id: number) => {
         const otherPayments = payments.filter(p => p.id !== id).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
         handleUpdatePayment(id, 'amount', Math.max(0, Math.abs(total) - otherPayments));
+        setIsCreditMode(false);
     };
+    const handleToggleCreditMode = () => {
+        if (isCreditMode) {
+            setIsCreditMode(false);
+            paymentTouchedRef.current = false;
+            setPayments(prev =>
+                prev.length > 0
+                    ? [{
+                        ...prev[0],
+                        amount: Math.max(0, Math.abs(total) - prev.slice(1).reduce((sum, p) => sum + (Number(p.amount) || 0), 0)),
+                    }, ...prev.slice(1)]
+                    : [{ id: Date.now(), method: getLastPaymentMethod(), amount: Math.abs(total) }]
+            );
+        } else {
+            setIsCreditMode(true);
+            paymentTouchedRef.current = true;
+            setPayments(prev =>
+                prev.length > 0
+                    ? [{ ...prev[0], amount: 0 }]
+                    : [{ id: Date.now(), method: getLastPaymentMethod(), amount: 0 }]
+            );
+            if (!paymentDueDate) {
+                setPaymentDueDate(addDaysToDateKey(saleDate || todayKeyLocal(), 15));
+            }
+        }
+    };
+
+    const buildFinalPayments = (): Transaction['payments'] =>
+        payments
+            .map(({ method, amount, referenceNumber }) => {
+                const trimmedRef = referenceNumber?.trim();
+                return {
+                    method,
+                    amount: Number(amount) || 0,
+                    ...(trimmedRef ? { referenceNumber: trimmedRef } : {}),
+                };
+            })
+            .filter(p => p.amount > 0);
 
     const validateCart = () => {
         if (cart.length === 0) { addToast('Add at least one item to the cart.', 'warning'); return false; }
@@ -697,72 +985,139 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         return true;
     };
 
-    const validateCustomer = () => {
-        if (!customerName.trim()) { setShowValidation(true); addToast('Enter a customer name.', 'warning'); return false; }
-        if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setShowValidation(true); setPhoneError('Phone number must be 10 digits.'); return false; }
-        setPhoneError('');
+    const validateCustomer = async () => {
+        setShowValidation(true);
+        const valid = await trigger(['saleDate', 'customerName', 'customerPhone', 'customerGst']);
+        if (!valid) {
+            const parsed = salesFormSchema.safeParse(getValues());
+            if (!parsed.success) {
+                const target = getFirstSalesErrorStep(parsed.error.issues.map(i => String(i.path[0] ?? '')));
+                if (target) setFocusField(target.field);
+            }
+            return false;
+        }
         return true;
     };
 
     const goToStep = (step: WizardStep) => {
         if (step > wizardStep) {
             if (wizardStep === 0 && !validateCart()) return;
-            if (wizardStep === 1 && step > 1 && !validateCustomer()) return;
+            if (wizardStep === 1 && step > 1) {
+                void validateCustomer().then(valid => {
+                    if (valid) setWizardStep(step);
+                });
+                return;
+            }
         }
         setWizardStep(step);
     };
 
     const handleSave = (saveAs: 'sale' | 'quotation') => {
+        if (isSaving) return;
         setShowValidation(true);
-        if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setPhoneError('Phone number must be 10 digits.'); return; }
-        setPhoneError('');
-        if (cart.length === 0 || !customerName) { addToast('Please add items to the cart and enter a customer name.', 'warning'); return; }
+        if (cart.length === 0) {
+            if (useWizard && wizardStep !== 0) setWizardStep(0);
+            addToast('Please add items to the cart.', 'warning');
+            return;
+        }
         if (!gstCompliance.valid) {
             addToast(gstCompliance.error || 'Transaction violates GST compliance rules.', 'error');
             return;
         }
 
-        if (saveAs !== 'quotation' && !isReturnMode) {
-            const invalidItems = cart.filter(item => !item.isCustom && !item.isBuyback && item.serialNumbers.some(s => !s.trim()));
-            if (invalidItems.length > 0) {
-                addToast(`Please enter all required serial numbers for: ${invalidItems.map(i => i.name).join(', ')}`, 'warning');
-                if (useWizard) setWizardStep(0);
-                return;
-            }
-            const cartSerials = cart.flatMap(item => item.isCustom || item.isBuyback ? [] : item.serialNumbers.map(s => s.trim()).filter(Boolean));
-            const duplicateSerialError = validateUniqueCartSerials(cartSerials);
-            if (duplicateSerialError) {
-                addToast(duplicateSerialError, 'warning');
-                if (useWizard) setWizardStep(0);
+        const trimmedInvoiceNo = invoiceNumber.trim();
+        // Older documents keep numbers issued before these rules.
+        if (trimmedInvoiceNo && trimmedInvoiceNo !== transactionToEdit?.invoiceNumber) {
+            const invErr = validateInvoiceNumber(trimmedInvoiceNo);
+            if (invErr) {
+                addToast(invErr, 'warning');
                 return;
             }
         }
 
-        const finalPayments = payments.map(({ method, amount }) => ({ method, amount: Number(amount) || 0 })).filter(p => p.amount > 0);
-        const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
+        void rhfHandleSubmit(
+            (validData) => {
+                if (saveAs !== 'quotation' && !isReturnMode) {
+                    const invalidItems = cart.filter(item => !item.isCustom && !item.isBuyback && item.serialNumbers.some(s => !s.trim()));
+                    if (invalidItems.length > 0) {
+                        if (useWizard && wizardStep !== 0) setWizardStep(0);
+                        addToast(`Please enter all required serial numbers for: ${invalidItems.map(i => i.name).join(', ')}`, 'warning');
+                        return;
+                    }
+                    const cartSerials = cart.flatMap(item => item.isCustom || item.isBuyback ? [] : item.serialNumbers.map(s => s.trim()).filter(Boolean));
+                    const duplicateSerialError = validateUniqueCartSerials(cartSerials);
+                    if (duplicateSerialError) {
+                        if (useWizard && wizardStep !== 0) setWizardStep(0);
+                        addToast(duplicateSerialError, 'warning');
+                        return;
+                    }
+                }
 
-        if (saveAs !== 'quotation' && finalDue > 0.01) {
-            if (!paymentDueDate && !isReturnMode) { setShowValidation(true); addToast('Please select a Payment Due Date for this credit transaction.', 'warning'); return; }
-            if (selectedCustomerData?.creditLimit && wouldExceedCreditLimit(selectedCustomerData.totalDue, finalDue, selectedCustomerData.creditLimit)) {
-                setSaveConfirm({ saveAs, step: 'credit' }); return;
+                const finalPayments = buildFinalPayments();
+                const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
+
+                if (saveAs !== 'quotation' && finalDue > 0.01) {
+                    if (!validData.paymentDueDate && !isReturnMode) {
+                        setError('paymentDueDate', { type: 'manual', message: 'Required for Due/Credit transactions.' });
+                        setFocusField('paymentDueDate');
+                        addToast('Please select a Payment Due Date for this credit transaction.', 'warning');
+                        return;
+                    }
+                    if (selectedCustomerData?.creditLimit && wouldExceedCreditLimit(selectedCustomerData.totalDue, finalDue, selectedCustomerData.creditLimit)) {
+                        setSaveConfirm({ saveAs, step: 'credit' }); return;
+                    }
+                    if (!isCreditMode) {
+                        setSaveConfirm({ saveAs, step: 'due' }); return;
+                    }
+                }
+                executeSave(saveAs, finalPayments, finalDue);
+            },
+            (fieldErrors) => {
+                const target = getFirstSalesErrorStep(Object.keys(fieldErrors));
+                if (target) {
+                    if (useWizard && target.step !== wizardStep) {
+                        setWizardStep(target.step);
+                    }
+                    setFocusField(target.field);
+                }
             }
-            setSaveConfirm({ saveAs, step: 'due' }); return;
-        }
-        executeSave(saveAs, finalPayments, finalDue);
+        )();
     };
 
-    const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
+    const executeSave = async (saveAs: 'sale' | 'quotation', finalPayments: Transaction['payments'], finalDue: number) => {
+        if (isSaving) return;
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
         const flipReturnSign = isReturn && total < 0;
         const chargeBreakdown = totals.additionalChargeBreakdown
             ? normalizeBreakdownForReturn(totals.additionalChargeBreakdown, flipReturnSign)
             : undefined;
+        const isQuotationConversion = Boolean(quotationToConvert) || (transactionToEdit?.status === 'Quotation' && finalStatus !== 'Quotation');
+        const trimmedManual = invoiceNumber.trim();
+        const conversionSourceInvoice = quotationToConvert?.invoiceNumber ?? transactionToEdit?.invoiceNumber;
+        const effectiveInvoiceNumber =
+            isQuotationConversion && trimmedManual === conversionSourceInvoice
+                ? undefined
+                : (trimmedManual || undefined);
+
         const saleData = {
-            firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
+            firmId: selectedFirmId,
+            invoiceNumber: effectiveInvoiceNumber,
             type: isReturn ? 'Return' as const : 'Sale' as const,
-            originalTransactionId: transactionToReturn?.id,
-            customerName, customerPhone, customerGst, billingAddress, vehicleNumber, vehicleModel,
+            originalTransactionId: transactionToReturn?.id ?? transactionToEdit?.originalTransactionId,
+            originalInvoiceNumber: transactionToReturn?.invoiceNumber ?? transactionToEdit?.originalInvoiceNumber,
+            // A returned or edited invoice keeps whatever link it had.
+            customerId: selectedCustomerId ?? (isReturnMode || transactionToEdit ? undefined : ensureCustomer({
+                name: customerName,
+                phone: customerPhone,
+                gstin: customerGst,
+                address: billingAddress,
+                vehicleNumber,
+                vehicleModel,
+                saleCategory,
+            })),
+            customerName: customerName.trim(), customerPhone: customerPhone.trim(), customerGst: customerGst.trim().toUpperCase(),
+            billingAddress, vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {
                 ...additionalCharges,
@@ -814,51 +1169,86 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             payments: finalPayments, status: finalStatus, notes,
             validUntil: saveAs === 'quotation' ? (validUntil || undefined) : undefined,
             revisedFromTransactionId: quotationToRevise?.id || transactionToEdit?.revisedFromTransactionId,
-            placeOfSupply: supplyStates.buyerStateCode || supplyStates.sellerStateCode || undefined,
-            isInterstate: interstateSale,
+            placeOfSupply: gstMetadata.placeOfSupply,
+            isInterstate: gstMetadata.isInterstate,
             totalCgst: isReturn && totals.totalCgst != null ? Math.abs(totals.totalCgst) : totals.totalCgst,
             totalSgst: isReturn && totals.totalSgst != null ? Math.abs(totals.totalSgst) : totals.totalSgst,
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
             taxBuckets: totals.taxBuckets ? normalizeTaxBucketsForReturn(totals.taxBuckets, flipReturnSign) : undefined,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
-        clearSaleDraft();
-        if (activeHeldBillId) {
-            removeHeldBill(activeHeldBillId);
-        }
-        if (finalPayments.length > 0) {
-            saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
-        }
-        if (quotationToConvert && onConvertQuotation) {
-            onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>);
-        } else if (transactionToEdit) {
-            onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
-        } else {
-            onAddSale(saleData as Omit<Transaction, 'id'>);
+        setIsSaving(true);
+        // The parent unmounts this form on success, before this function resumes:
+        // hold on to the queue claim until the outcome is known.
+        claimFinalizedRef.current = true;
+        let saved = false;
+        try {
+            saved = (quotationToConvert && onConvertQuotation)
+                ? await onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>)
+                : transactionToEdit
+                    ? await onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
+                    : await onAddSale(saleData as Omit<Transaction, 'id'>, proRataClaimContext);
+            if (saved) {
+                clearSaleDraft();
+                if (activeHeldBillId) {
+                    removeHeldBill(activeHeldBillId);
+                }
+                if (finalPayments.length > 0) {
+                    saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+                }
+            }
+        } finally {
+            const claimToken = claimedQueueTokenRef.current;
+            if (saved && claimToken) {
+                claimedQueueTokenRef.current = null;
+                void api.completeSaleQueue(claimToken).catch(() => {});
+            }
+            claimFinalizedRef.current = saved;
+            setIsSaving(false);
         }
     };
 
     const handleConfirmSave = () => {
         if (!saveConfirm) return;
         const { saveAs, step } = saveConfirm;
-        const finalPayments = payments.map(({ method, amount }) => ({ method, amount: Number(amount) || 0 })).filter(p => p.amount > 0);
+        const finalPayments = buildFinalPayments();
         const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
-        if (step === 'credit' && finalDue > 0.01) { setSaveConfirm({ saveAs, step: 'due' }); return; }
+        if (step === 'credit' && finalDue > 0.01 && !isCreditMode) { setSaveConfirm({ saveAs, step: 'due' }); return; }
         setSaveConfirm(null);
         executeSave(saveAs, finalPayments, finalDue);
     };
 
     const pendingFinalDue = useMemo(() => Math.abs(total) - payments.reduce((s, p) => s + (Number(p.amount) || 0), 0), [payments, total]);
 
+    // The shortcut list is memoised, so reach the current handler through a ref:
+    // a captured handleSave would record a stale cart and stale payments.
+    const handleSaveRef = useRef(handleSave);
+    handleSaveRef.current = handleSave;
+    const goToStepRef = useRef(goToStep);
+    goToStepRef.current = goToStep;
+
     useKeyboardShortcuts(useMemo(() => [
-        { key: '/', handler: () => searchInputRef.current?.focus(), enabled: useWizard && wizardStep === 0 && !viewMode },
-        { key: 'Enter', ctrlOrMeta: true, handler: () => handleSave('sale'), enabled: !viewMode },
-        { key: 'Escape', handler: () => { if (useWizard && wizardStep > 0) setWizardStep(s => (s - 1) as WizardStep); else onClose(); }, enabled: true },
-        { key: '1', handler: () => goToStep(0), enabled: useWizard },
-        { key: '2', handler: () => goToStep(1), enabled: useWizard },
-        { key: '3', handler: () => goToStep(2), enabled: useWizard },
+        { key: '/', handler: () => searchInputRef.current?.focus(), enabled: useWizard && wizardStep === 0 && !viewMode && !saveConfirm && !showScanModal },
+        { key: 'Enter', ctrlOrMeta: true, handler: () => handleSaveRef.current('sale'), enabled: !viewMode && !saveConfirm && !showScanModal },
+        { key: '1', handler: () => goToStepRef.current(0), enabled: useWizard && !saveConfirm && !showScanModal },
+        { key: '2', handler: () => goToStepRef.current(1), enabled: useWizard && !saveConfirm && !showScanModal },
+        { key: '3', handler: () => goToStepRef.current(2), enabled: useWizard && !saveConfirm && !showScanModal },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [useWizard, wizardStep, viewMode]));
+    ], [useWizard, wizardStep, viewMode, saveConfirm, showScanModal]));
+
+    const isFormDirty = !viewMode && (
+        cart.length > 0 ||
+        Boolean(notes.trim()) ||
+        Boolean(customerName.trim() && customerName !== 'Walk-in')
+    );
+
+    const handleBeforeClose = useCallback((reason: ModalCloseReason): boolean => {
+        if (reason === 'escape' && useWizard && wizardStep > 0) {
+            setWizardStep(s => (s - 1) as WizardStep);
+            return false;
+        }
+        return true;
+    }, [useWizard, wizardStep]);
 
     useEffect(() => {
         if (useWizard && wizardStep === 0 && !viewMode) {
@@ -879,25 +1269,35 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const currencySymbol = activeFirm.financials.currencySymbol;
     const saleCategories = config.preferences.saleCategories ?? [];
-    const customerNameError = showValidation && !customerName.trim() ? 'Customer name is required.' : undefined;
-    const paymentDueDateError = showValidation && amountDue > 0.01 && !paymentDueDate && !isReturnMode
-        ? 'Required for Due/Credit transactions.'
-        : undefined;
+    const saleDateError = errors.saleDate?.message;
+    const customerNameError = errors.customerName?.message;
+    const phoneError = errors.customerPhone?.message ?? '';
+    const customerGstError = errors.customerGst?.message;
+    const paymentDueDateError = errors.paymentDueDate?.message
+        ?? (showValidation && amountDue > 0.01 && !paymentDueDate && !isReturnMode
+            ? 'Required for Due/Credit transactions.'
+            : undefined);
 
     const renderCustomerSection = (compact = false) => (
         <SalesFormCustomerSection
-            saleDate={saleDate} setSaleDate={setSaleDate}
+            saleDate={saleDate} setSaleDate={setSaleDate} saleDateError={saleDateError}
             invoiceNumber={invoiceNumber} setInvoiceNumber={setInvoiceNumber}
+            selectedCustomerId={selectedCustomerId}
             customerName={customerName} customerPhone={customerPhone}
             customerSearchQuery={customerSearchQuery} onCustomerSearchChange={handleCustomerSearchChange}
-            onSelectCustomer={applyCustomerRecord} customerSuggestions={customerSuggestions}
+            onSelectCustomer={applyCustomerRecord}
+            onCreateCustomer={handleCreateInlineCustomer}
+            customerSuggestions={customerSuggestions}
             showSuggestions={showCustomerSuggestions} setShowSuggestions={setShowCustomerSuggestions}
-            phoneError={phoneError} customerNameError={customerNameError} saleCategory={saleCategory} setSaleCategory={setSaleCategory}
+            phoneError={phoneError} customerNameError={customerNameError} customerGstError={customerGstError}
+            focusField={focusField} onFocusHandled={handleFocusHandled}
+            saleCategory={saleCategory} setSaleCategory={setSaleCategory}
             saleCategories={saleCategories} categoryLabels={categoryLabels}
             vehicleNumber={vehicleNumber} setVehicleNumber={setVehicleNumber}
             vehicleModel={vehicleModel} setVehicleModel={setVehicleModel}
             customerGst={customerGst} setCustomerGst={setCustomerGst}
             placeOfSupply={placeOfSupply} setPlaceOfSupply={setPlaceOfSupply}
+            isInterstate={interstateSale}
             billingAddress={billingAddress} setBillingAddress={setBillingAddress}
             selectedCustomerData={selectedCustomerData} creditLimitWarning={creditLimitWarning}
             currencySymbol={currencySymbol} isReturnMode={isReturnMode}
@@ -927,12 +1327,18 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxRegime={taxRegime} notes={notes} setNotes={setNotes}
             payments={payments} onAddPayment={handleAddPayment} onRemovePayment={handleRemovePayment}
             onUpdatePayment={handleUpdatePayment} onSetFullPayment={handleSetFullPayment}
+            isCreditMode={isCreditMode} onToggleCreditMode={handleToggleCreditMode}
+            saleDate={saleDate} firmUpiId={activeFirm.financials.upiId}
+            firmName={activeFirm.shopDetails.name}
+            invoiceNote={invoiceNumber.trim() ? `Invoice ${invoiceNumber.trim()}` : 'POS Sale'}
             paymentDueDate={paymentDueDate} setPaymentDueDate={setPaymentDueDate}
             amountDue={amountDue} totalPaid={totalPaid} totals={totals}
             additionalCharges={additionalCharges} setAdditionalCharges={setAdditionalCharges}
             currencySymbol={currencySymbol} viewMode={viewMode} isReturnMode={isReturnMode}
             paymentDueDateError={paymentDueDateError}
+            focusField={focusField} onFocusHandled={handleFocusHandled}
             gstRate={activeFirm.financials.gstRate ?? 0}
+            isInterstate={interstateSale}
             pricingMode={pricingMode} finalPriceLocked={finalPriceLocked}
             finalPriceOverride={finalPriceOverride}
             onFinalPriceChange={handleFinalPriceChange}
@@ -948,7 +1354,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     return (
         <>
-            <Modal onClose={onClose} size="full" className="max-w-7xl h-[95vh] !max-h-[95vh]" ariaLabel="Sales Form">
+            <Modal
+                onClose={onClose}
+                size="full"
+                className="max-w-7xl h-[95vh] !max-h-[95vh]"
+                ariaLabel="Sales Form"
+                isDirty={isFormDirty}
+                dirtyTitle="Close Unfinished Sale?"
+                dirtyMessage="You have unsaved entries in this sale form. Closing will discard them; use Hold Bill to park the sale and resume later."
+                onBeforeClose={handleBeforeClose}
+            >
                 <header className="flex justify-between items-center p-4 border-b border-border-color">
                     <h2 className="text-xl font-bold text-text-primary">
                         {viewMode
@@ -976,13 +1391,25 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                                 </div>
                             </div>
                             <ShortcutsCheatsheet />
-                            <button onClick={onClose} className="btn-icon" aria-label="Close"><IconX className="h-5 w-5" /></button>
+                            <ModalCloseButton onFallbackClose={onClose} className="btn-icon" ariaLabel="Close">
+                                <IconX className="h-5 w-5" />
+                            </ModalCloseButton>
                         </div>
                         {config.firms.length > 1 && <SharedStockHint />}
                     </div>
                 </header>
 
                 <main className="flex-1 overflow-y-auto p-6 space-y-6">
+                    {proRataClaimContext && (
+                        <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-sm">
+                            <div>
+                                <span className="font-bold text-amber-900 dark:text-amber-200">Pro-Rata Warranty Replacement ({proRataClaimContext.claimId})</span>
+                                <span className="text-amber-800 dark:text-amber-300 ml-2">
+                                    Customer share locked at {currencySymbol}{proRataClaimContext.proRataPayable.toLocaleString('en-IN')} ({proRataClaimContext.discountPercent}% off {currencySymbol}{proRataClaimContext.basisPrice.toLocaleString('en-IN')}, GST included). Completing this sale links the invoice to the claim and carries over original warranty dates.
+                                </span>
+                            </div>
+                        </div>
+                    )}
                     {!gstCompliance.valid && (
                         <div className="flex flex-wrap items-center justify-between gap-3 p-4 alert-panel-danger text-sm" role="alert">
                             <div className="flex items-start gap-2.5">
@@ -1029,7 +1456,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
                 <footer className="flex justify-between items-center gap-3 p-4 bg-bg-tertiary border-t border-border-color rounded-b-xl">
                     <div className="flex items-center gap-2">
-                        <button type="button" onClick={onClose} className="btn-secondary">Close</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Close</ModalCloseButton>
                         {!viewMode && !isReturnMode && !transactionToEdit && !isConvertMode && (
                             <button
                                 type="button"
@@ -1059,16 +1486,17 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                                 <button type="button" onClick={() => goToStep((wizardStep + 1) as WizardStep)} className="btn-primary">Next</button>
                             ) : (
                                 <>
-                                    {!isReturnMode && <button type="button" onClick={() => handleSave('quotation')} className="btn-secondary border-brand-red text-brand-red">Save as Quotation</button>}
-                                    <button type="button" onClick={() => handleSave('sale')} className="btn-primary">Record Sale</button>
+                                    {!isReturnMode && <button type="button" disabled={isSaving} onClick={() => handleSave('quotation')} className="btn-secondary border-brand-red text-brand-red">Save as Quotation</button>}
+                                    <button type="button" disabled={isSaving} onClick={() => handleSave('sale')} className="btn-primary">Record Sale</button>
                                 </>
                             )}
                         </div>
                     ) : (
                         <div className="flex gap-3">
-                            {!isReturnMode && !isConvertMode && (
+                            {!isReturnMode && !isConvertMode && !(transactionToEdit && !isNonSaleTransaction(transactionToEdit)) && (
                                 <button
                                     type="button"
+                                    disabled={isSaving}
                                     onClick={() => handleSave('quotation')}
                                     className={isReviseMode ? 'btn-primary' : 'btn-secondary border-brand-red text-brand-red'}
                                 >
@@ -1076,7 +1504,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                                 </button>
                             )}
                             {!isReviseMode && (
-                                <button type="button" onClick={() => handleSave('sale')} className={isReturnMode ? 'btn-danger' : 'btn-primary'}>
+                                <button type="button" disabled={isSaving} onClick={() => handleSave('sale')} className={isReturnMode ? 'btn-danger' : 'btn-primary'}>
                                     {isReturnMode ? 'Process Return' : (isConvertMode ? 'Convert & Record Sale' : (transactionToEdit ? 'Update Sale' : 'Record Sale'))}
                                 </button>
                             )}

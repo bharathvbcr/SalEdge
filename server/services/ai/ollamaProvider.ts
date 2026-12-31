@@ -1,7 +1,8 @@
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
-import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
+import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, buildInvoiceVerificationPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import { clearOllamaModelCache, isVisionCapableModel, resolveOllamaModels, type ResolvedOllamaModels } from './ollamaModels.js';
+import { validateOllamaBaseUrl } from '../../security/urlValidation.js';
 import type { AiProvider, AiRequestOptions, ResolvedAiSettings } from './types.js';
 
 interface OllamaChatResponse {
@@ -43,15 +44,17 @@ export async function ollamaChat(
     messages: { role: string; content: string; images?: string[] }[],
     options?: OllamaChatOptions,
 ): Promise<string> {
+    const validatedBaseUrl = await validateOllamaBaseUrl(baseUrl);
     const hasImages = messages.some(m => m.images && m.images.length > 0);
     const defaultTimeout = hasImages ? OLLAMA_VISION_TIMEOUT_MS : OLLAMA_CHAT_TIMEOUT_MS;
     const timeoutMs = Math.max(1, options?.timeoutMs ?? defaultTimeout);
     const temperature = options?.temperature ?? OLLAMA_DEFAULT_TEMPERATURE;
     const numPredict = options?.numPredict ?? (hasImages ? OLLAMA_VISION_NUM_PREDICT : OLLAMA_DEFAULT_NUM_PREDICT);
 
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
+    const res = await fetch(`${validatedBaseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        redirect: 'error',
         // Bound generation so a wedged model load can't hang API requests.
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
@@ -118,7 +121,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
         async extractPurchaseInvoice(
             imageBase64,
             mimeType,
-            catalog,
+            verification,
             options?: AiRequestOptions,
         ): Promise<PurchaseExtractionResult> {
             void mimeType;
@@ -128,12 +131,14 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
 
             // Sending an invoice to a TEXT-only model yields hallucinated
             // bills that look legitimate — hard-fail instead.
-            if (!isVisionCapableModel(models.visionModel)) {
+            if (!isVisionCapableModel(models.visionModel, models.visionModelCapabilities)) {
                 throw new OllamaNoVisionModelError(models.visionModel);
             }
 
             const remainingMs = Math.max(1, totalBudget - (Date.now() - startedAt));
-            const prompt = buildInvoiceExtractionPrompt(catalog);
+            const prompt = verification
+                ? buildInvoiceVerificationPrompt(verification)
+                : buildInvoiceExtractionPrompt();
             const text = await ollamaChat(baseUrl, models.visionModel, [
                 { role: 'user', content: prompt, images: [imageBase64] },
             ], {
@@ -211,7 +216,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
                 numPredict: OLLAMA_DEFAULT_NUM_PREDICT,
                 timeoutMs: remainingMs,
             });
-            const parsed = parseChatResponseText(text);
+            const parsed = parseChatResponseText(text, actionContext);
             return {
                 ...parsed,
                 meta: {

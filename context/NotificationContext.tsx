@@ -1,10 +1,11 @@
-import React, { createContext, useContext, ReactNode, useEffect, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, ReactNode, useEffect, useMemo, useCallback, useRef } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
-import { AppNotification, Transaction, Purchase } from '../types.ts';
+import { api, ApiError } from '../utils/api.ts';
+import { AppNotification } from '../types.ts';
 import { useAppData } from './AppDataContext.tsx';
-import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
-import { getUpcomingDues } from '../utils/reports.ts';
+import { useAuth } from './AuthContext.tsx';
+import { computeReminderSyncKey } from '../utils/domainCommands.ts';
 
 interface NotificationContextType {
     notifications: AppNotification[];
@@ -17,91 +18,55 @@ interface NotificationContextType {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const { transactions, purchases, inventory } = useAppData();
-    const { productTypes } = useMasterData();
+    const { transactions, purchases, serviceJobs, isLoading: appDataLoading } = useAppData();
     const { config } = useConfig();
-    const [notifications, setNotifications] = useApiStorage<AppNotification[]>('appNotifications', []);
-    const [lastSyncKey, setLastSyncKey] = useApiStorage<string>('notificationSyncKey', '');
+    const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const [notifications, setNotifications, notifLoading, notifHandle] = useApiStorage<AppNotification[]>('appNotifications', [], { disableAutoPut: !isAdmin });
+    const [lastSyncKey, , syncKeyLoading, syncKeyHandle] = useApiStorage<string>('notificationSyncKey', '', { disableAutoPut: !isAdmin });
+    const syncInFlightRef = useRef(false);
+
+    const adoptSyncResult = useCallback((
+        collections: Record<string, unknown> | undefined,
+        versions: Record<string, number> | undefined,
+        broadcast: boolean,
+    ) => {
+        if (!collections || !versions) return;
+        if ('notificationSyncKey' in collections && typeof versions.notificationSyncKey === 'number') {
+            syncKeyHandle.adoptServerValue(collections.notificationSyncKey as string, versions.notificationSyncKey, { broadcast });
+        }
+        if ('appNotifications' in collections && typeof versions.appNotifications === 'number') {
+            notifHandle.adoptServerValue(collections.appNotifications as AppNotification[], versions.appNotifications, { broadcast });
+        }
+    }, [syncKeyHandle, notifHandle]);
 
     const syncDueReminders = useCallback(() => {
-        const upcomingReceivables = getUpcomingDues<Transaction>(
-            transactions.filter(t => t.status === 'Due'),
-            t => t.total - t.payments.reduce((s, p) => s + p.amount, 0)
-        );
-        const upcomingPayables = getUpcomingDues<Purchase>(
-            purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
-            p => p.totalAmount - p.paidAmount
-        );
+        if (appDataLoading || notifLoading || syncKeyLoading || syncInFlightRef.current) return;
 
-        const now = new Date();
-        const overdueReceivables = transactions.filter(t => {
-            if (t.status !== 'Due') return false;
-            const due = t.total - t.payments.reduce((s, p) => s + p.amount, 0);
-            if (due <= 0) return false;
-            const dueDate = new Date(t.paymentDueDate || t.date);
-            return dueDate < now;
-        });
-
-        const syncKey = `${upcomingReceivables.length}-${upcomingPayables.length}-${overdueReceivables.length}-${transactions.length}`;
+        const { syncKey } = computeReminderSyncKey(transactions, purchases, serviceJobs);
         if (syncKey === lastSyncKey) return;
-        setLastSyncKey(syncKey);
 
-        const newNotifs: Omit<AppNotification, 'id'>[] = [];
-
-        upcomingReceivables.forEach(t => {
-            const due = t.total - t.payments.reduce((s, p) => s + p.amount, 0);
-            newNotifs.push({
-                date: new Date().toISOString(),
-                type: 'due_reminder',
-                title: `Collection due: ${t.customerName}`,
-                message: `₹${due.toLocaleString('en-IN')} due in ${getUpcomingDues([t], x => x.total - x.payments.reduce((s, p) => s + p.amount, 0))[0]?.daysUntilDue ?? 0} day(s)`,
-                read: false,
-                linkPage: 'Sales',
-                referenceId: t.id,
+        syncInFlightRef.current = true;
+        void api.commands.syncDueReminders({
+            versions: {
+                notificationSyncKey: syncKeyHandle.getVersion(),
+                appNotifications: notifHandle.getVersion(),
+            },
+        })
+            .then(result => {
+                if (result.changed) {
+                    adoptSyncResult(result.collections, result.versions, true);
+                }
+            })
+            .catch(err => {
+                if (err instanceof ApiError && err.status === 409) {
+                    adoptSyncResult(err.conflictCollections, err.conflictVersions, false);
+                }
+            })
+            .finally(() => {
+                syncInFlightRef.current = false;
             });
-        });
-
-        overdueReceivables.slice(0, 5).forEach(t => {
-            const due = t.total - t.payments.reduce((s, p) => s + p.amount, 0);
-            newNotifs.push({
-                date: new Date().toISOString(),
-                type: 'overdue',
-                title: `Overdue: ${t.customerName}`,
-                message: `₹${due.toLocaleString('en-IN')} overdue on invoice ${t.invoiceNumber || t.id}`,
-                read: false,
-                linkPage: 'Sales',
-                referenceId: t.id,
-            });
-        });
-
-        const lowStock = productTypes.filter(pt => {
-            if (!pt.lowStockThreshold) return false;
-            const stock = inventory.filter(i => i.productTypeId === pt.id).reduce((s, i) => s + i.stock, 0);
-            return stock <= pt.lowStockThreshold;
-        });
-
-        if (lowStock.length > 0) {
-            newNotifs.push({
-                date: new Date().toISOString(),
-                type: 'low_stock',
-                title: `${lowStock.length} product(s) low on stock`,
-                message: lowStock.slice(0, 3).map(p => `${p.brandName} ${p.name}`).join(', '),
-                read: false,
-                linkPage: 'Products',
-            });
-        }
-
-        if (newNotifs.length === 0) return;
-
-        setNotifications(prev => {
-            const existingRefs = new Set(prev.map(n => `${n.type}-${n.referenceId || n.title}`));
-            const toAdd = newNotifs
-                .filter(n => !existingRefs.has(`${n.type}-${n.referenceId || n.title}`))
-                .map((n, i) => ({ ...n, id: `NOTIF-${Date.now()}-${i}` }));
-            if (toAdd.length === 0) return prev;
-            return [...toAdd, ...prev].slice(0, 50);
-        });
-    }, [transactions, purchases, inventory, productTypes, lastSyncKey, setLastSyncKey, setNotifications]);
+    }, [appDataLoading, notifLoading, syncKeyLoading, transactions, purchases, serviceJobs, lastSyncKey, syncKeyHandle, notifHandle, adoptSyncResult]);
 
     useEffect(() => {
         syncDueReminders();
@@ -124,17 +89,28 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
     const unreadCount = useMemo(() => notifications.filter(n => !n.read).length, [notifications]);
 
+    /** Admin edits are saved by useApiStorage; staff send the single change instead. */
+    const sendStaffChange = useCallback((send: () => ReturnType<typeof api.opsMarkAllNotificationsRead>) => {
+        if (isAdmin) return;
+        send()
+            .then(res => adoptSyncResult(res.collections, res.versions, true))
+            .catch(() => { void notifHandle.reload(); });
+    }, [isAdmin, adoptSyncResult, notifHandle]);
+
     const markAsRead = useCallback((id: string) => {
         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-    }, []);
+        sendStaffChange(() => api.opsMarkNotificationRead(id));
+    }, [setNotifications, sendStaffChange]);
 
     const markAllRead = useCallback(() => {
         setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-    }, []);
+        sendStaffChange(() => api.opsMarkAllNotificationsRead());
+    }, [setNotifications, sendStaffChange]);
 
     const dismissNotification = useCallback((id: string) => {
         setNotifications(prev => prev.filter(n => n.id !== id));
-    }, []);
+        sendStaffChange(() => api.opsDismissNotification(id));
+    }, [setNotifications, sendStaffChange]);
 
     // Memoized so provider re-renders (e.g. reminder syncs) do not recreate
     // the value identity for every consumer.

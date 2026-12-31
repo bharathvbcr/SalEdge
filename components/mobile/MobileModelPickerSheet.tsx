@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { ProductType } from '../../types.ts';
 import { getProductName } from '../../utils/inventoryLookup.ts';
 import { IconPlus, IconX } from '../icons.tsx';
+import { useOverlayDialog } from '../../hooks/useOverlayDialog.ts';
+import { FormField, FormInput, FormSelect } from '../FormField.tsx';
+import { mobileNewModelSchema, MobileNewModelFormValues } from '../../utils/formSchemas.ts';
 
 export interface NewModelDraft {
     brandName: string;
@@ -29,14 +34,28 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
     onClose,
 }) => {
     const [search, setSearch] = useState('');
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: true,
+        onClose,
+        ariaLabel: 'Select product model',
+        lockScroll: true,
+    });
     const [showNewForm, setShowNewForm] = useState(productTypes.length === 0);
-    const [formError, setFormError] = useState('');
-    const [draft, setDraft] = useState<NewModelDraft>({
-        brandName: '',
-        name: '',
-        category: categories[0] ?? 'Other',
-        capacity: '',
-        voltage: '12V',
+
+    const {
+        register,
+        handleSubmit,
+        formState: { errors },
+    } = useForm<MobileNewModelFormValues>({
+        resolver: zodResolver(mobileNewModelSchema),
+        mode: 'onBlur',
+        defaultValues: {
+            brandName: '',
+            name: '',
+            category: categories[0] ?? 'Other',
+            capacity: '',
+            voltage: '12V',
+        },
     });
 
     useEffect(() => {
@@ -49,20 +68,14 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
         return productTypes.filter(pt => getProductName(pt).toLowerCase().includes(q));
     }, [productTypes, search]);
 
-    const handleCreate = (e: React.FormEvent) => {
-        e.preventDefault();
-        setFormError('');
-        if (!draft.brandName.trim() || !draft.name.trim() || !draft.capacity.trim()) {
-            setFormError('Brand, model name, and capacity are required.');
-            return;
-        }
+    const onValid = (values: MobileNewModelFormValues) => {
         onCreateModel({
-            brandName: draft.brandName.trim(),
-            name: draft.name.trim(),
-            category: draft.category,
+            brandName: values.brandName.trim(),
+            name: values.name.trim(),
+            category: values.category,
             specifications: {
-                capacity: draft.capacity.trim(),
-                voltage: draft.voltage.trim() || '12V',
+                capacity: values.capacity.trim(),
+                voltage: values.voltage.trim() || '12V',
                 technology: 'Tubular',
                 cRating: 'C20',
             },
@@ -72,8 +85,11 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
 
     return (
         <div className="fixed inset-0 z-50 flex flex-col justify-end md:hidden">
-            <button type="button" className="absolute inset-0 bg-black/50" onClick={onClose} aria-label="Close" />
-            <div className="relative bg-bg-secondary rounded-t-2xl border-t border-border-color shadow-2xl max-h-[85vh] flex flex-col safe-bottom animate-slide-up">
+            <button type="button" className="absolute inset-0 bg-black/50" onClick={onClose} aria-label="Close" tabIndex={-1} />
+            <div
+                {...dialogProps}
+                className="relative bg-bg-secondary rounded-t-2xl border-t border-border-color shadow-2xl max-h-[85vh] flex flex-col safe-bottom animate-slide-up"
+            >
                 <div className="flex items-start justify-between gap-3 p-4 border-b border-border-color">
                     <div className="min-w-0">
                         <h3 className="font-bold text-text-primary">Which model?</h3>
@@ -96,6 +112,7 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
                                 onChange={e => setSearch(e.target.value)}
                                 placeholder="Search models..."
                                 className="form-input"
+                                aria-label="Search models"
                                 autoFocus
                             />
                         </div>
@@ -130,76 +147,76 @@ export const MobileModelPickerSheet: React.FC<MobileModelPickerSheetProps> = ({
                         </div>
                     </>
                 ) : (
-                    <form onSubmit={handleCreate} className="flex-1 overflow-y-auto p-4 space-y-3">
+                    <form onSubmit={handleSubmit(onValid)} className="flex-1 overflow-y-auto p-4 space-y-3" noValidate>
                         <button type="button" onClick={() => setShowNewForm(false)} className="text-sm text-brand-red font-medium">
                             ← Back to model list
                         </button>
                         <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Brand *</label>
-                                <input
+                            <FormField
+                                label="Brand"
+                                required
+                                labelClassName="text-xs font-medium text-text-muted"
+                                error={errors.brandName?.message}
+                            >
+                                <FormInput
                                     type="text"
-                                    value={draft.brandName}
-                                    onChange={e => setDraft(d => ({ ...d, brandName: e.target.value }))}
+                                    {...register('brandName')}
                                     className="form-input"
                                     placeholder="Amaron"
-                                    required
                                 />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Category</label>
-                                <select
-                                    value={draft.category}
-                                    onChange={e => setDraft(d => ({ ...d, category: e.target.value }))}
-                                    className="form-input"
-                                >
+                            </FormField>
+                            <FormField
+                                label="Category"
+                                labelClassName="text-xs font-medium text-text-muted"
+                                error={errors.category?.message}
+                            >
+                                <FormSelect {...register('category')} className="form-input">
                                     {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                                </select>
-                            </div>
+                                </FormSelect>
+                            </FormField>
                         </div>
-                        <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Model name *</label>
-                            <input
+                        <FormField
+                            label="Model name"
+                            required
+                            labelClassName="text-xs font-medium text-text-muted"
+                            error={errors.name?.message}
+                        >
+                            <FormInput
                                 type="text"
-                                value={draft.name}
-                                onChange={e => setDraft(d => ({ ...d, name: e.target.value }))}
+                                {...register('name')}
                                 className="form-input"
                                 placeholder="150Ah Tubular"
-                                required
                             />
-                        </div>
+                        </FormField>
                         <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Capacity *</label>
-                                <input
+                            <FormField
+                                label="Capacity"
+                                required
+                                labelClassName="text-xs font-medium text-text-muted"
+                                error={errors.capacity?.message}
+                            >
+                                <FormInput
                                     type="text"
-                                    value={draft.capacity}
-                                    onChange={e => setDraft(d => ({ ...d, capacity: e.target.value }))}
+                                    {...register('capacity')}
                                     className="form-input"
                                     placeholder="150Ah"
-                                    required
                                 />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Voltage</label>
-                                <input
+                            </FormField>
+                            <FormField
+                                label="Voltage"
+                                labelClassName="text-xs font-medium text-text-muted"
+                                error={errors.voltage?.message}
+                            >
+                                <FormInput
                                     type="text"
-                                    value={draft.voltage}
-                                    onChange={e => setDraft(d => ({ ...d, voltage: e.target.value }))}
+                                    {...register('voltage')}
                                     className="form-input"
                                     placeholder="12V"
                                 />
-                            </div>
+                            </FormField>
                         </div>
-                        {formError && (
-                            <p className="text-sm text-status-red-text bg-status-red-bg/50 rounded-lg px-3 py-2">{formError}</p>
-                        )}
-                        <button
-                            type="submit"
-                            disabled={!draft.brandName.trim() || !draft.name.trim() || !draft.capacity.trim()}
-                            className="w-full btn-primary py-3 disabled:opacity-50"
-                        >
-                            Save model & assign
+                        <button type="submit" className="w-full btn-primary py-3">
+                            Save model &amp; assign
                         </button>
                     </form>
                 )}

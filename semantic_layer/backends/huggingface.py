@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from typing import Any, Sequence
 
-from semantic_layer.backends.base import BaseInferenceBackend
+from semantic_layer.backends.base import BaseInferenceBackend, ChatMessage, format_messages_as_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -44,18 +44,40 @@ class HuggingFaceBackend(BaseInferenceBackend):
                 torch_dtype="auto",
             )
 
-    def generate(
+    def _format_messages(
+        self,
+        messages: Sequence[ChatMessage],
+        response_format: str | None = None,
+    ) -> str:
+        tokenizer = getattr(self._pipeline, "tokenizer", None)
+        if tokenizer is not None and callable(getattr(tokenizer, "apply_chat_template", None)):
+            if getattr(tokenizer, "chat_template", None):
+                formatted_messages = [
+                    {"role": m["role"], "content": m["content"]} for m in messages
+                ]
+                return str(
+                    tokenizer.apply_chat_template(
+                        formatted_messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+                )
+        return format_messages_as_prompt(messages, response_format=response_format)
+
+    def chat(
         self,
         model: str,
-        prompt: str,
+        messages: Sequence[ChatMessage],
         max_tokens: int = 1024,
         temperature: float = 0.5,
+        response_format: str | None = None,
         stream: bool = False,
     ) -> str:
         del model, stream
         self._ensure_loaded()
         assert self._pipeline is not None
 
+        prompt = self._format_messages(messages, response_format=response_format)
         outputs = self._pipeline(
             prompt,
             max_new_tokens=min(max_tokens, self.max_new_tokens),
@@ -66,7 +88,7 @@ class HuggingFaceBackend(BaseInferenceBackend):
         if not outputs:
             return ""
         generated = outputs[0].get("generated_text", "")
-        return generated.strip()
+        return str(generated).strip()
 
     def health_check(self) -> bool:
         try:

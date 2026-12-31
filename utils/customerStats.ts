@@ -1,5 +1,6 @@
 import { PaymentVoucher, Transaction } from '../types.ts';
-import { isNonSaleTransaction } from './transactionStatus.ts';
+import { isStandbyDepositVoucher } from './standbyPool.ts';
+import { isExcludedFromTotals } from './transactionStatus.ts';
 
 export interface CustomerFinancials {
     totalSpent: number;
@@ -32,14 +33,15 @@ function pointsFor(amount: number, loyalty: LoyaltySettings): number {
 export function computeCustomerFinancials(
     transactions: Transaction[],
     paymentVouchers: PaymentVoucher[],
-    loyalty: LoyaltySettings
+    loyalty: LoyaltySettings,
+    openingBalance = 0
 ): CustomerFinancials {
     let totalSpent = 0;
-    let totalDue = 0;
+    let totalDue = Number.isFinite(openingBalance) ? openingBalance : 0;
     let loyaltyPoints = 0;
 
     transactions.forEach(t => {
-        if (isNonSaleTransaction(t)) return;
+        if (isExcludedFromTotals(t)) return;
 
         const paidOnInvoice = (t.payments ?? []).reduce((sum, p) => sum + p.amount, 0);
         const isReturn = t.type === 'Return';
@@ -53,6 +55,7 @@ export function computeCustomerFinancials(
     });
 
     paymentVouchers.forEach(v => {
+        if (isStandbyDepositVoucher(v)) return;
         if (v.type === 'Receipt') {
             totalDue -= v.amount;
         } else if (v.type === 'Payment') {

@@ -1,4 +1,4 @@
-import { InventoryItem } from '../types.ts';
+import { InventoryItem } from '../types.js';
 
 export function normalizeSerial(serial: string): string {
     return serial.trim();
@@ -95,7 +95,7 @@ export function clampSerialStock(stock: number): number {
 }
 
 export function isSerialTrackedItem(item: Pick<InventoryItem, 'serialNumber'>): boolean {
-    return !!normalizeSerial(item.serialNumber);
+    return typeof item.serialNumber === 'string' && !!normalizeSerial(item.serialNumber);
 }
 
 export function fillSerialsFromPool(

@@ -1,5 +1,5 @@
-import { HeldBill } from '../types.ts';
-import { normalizeSerial } from './serialNumbers.ts';
+import { HeldBill } from '../types.js';
+import { normalizeSerial } from './serialNumbers.js';
 
 const DRAFT_KEY = 'bsms_sale_draft';
 export const HELD_BILLS_LOCAL_KEY = 'bsms_held_bills_offline';
@@ -9,6 +9,7 @@ export interface SaleDraft {
     savedAt: string;
     selectedFirmId: string;
     saleDate: string;
+    customerId?: string;
     validUntil?: string;
     customerName: string;
     customerPhone: string;

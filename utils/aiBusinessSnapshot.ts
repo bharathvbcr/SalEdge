@@ -1,25 +1,25 @@
-import type { AiBusinessSnapshot, Expense, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.ts';
-import { computeMomGrowth, computeMonthlySales } from './forecasting.ts';
-import { isNonSaleTransaction } from './transactionStatus.ts';
+import type { AiBusinessSnapshot, CustomerMaster, Expense, InventoryItem, PaymentVoucher, ProductType, Purchase, Supplier, Transaction } from '../types.js';
+import { computeMomGrowth, computeMonthlySales } from './forecasting.js';
+import { isExcludedFromTotals } from './transactionStatus.js';
 import {
     computePayablesAging,
     computeProfitLoss,
     computeReceivablesAging,
     computeSlowMovingStock,
     getUpcomingDues,
-} from './reports.ts';
+} from './reports.js';
 import {
     filterByDateRange,
     getReportDateRange,
     REPORT_PERIOD_LABELS,
+    startOfDay,
+    toDateKey,
     type ReportPeriod,
-} from './reportPeriods.ts';
+} from './reportPeriods.js';
 
 export type AiSnapshotPeriod = ReportPeriod;
 
 export const AI_PERIOD_LABELS = REPORT_PERIOD_LABELS;
-
-const toIsoDate = (d: Date): string => d.toISOString().split('T')[0];
 
 /** Percentage to one decimal, or null when the denominator is non-positive. */
 const marginPct = (numerator: number, denominator: number): number | null =>
@@ -33,8 +33,11 @@ export function buildAiBusinessSnapshot(
     inventory: InventoryItem[],
     productTypes: ProductType[],
     suppliers: Supplier[],
+    referenceDate: Date = new Date(),
+    customers: CustomerMaster[] = [],
+    paymentVouchers: PaymentVoucher[] = [],
 ): AiBusinessSnapshot {
-    const range = getReportDateRange(filter);
+    const range = getReportDateRange(filter, referenceDate);
     // All transaction types in the period: computeProfitLoss ignores quotations
     // and nets returns internally.
     const periodTransactions = filterByDateRange(transactions, range);
@@ -46,7 +49,7 @@ export function buildAiBusinessSnapshot(
     const pl = computeProfitLoss(periodTransactions, periodExpenses);
 
     const completedSales = periodTransactions.filter(
-        t => t.type !== 'Return' && !isNonSaleTransaction(t),
+        t => t.type !== 'Return' && !isExcludedFromTotals(t),
     );
 
     // Product ranking is line-grain and excludes tax/discounts/buyback/custom.
@@ -76,16 +79,15 @@ export function buildAiBusinessSnapshot(
         if (!pt.lowStockThreshold || pt.lowStockThreshold <= 0) return false;
         return (stockPerProduct[pt.id] || 0) <= pt.lowStockThreshold;
     }).length;
-    const slowMovingProductCount = computeSlowMovingStock(transactions, inventory, productTypes)
+    const slowMovingProductCount = computeSlowMovingStock(transactions, inventory, productTypes, referenceDate)
         .filter(r => r.daysSinceLastSale >= 90).length;
 
     // Receivables / payables are point-in-time as of today, independent of the
     // reporting period. Aging amounts come from the shared reports helpers so
     // they match the Receivables/Payables report pages.
-    const asOf = new Date();
-    asOf.setHours(0, 0, 0, 0);
-    const { aging: recvAging } = computeReceivablesAging(transactions);
-    const { aging: payAging } = computePayablesAging(purchases, suppliers);
+    const asOf = startOfDay(referenceDate);
+    const { aging: recvAging } = computeReceivablesAging(transactions, customers, paymentVouchers, referenceDate);
+    const { aging: payAging } = computePayablesAging(purchases, suppliers, paymentVouchers, referenceDate);
 
     const isOverdue = (dueDateStr: string | undefined, fallback: string, due: number): boolean => {
         if (due <= 0.01) return false;
@@ -105,10 +107,14 @@ export function buildAiBusinessSnapshot(
     const upcomingDueInvoiceCount = getUpcomingDues(
         transactions.filter(t => t.status === 'Due'),
         t => t.total - t.payments.reduce((s, p) => s + p.amount, 0),
+        7,
+        referenceDate,
     ).length;
     const upcomingDueBillCount = getUpcomingDues(
         purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
         p => p.totalAmount - p.paidAmount,
+        7,
+        referenceDate,
     ).length;
 
     // Trend / momentum: trailing calendar months (all-time series) so the agent
@@ -126,9 +132,9 @@ export function buildAiBusinessSnapshot(
 
     return {
         period: AI_PERIOD_LABELS[filter],
-        periodStartDate: toIsoDate(range.startDate),
-        periodEndDate: toIsoDate(range.endDate),
-        asOfDate: toIsoDate(asOf),
+        periodStartDate: toDateKey(range.startDate),
+        periodEndDate: toDateKey(range.endDate),
+        asOfDate: toDateKey(asOf),
         currency: 'INR',
         sales: {
             revenueExTax: Math.round(pl.revenue),

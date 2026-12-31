@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { Transaction } from '../types.ts';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useAppData } from '../context/AppDataContext.tsx';
@@ -32,6 +33,7 @@ export const CategoryPieChart: React.FC<CategoryPieChartProps> = ({ transactions
         };
 
         transactions.forEach(t => {
+            if (isNonSaleTransaction(t)) return;
             t.items.forEach(item => {
                 const saleValue = Math.abs(item.price * item.quantity);
                 if (item.isBuyback) {
@@ -74,7 +76,7 @@ export const CategoryPieChart: React.FC<CategoryPieChartProps> = ({ transactions
       );
     };
     
-    const legendTextColor = theme === 'dark' ? '#cbd5e1' : '#475569';
+    const legendTextColor = theme === 'light' ? '#475569' : theme === 'high-contrast' ? '#ffffff' : '#cbd5e1';
 
     return (
         <div className="card-section-padded h-96">
@@ -103,7 +105,7 @@ export const CategoryPieChart: React.FC<CategoryPieChartProps> = ({ transactions
                         </Pie>
                         <Tooltip
                             // Fix: Use defaultFirm for currency symbol.
-                            formatter={(value: number) => `${defaultFirm?.financials.currencySymbol || '₹'}${value.toLocaleString('en-IN')}`}
+                            formatter={(value) => `${defaultFirm?.financials.currencySymbol || '₹'}${Number(value).toLocaleString('en-IN')}`}
                             contentStyle={{
                                 backgroundColor: 'var(--bg-secondary)',
                                 borderColor: 'var(--border-color)',

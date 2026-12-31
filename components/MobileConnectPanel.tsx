@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchLanMobileUrls } from '../utils/mobileConnect.ts';
 
 async function makeQrDataUrl(text: string): Promise<string> {
@@ -10,14 +10,34 @@ async function makeQrDataUrl(text: string): Promise<string> {
     });
 }
 
-function describeDiscoveryFailure(reason: 'no_network' | 'api_unreachable' | 'unauthorized'): string {
+function describeDiscoveryFailure(reason: 'no_network' | 'loopback_only' | 'api_unreachable' | 'unauthorized'): string {
     switch (reason) {
         case 'unauthorized':
             return 'Session expired — sign in again, then refresh.';
         case 'api_unreachable':
             return 'Could not reach the app server. Ensure it is running, then refresh.';
+        case 'loopback_only':
+            return 'This installation only accepts connections from this computer. To pair phones, run the SalEdge server with HTTPS on your network.';
         case 'no_network':
             return 'No Wi‑Fi address found on this computer. Connect to Wi‑Fi and refresh.';
+    }
+}
+
+function fallbackCopyText(text: string): boolean {
+    if (typeof document === 'undefined') return false;
+    try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        return ok;
+    } catch {
+        return false;
     }
 }
 
@@ -26,9 +46,12 @@ export const MobileConnectPanel: React.FC = () => {
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    const [copyError, setCopyError] = useState<string | null>(null);
+    const [certTab, setCertTab] = useState<'ios' | 'android'>('ios');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [refreshKey, setRefreshKey] = useState(0);
+    const urlInputRef = useRef<HTMLInputElement>(null);
 
     const activeUrl = urls[selectedIndex] ?? null;
     const isHttps = activeUrl?.startsWith('https://') ?? false;
@@ -65,6 +88,7 @@ export const MobileConnectPanel: React.FC = () => {
     useEffect(() => {
         if (!activeUrl) return;
         let cancelled = false;
+        setCopyError(null);
         makeQrDataUrl(activeUrl).then(dataUrl => {
             if (!cancelled) setQrDataUrl(dataUrl);
         }).catch(() => {
@@ -73,12 +97,35 @@ export const MobileConnectPanel: React.FC = () => {
         return () => { cancelled = true; };
     }, [activeUrl]);
 
+    const markCopied = () => {
+        setCopyError(null);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+    };
+
+    const handleCopyFailure = () => {
+        if (activeUrl && fallbackCopyText(activeUrl)) {
+            markCopied();
+            return;
+        }
+        setCopied(false);
+        setCopyError('Clipboard access was blocked — select and copy the link above manually.');
+        urlInputRef.current?.focus();
+        urlInputRef.current?.select();
+    };
+
     const copyUrl = () => {
         if (!activeUrl) return;
-        navigator.clipboard.writeText(activeUrl).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
-        });
+        setCopyError(null);
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(activeUrl).then(() => {
+                markCopied();
+            }).catch(() => {
+                handleCopyFailure();
+            });
+        } else {
+            handleCopyFailure();
+        }
     };
 
     return (
@@ -125,13 +172,59 @@ export const MobileConnectPanel: React.FC = () => {
             </div>
 
             {isHttps && (
-                <p className="text-xs text-text-muted bg-bg-tertiary rounded-lg px-3 py-2">
-                    <strong className="text-text-secondary">iPhone first visit:</strong> Safari may warn about the certificate — tap <em>Show Details</em> → <em>visit this website</em>. This is required for camera scanning.
-                </p>
+                <div className="bg-bg-tertiary rounded-lg p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <p className="text-xs font-semibold text-text-secondary">
+                            First-visit HTTPS certificate steps
+                        </p>
+                        <div role="tablist" aria-label="Browser certificate instructions" className="inline-flex rounded-lg bg-bg-secondary p-0.5 border border-border-color">
+                            <button
+                                id="cert-tab-ios"
+                                type="button"
+                                role="tab"
+                                aria-selected={certTab === 'ios'}
+                                aria-controls="cert-panel-ios"
+                                onClick={() => setCertTab('ios')}
+                                className={`text-xs font-semibold px-2.5 py-1 rounded-md transition-colors ${
+                                    certTab === 'ios'
+                                        ? 'bg-brand-red text-white'
+                                        : 'text-text-muted hover:text-text-primary'
+                                }`}
+                            >
+                                iPhone (Safari)
+                            </button>
+                            <button
+                                id="cert-tab-android"
+                                type="button"
+                                role="tab"
+                                aria-selected={certTab === 'android'}
+                                aria-controls="cert-panel-android"
+                                onClick={() => setCertTab('android')}
+                                className={`text-xs font-semibold px-2.5 py-1 rounded-md transition-colors ${
+                                    certTab === 'android'
+                                        ? 'bg-brand-red text-white'
+                                        : 'text-text-muted hover:text-text-primary'
+                                }`}
+                            >
+                                Android (Chrome)
+                            </button>
+                        </div>
+                    </div>
+
+                    {certTab === 'ios' ? (
+                        <p id="cert-panel-ios" role="tabpanel" aria-labelledby="cert-tab-ios" className="text-xs text-text-muted">
+                            <strong className="text-text-secondary">iPhone Safari:</strong> When Safari warns about the local certificate, tap <em>Show Details</em> → <em>visit this website</em> → <em>Visit Website</em>. This is required for camera scanning.
+                        </p>
+                    ) : (
+                        <p id="cert-panel-android" role="tabpanel" aria-labelledby="cert-tab-android" className="text-xs text-text-muted">
+                            <strong className="text-text-secondary">Android Chrome:</strong> When Chrome shows <em>Your connection is not private</em>, tap <em>Advanced</em> → <em>Proceed to address (unsafe)</em>. Traffic stays on your local shop Wi‑Fi and enables camera scanning.
+                        </p>
+                    )}
+                </div>
             )}
 
             {error && !activeUrl && (
-                <p className="text-sm text-amber-600 dark:text-amber-400">{error}</p>
+                <p className="text-sm text-amber-600 dark:text-amber-400" role="alert">{error}</p>
             )}
             {error && activeUrl && (
                 <p className="text-xs text-text-muted">{error}</p>
@@ -160,11 +253,26 @@ export const MobileConnectPanel: React.FC = () => {
             )}
 
             {activeUrl && (
-                <div className="flex gap-2">
-                    <code className="flex-1 text-left text-sm bg-bg-tertiary rounded-lg px-3 py-2 font-mono truncate">{activeUrl}</code>
-                    <button onClick={copyUrl} className="btn-primary btn-sm flex-shrink-0">
-                        {copied ? 'Copied!' : 'Copy link'}
-                    </button>
+                <div className="space-y-1.5">
+                    <div className="flex gap-2">
+                        <input
+                            ref={urlInputRef}
+                            type="text"
+                            readOnly
+                            value={activeUrl}
+                            aria-label="Mobile companion URL"
+                            onFocus={e => e.currentTarget.select()}
+                            className="flex-1 text-left text-sm bg-bg-tertiary rounded-lg px-3 py-2 font-mono text-text-primary border border-transparent focus:border-brand-red focus:outline-none min-w-0"
+                        />
+                        <button type="button" onClick={copyUrl} className="btn-primary btn-sm flex-shrink-0">
+                            {copied ? 'Copied!' : 'Copy link'}
+                        </button>
+                    </div>
+                    {copyError && (
+                        <p role="alert" className="text-xs text-red-700 dark:text-red-300">
+                            {copyError}
+                        </p>
+                    )}
                 </div>
             )}
         </div>

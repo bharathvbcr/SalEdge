@@ -4,9 +4,11 @@ import { useConfig } from '../context/ConfigContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
 import { IconBuildingBank, IconWallet, IconPlus, IconTrash } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { VoucherForm } from './VoucherForm.tsx';
+import { PaymentVoucher } from '../types.ts';
 import { computeBalances } from '../utils/bankingBalances.ts';
 import { consumeOpenVoucherFormRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
@@ -31,6 +33,7 @@ export const BankingPage: React.FC = () => {
     
     const [voucherType, setVoucherType] = useState<'Receipt' | 'Payment' | null>(null);
     const [voucherPrefill, setVoucherPrefill] = useState<ReturnType<typeof consumeOpenVoucherFormRequest>>(null);
+    const [voucherToDelete, setVoucherToDelete] = useState<PaymentVoucher | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
 
     const applyVoucherFormIntent = useCallback(() => {
@@ -58,6 +61,8 @@ export const BankingPage: React.FC = () => {
             v.partyName.toLowerCase().includes(q) ||
             v.method.toLowerCase().includes(q) ||
             (v.referenceNumber?.toLowerCase().includes(q) ?? false) ||
+            (v.notes?.toLowerCase().includes(q) ?? false) ||
+            (v.serviceJobId?.toLowerCase().includes(q) ?? false) ||
             v.type.toLowerCase().includes(q)
         );
     }, [sortedVouchers, searchQuery]);
@@ -123,7 +128,25 @@ export const BankingPage: React.FC = () => {
                                             {v.type}
                                         </span>
                                     </td>
-                                    <td className="font-medium text-text-primary">{v.partyName}</td>
+                                    <td className="font-medium text-text-primary">
+                                        <div>{v.partyName}</div>
+                                        {v.voucherCategory === 'StandbyDeposit' && (
+                                            <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
+                                                Standby Deposit{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
+                                            </span>
+                                        )}
+                                        {v.voucherCategory === 'StandbyDepositRefund' && (
+                                            <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300">
+                                                Deposit Refund{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
+                                            </span>
+                                        )}
+                                        {v.voucherCategory === 'StandbyDepositApplied' && (
+                                            <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300">
+                                                Deposit Applied{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
+                                            </span>
+                                        )}
+                                        {v.notes && <div className="text-xs text-text-muted mt-0.5">{v.notes}</div>}
+                                    </td>
                                     <td>
                                         {v.method}
                                         {v.referenceNumber && <div className="text-xs text-text-muted">{v.referenceNumber}</div>}
@@ -135,19 +158,40 @@ export const BankingPage: React.FC = () => {
                                         {v.type === 'Receipt' ? v.amount.toFixed(2) : '-'}
                                     </td>
                                     <td className="text-center">
-                                        <button type="button" onClick={() => deletePaymentVoucher(v.id)} className="btn-icon text-negative hover:opacity-80" aria-label="Delete voucher"><IconTrash/></button>
+                                        <button type="button" onClick={() => setVoucherToDelete(v)} className="btn-icon text-negative hover:opacity-80" aria-label="Delete voucher"><IconTrash/></button>
                                     </td>
                                 </tr>
                             )) : sortedVouchers.length === 0 ? (
                                 <tr>
                                     <td colSpan={7} className="p-0">
-                                        <EmptyState icon={<IconBuildingBank />} title="No Vouchers Recorded" message="Use Receive/Make Payment buttons to record ledger transactions." />
+                                        <EmptyState
+                                            icon={<IconBuildingBank />}
+                                            title="No Vouchers Recorded"
+                                            message="Record customer receipts or supplier payments to keep cash and bank ledgers up to date."
+                                            action={{
+                                                label: 'Receive Money',
+                                                onClick: () => { setVoucherPrefill(null); setVoucherType('Receipt'); },
+                                            }}
+                                            secondaryAction={{
+                                                label: 'Make Payment',
+                                                onClick: () => { setVoucherPrefill(null); setVoucherType('Payment'); },
+                                            }}
+                                        />
                                     </td>
                                 </tr>
                             ) : (
                                 <tr>
                                     <td colSpan={7} className="p-0">
-                                        <EmptyState compact icon={<IconBuildingBank />} title="No matching vouchers" message="Try a different search term." />
+                                        <EmptyState
+                                            compact
+                                            icon={<IconBuildingBank />}
+                                            title="No matching vouchers"
+                                            message="Try a different search term."
+                                            action={{
+                                                label: 'Clear Search',
+                                                onClick: () => setSearchQuery(''),
+                                            }}
+                                        />
                                     </td>
                                 </tr>
                             )}
@@ -158,10 +202,24 @@ export const BankingPage: React.FC = () => {
 
             {voucherType && (
                 <VoucherForm
+                    key={voucherPrefill?.intentId != null ? `intent-${voucherPrefill.intentId}` : `manual-${voucherType}`}
                     type={voucherType}
                     initialData={voucherPrefill ?? undefined}
-                    onSave={addPaymentVoucher}
+                    onSave={voucher => Boolean(addPaymentVoucher(voucher))}
                     onClose={() => { setVoucherType(null); setVoucherPrefill(null); }}
+                />
+            )}
+
+            {voucherToDelete && (
+                <ConfirmationModal
+                    title="Delete Payment Voucher"
+                    message={`Delete ${voucherToDelete.type.toLowerCase()} voucher for ${voucherToDelete.partyName} (${defaultFirm?.financials.currencySymbol || '₹'}${voucherToDelete.amount.toFixed(2)})? You can undo this within 10 seconds.`}
+                    confirmText="Delete Voucher"
+                    onConfirm={() => {
+                        deletePaymentVoucher(voucherToDelete.id);
+                        setVoucherToDelete(null);
+                    }}
+                    onCancel={() => setVoucherToDelete(null)}
                 />
             )}
         </div>

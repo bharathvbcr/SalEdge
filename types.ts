@@ -27,6 +27,8 @@ export interface Supplier {
     email?: string;
     gstin?: string;
     address?: string;
+    openingBalance?: number;
+    openingBalanceDate?: string;
 }
 
 export interface ScrapItem {
@@ -65,8 +67,55 @@ export enum ServiceJobStatus {
     DELIVERED = 'Delivered',
 }
 
+export type StandbyBatteryStatus = 'Available' | 'Checked Out' | 'Maintenance' | 'Retired';
+export type StandbyBatteryCondition = 'Good' | 'Fair' | 'Weak' | 'Damaged';
+export type StandbyDepositStatus = 'Held' | 'Refunded' | 'Forfeited';
+
+export interface StandbyBattery {
+    id: string;
+    serialNumber: string;
+    label: string;
+    capacity: string;
+    status: StandbyBatteryStatus;
+    condition: StandbyBatteryCondition;
+    defaultDeposit: number;
+    defaultDailyRentalRate: number;
+    currentJobId?: string;
+    addedDate: string;
+    retiredDate?: string;
+    notes?: string;
+}
+
+export interface StandbyLoanerAssignment {
+    standbyBatteryId: string;
+    serialNumber: string;
+    label: string;
+    capacity?: string;
+    checkoutDate: string;
+    expectedReturnDate: string;
+    returnedDate?: string;
+    returnCondition?: StandbyBatteryCondition;
+    depositAmount: number;
+    depositPaymentMethod: PaymentMethod;
+    dailyRentalRate: number;
+    depositStatus: StandbyDepositStatus;
+    depositReceiptVoucherId?: string;
+    depositRefundVoucherId?: string;
+    rentalFeeCharged?: number;
+    damageDeduction?: number;
+    depositRefundedAmount?: number;
+    depositAppliedToService?: number;
+    /** Invoice that consumed depositAppliedToService; until set, that amount is still held. */
+    depositAppliedTransactionId?: string;
+    /** Invoice recording rental, damage or forfeiture as income. */
+    chargesTransactionId?: string;
+    refundPaymentMethod?: PaymentMethod;
+    forfeitureReason?: string;
+}
+
 export interface ServiceJob {
     id: string;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
     vehicleDetails: string;
@@ -78,17 +127,33 @@ export interface ServiceJob {
     chargeAmount?: number;
     notes?: string;
     priority: 'Low' | 'Medium' | 'High';
-    loanerItemDetails?: string; // New: Standby battery details
-    loanerStatus?: 'Given' | 'Returned'; // New: Track loaner return
+    loanerItemDetails?: string; // Legacy free-text or formatted label for standby battery
+    loanerStatus?: 'Given' | 'Returned'; // Track loaner return
+    standbyLoaner?: StandbyLoanerAssignment; // Pool-backed standby assignment & deposit tracking
+
+    // Delivery & POS Billing Fields (optional for backward compatibility with legacy jobs)
+    firmId?: string;
+    deliveredDate?: string;
+    paymentMethod?: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
+    paymentStatus?: 'Paid' | 'Due';
+    transactionId?: string;
+    sacCode?: string;
 
     // RMA / Warranty Claim Fields
     warrantyClaim?: {
         isClaim: boolean;
+        claimId?: string; // Link to dedicated WarrantyClaim
         warrantyLogId?: string; // Link to WarrantyLog
+        claimType?: WarrantyClaimType;
         companyName?: string;
+        supplierId?: string;
         ticketNumber?: string;
         sentDate?: string;
         receivedDate?: string;
+        oemApprovalStatus?: OemApprovalOutcome;
+        replacementSerialNumber?: string;
+        creditNoteReference?: string;
+        proRataAmount?: number;
         companyRemarks?: string; // e.g., "Rejected - Physical Damage" or "Approved - Replacement"
         claimDocumentGeneratedAt?: string;
     };
@@ -119,11 +184,14 @@ export interface TransactionTaxBucket {
 
 export interface Transaction {
     id: string;
-    invoiceNumber?: string; // New: Manual Invoice Number
+    invoiceNumber?: string; // Server-assigned sequential GST invoice number (or validated manual override)
+    originalInvoiceNumber?: string; // Original invoice number for credit notes / returns
+    quotationNumber?: string; // Preserved quotation number when converted to a sale
     firmId: string; // ID of the firm that made the sale
     type: 'Sale' | 'Return'; // New: Support for Credit Notes
     originalTransactionId?: string; // New: Link for returns
     date: string;
+    customerId?: string;
     customerName: string;
     customerPhone?: string;
     customerGst?: string; // New: For B2B
@@ -139,9 +207,15 @@ export interface Transaction {
     eInvoiceAckNo?: string; // E-invoice acknowledgement number
     eInvoiceAckDate?: string; // E-invoice acknowledgement date (ISO)
     eInvoiceStatus?: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    eInvoiceCancelReason?: string;
+    eInvoiceCancelRemarks?: string;
+    eInvoiceCancelledAt?: string;
     eWayBillNo?: string; // E-way bill number (goods > 50k)
     eWayBillDate?: string; // E-way bill valid-from date (ISO)
     eWayBillStatus?: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    eWayBillCancelReason?: string;
+    eWayBillCancelRemarks?: string;
+    eWayBillCancelledAt?: string;
 
     items: {
         id: string; // This will be the inventoryId for stock items
@@ -208,10 +282,14 @@ export interface Transaction {
     taxBuckets?: TransactionTaxBucket[];
     total: number;
     payments: {
-        method: 'Cash' | 'Card' | 'UPI';
+        method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
         amount: number;
+        referenceNumber?: string;
     }[];
-    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired';
+    status: 'Paid' | 'Due' | 'Quotation' | 'Converted' | 'Expired' | 'Cancelled';
+    cancelledAt?: string;
+    cancelReason?: string;
+    cancelledBy?: string;
     validUntil?: string; // Quotation validity date (YYYY-MM-DD or ISO)
     convertedToTransactionId?: string; // Invoice ID created when a quotation is converted
     revisedFromTransactionId?: string; // Original quotation ID when a quote is revised
@@ -228,6 +306,7 @@ export interface HeldBill {
     selectedFirmId: string;
     saleDate: string;
     validUntil?: string;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
     customerGst: string;
@@ -258,6 +337,11 @@ export interface PurchaseItem {
     total: number;
     batchNumber?: string;
     serialNumbers?: string[]; // Optional at time of purchase entry, can be added later
+    // GST Item Fields
+    hsnCode?: string;
+    cgstAmount?: number;
+    sgstAmount?: number;
+    igstAmount?: number;
 }
 
 export interface Purchase {
@@ -270,6 +354,12 @@ export interface Purchase {
     items: PurchaseItem[];
     subtotal: number;
     totalTax: number;
+    // GST Compliance & Split Totals
+    isInterstate?: boolean;
+    placeOfSupply?: string; // State code (e.g., "27" for Maharashtra)
+    totalCgst?: number;
+    totalSgst?: number;
+    totalIgst?: number;
     totalAmount: number;
     status: 'Received' | 'Ordered';
     paymentStatus: 'Paid' | 'Due' | 'Partial';
@@ -295,6 +385,8 @@ export interface PurchaseInvoiceUpload {
 export interface StockTakeAdjustment {
     inventoryItemId: string;
     countedQty: number;
+    /** Stock on hand when this row was counted; the count is refused if it has changed since. */
+    stockAtCount?: number;
 }
 
 export interface PaymentVoucher {
@@ -303,11 +395,93 @@ export interface PaymentVoucher {
     type: 'Receipt' | 'Payment' | 'Contra'; // Receipt = From Customer, Payment = To Supplier/Expense
     firmId: string;
     partyType?: 'Customer' | 'Supplier';
-    partyId?: string; // ID for Supplier, or "Name|Phone" for Customer
+    partyId?: string; // Stable Supplier ID or Customer ID (legacy "Name|Phone" migrated automatically)
     partyName: string; // Display Name
     amount: number;
-    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
+    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
     referenceNumber?: string; // Cheque No / UPI Ref
+    notes?: string;
+    serviceJobId?: string; // Linked service job for standby security deposit / refund
+    /** 'StandbyDepositApplied' releases a held deposit into an invoice payment of the same method, so cash nets to zero. */
+    voucherCategory?: 'General' | 'StandbyDeposit' | 'StandbyDepositRefund' | 'StandbyDepositApplied';
+    appliedToTransactionId?: string; // Invoice settled by a 'StandbyDepositApplied' voucher
+}
+
+export type WarrantyLogClaimStatus = 'None' | 'Active' | 'Replaced' | 'Voided';
+
+export type WarrantyClaimType = 'Free Replacement' | 'Pro-Rata';
+
+export type WarrantyClaimStatus =
+    | 'Open'
+    | 'Testing'
+    | 'Swapped'
+    | 'Dispatched to OEM'
+    | 'OEM Approved'
+    | 'OEM Rejected'
+    | 'Settled'
+    | 'Closed';
+
+export type OemApprovalOutcome =
+    | 'Pending'
+    | 'Approved - Replacement'
+    | 'Approved - Credit Note'
+    | 'Rejected';
+
+export interface WarrantyProRataDetails {
+    elapsedMonths: number;
+    totalMonths: number;
+    basisPrice: number;
+    discountPercent: number;
+    customerPayable: number;
+    mode: 'slab' | 'linear' | 'manual';
+    brandRule?: string;
+    slabLabel?: string;
+    overrideReason?: string;
+    transactionId?: string;
+}
+
+export interface WarrantySettlementDetails {
+    type: 'OEM Stock Replacement' | 'Supplier Credit Note';
+    date: string;
+    referenceNumber?: string;
+    amount?: number;
+    restockedSerialNumber?: string;
+    restockedInventoryId?: string;
+    voucherId?: string;
+    notes?: string;
+}
+
+export interface WarrantyClaim {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+    status: WarrantyClaimStatus;
+    claimType: WarrantyClaimType;
+    warrantyLogId: string;
+    originalSerialNumber: string;
+    productName: string;
+    productTypeId?: string;
+    customerName: string;
+    customerPhone: string;
+    originalTransactionId: string;
+    vehicleNumber?: string;
+    vehicleModel?: string;
+    saleCategory?: string;
+    linkedServiceJobId?: string;
+    supplierId?: string;
+    companyName?: string;
+    oemTicketNumber?: string;
+    sentDate?: string;
+    receivedDate?: string;
+    approvalOutcome?: OemApprovalOutcome;
+    oemRemarks?: string;
+    replacementInventoryId?: string;
+    replacementSerialNumber?: string;
+    replacementWarrantyLogId?: string;
+    proRata?: WarrantyProRataDetails;
+    settlement?: WarrantySettlementDetails;
+    settlementReference?: string;
+    claimDocumentGeneratedAt?: string;
     notes?: string;
 }
 
@@ -317,6 +491,7 @@ export interface WarrantyLog {
     inventoryId: string;
     productName: string;
     serialNumber: string;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
     saleDate: string;
@@ -327,6 +502,10 @@ export interface WarrantyLog {
     guaranteeEndDate: string; // ISO string
     warrantyPeriodMonths: number;
     warrantyEndDate: string; // ISO string
+    claimStatus?: WarrantyLogClaimStatus;
+    activeClaimId?: string;
+    replacedBySerialNumber?: string;
+    parentWarrantyLogId?: string;
 }
 
 
@@ -337,8 +516,9 @@ export interface CustomerCustomPrice {
     price: number;
 }
 
+/** Legacy profile keyed by name|phone; migrated into CustomerMaster on load. */
 export interface CustomerProfile {
-    id: string; // name|phone key
+    id: string; // legacy name|phone key or customerId
     name: string;
     phone: string;
     creditLimit?: number;
@@ -346,16 +526,34 @@ export interface CustomerProfile {
     notes?: string;
 }
 
-export interface Customer {
-    id: string; // combination of name and phone
+/** First-class customer master entity stored in MasterDataContext under stable customerId. */
+export interface CustomerMaster {
+    id: string;
     name: string;
     phone: string;
+    address?: string;
+    gstin?: string;
+    vehicleNumber?: string;
+    vehicleModel?: string;
+    saleCategory?: string;
+    creditLimit?: number;
+    /** Balance carried over from earlier books: positive = customer owes, negative = advance held. */
+    openingBalance?: number;
+    openingBalanceDate?: string;
+    customPrices?: CustomerCustomPrice[];
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+    /** Set when removed from the directory; kept so the backfill never recreates the customer. */
+    deletedAt?: string;
+}
+
+/** Enriched customer view combining CustomerMaster with derived ledger totals. */
+export interface Customer extends CustomerMaster {
     totalSpent: number;
     totalDue: number;
-    loyaltyPoints: number; // New: Available points
+    loyaltyPoints: number;
     tier?: CustomerTier;
-    creditLimit?: number;
-    customPrices?: CustomerCustomPrice[];
     tierDiscountPercent?: number;
     firstSeen: string;
     lastSeen: string;
@@ -402,6 +600,7 @@ export interface MonthlyClose {
     id: string;
     year: number;
     month: number;
+    firmId?: string;
     snapshot: PeriodSummarySnapshot;
     notes?: string;
     closedAt: string;
@@ -419,6 +618,7 @@ export interface MonthlyBreakdownRow {
 export interface YearlyClose {
     id: string;
     year: number;
+    firmId?: string;
     snapshot: PeriodSummarySnapshot;
     monthlyBreakdown: MonthlyBreakdownRow[];
     notes?: string;
@@ -442,15 +642,106 @@ export interface ShopDetails {
     phone: string;
     email: string;
     gstin: string;
+    stateCode?: string;
+    invoicePrefix?: string;
     logo?: string;
     invoiceTerms?: string; // New: Custom terms for invoice footer
+}
+
+export type InvoiceDocumentType = 'taxInvoice' | 'billOfSupply' | 'creditNote' | 'quotation';
+
+export type FinancialYearFormat = 'YY-YY' | 'YYYY-YY' | 'YY' | 'NONE';
+
+export type InvoiceSeparator = '/' | '-';
+
+export interface InvoiceSeriesRule {
+    prefix: string;
+    paddingWidth: number;
+    startingNumber: number;
+}
+
+export interface InvoiceNumberingSettings {
+    fyFormat: FinancialYearFormat;
+    separator: InvoiceSeparator;
+    series: Record<InvoiceDocumentType, InvoiceSeriesRule>;
 }
 
 export interface FinancialSettings {
     taxRegime: 'Regular' | 'Composition';
     gstRate: number;
     currencySymbol: string;
+    financialYearStart?: string;
     upiId?: string; // New: For QR Code generation
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    bankBranch?: string;
+    invoiceNumbering?: InvoiceNumberingSettings;
+}
+
+export type WorkspaceId = 'live' | 'demo';
+
+export interface WorkspaceStatus {
+    provisioned: boolean;
+    activeMode: WorkspaceId;
+    provisionedAt?: string;
+    financialYearStart?: string;
+    setupChecklistDismissed?: boolean;
+    demoSeededAt?: string;
+}
+
+export interface WorkspaceProvisionInput {
+    legalName: string;
+    gstin?: string;
+    stateCode: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    taxRegime?: 'Regular' | 'Composition';
+    gstRate?: number;
+    financialYearStart?: string;
+    invoicePrefix?: string;
+    invoiceTerms?: string;
+    upiId?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    bankBranch?: string;
+}
+
+export type InvoiceTheme = 'classic-gst' | 'compact-modern' | 'thermal-80mm' | 'thermal-58mm';
+
+export type InvoicePaperSize = 'a4' | 'a5' | 'thermal-80mm' | 'thermal-58mm';
+
+export interface InvoiceBankDetails {
+    bankName: string;
+    accountHolderName: string;
+    accountNumber: string;
+    ifscCode: string;
+    branchName: string;
+}
+
+export interface InvoiceFieldVisibility {
+    showLogo: boolean;
+    showHsnSac: boolean;
+    showItemDiscount: boolean;
+    showSerialNumbers: boolean;
+    showVehicleDetails: boolean;
+    showUpiQr: boolean;
+    showBankDetails: boolean;
+    showSignature: boolean;
+    showAmountInWords: boolean;
+    showTerms: boolean;
+}
+
+export interface InvoiceTemplateConfig {
+    theme: InvoiceTheme;
+    paperSize: InvoicePaperSize;
+    accentColor: string;
+    bankDetails: InvoiceBankDetails;
+    signatoryImage?: string;
+    signatoryLabel: string;
+    fields: InvoiceFieldVisibility;
 }
 
 export interface LoyaltySettings {
@@ -502,20 +793,30 @@ export interface PurchaseExtractionResult {
     supplierGstin?: string;
     supplierInvoiceNumber?: string;
     date?: string;
+    priceIncludesTax?: boolean;
     items: Array<{
         description: string;
         quantity: number;
         unitPrice: number;
         mrp?: number;
         taxRate?: number;
+        /** True when no rate or HSN was printed and `taxRate` came from the matched product or the default. */
+        taxRateEstimated?: boolean;
+        cgstRate?: number;
+        sgstRate?: number;
+        igstRate?: number;
         hsnCode?: string;
         batchNumber?: string;
+        matchedProductTypeId?: string;
     }>;
     subtotal?: number;
     totalTax?: number;
     totalAmount?: number;
     confidence: 'high' | 'medium' | 'low';
     warnings: string[];
+    matchedSupplierId?: string;
+    taxNormalized?: boolean;
+    passesUsed?: 1 | 2;
     meta?: AiResponseMeta;
 }
 
@@ -567,6 +868,13 @@ export interface AiBusinessSnapshot {
     };
 }
 
+export interface AiResolvedPeriod {
+    period: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate: string;
+    periodEndDate: string;
+}
+
 export interface AiInsightsResult {
     highlights: string[];
     risks: string[];
@@ -574,10 +882,17 @@ export interface AiInsightsResult {
     meta?: AiResponseMeta;
 }
 
+export interface RejectedAiAction {
+    type: string;
+    reason: string;
+}
+
 export interface AiChatMessage {
     role: 'user' | 'assistant';
     content: string;
     actions?: AiChatAction[];
+    resolvedPeriod?: AiResolvedPeriod;
+    rejectedActions?: RejectedAiAction[];
 }
 
 export type ExpenseCategory = Expense['category'];
@@ -597,6 +912,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType: 'Customer' | 'Supplier';
           partyName: string;
+          partyId?: string;
           amount: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -616,6 +932,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType?: 'Customer' | 'Supplier';
           partyName?: string;
+          partyId?: string;
           amount?: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -651,7 +968,74 @@ export interface AiActionContext {
 export interface AiChatResult {
     reply: string;
     actions?: AiChatAction[];
+    period?: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate?: string;
+    periodEndDate?: string;
+    rejectedActions?: RejectedAiAction[];
     meta?: AiResponseMeta;
+}
+
+export type WhatsAppTemplatePreset = 'english' | 'hinglish';
+
+export type WhatsAppTemplateKey =
+    | 'invoice'
+    | 'quotation'
+    | 'paymentReminder'
+    | 'ledgerStatement'
+    | 'serviceReceipt';
+
+export interface WhatsAppTemplatesConfig {
+    preset: WhatsAppTemplatePreset;
+    invoice: string;
+    quotation: string;
+    paymentReminder: string;
+    ledgerStatement: string;
+    serviceReceipt: string;
+}
+
+export interface ReminderLog {
+    id: string;
+    customerId: string;
+    transactionId?: string;
+    sentAt: string; // ISO string
+    amountDue: number;
+    channel: 'whatsapp' | 'web_share';
+    sentByRole: UserRole;
+}
+
+export type GspProviderId = 'generic' | 'nic-direct' | 'cleartax';
+
+export interface EInvoiceErrorDetail {
+    code: string;
+    message: string;
+    httpStatus?: number;
+    provider?: string;
+    operation?: string;
+    details?: Array<{ code: string; message: string }>;
+    timestamp: string;
+}
+
+export interface EInvoiceComplianceRecord {
+    transactionId: string;
+    irn: string | null;
+    ackNo: string | null;
+    ackDate: string | null;
+    eInvoiceStatus: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    eWayBillNo: string | null;
+    eWayBillDate: string | null;
+    eWayBillStatus: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    cancelReasonCode: string | null;
+    cancelRemarks: string | null;
+    cancelledAt: string | null;
+    eWayCancelReasonCode: string | null;
+    eWayCancelRemarks: string | null;
+    eWayCancelledAt: string | null;
+    gspProvider: string | null;
+    lastError: EInvoiceErrorDetail | null;
+    errorHistory: EInvoiceErrorDetail[];
+    createdAt: string;
+    updatedAt: string;
 }
 
 export interface AppPreferences {
@@ -666,15 +1050,19 @@ export interface AppPreferences {
      * (never in the shared config blob readable by every staff account).
      */
     eInvoiceMode?: 'mock' | 'live';
+    /** Selected GSP provider adapter profile for live filing. */
+    eInvoiceGspProvider?: GspProviderId;
     /** True when the firm's aggregate turnover crosses the e-invoicing mandate threshold. */
     eInvoiceMandateApplied?: boolean;
     aiSettings?: AiSettings;
+    whatsappTemplates?: WhatsAppTemplatesConfig;
 }
 
 export interface Firm {
     id: string;
     shopDetails: ShopDetails;
     financials: FinancialSettings;
+    invoiceTemplate?: InvoiceTemplateConfig;
 }
 
 export interface AppConfig {
@@ -693,15 +1081,38 @@ export interface InventoryLog {
     referenceId?: string; // e.g., transactionId
 }
 
+/** An audit row as the API returns it; older rows can miss fields. */
+export interface AuditLogEntry {
+    id: string;
+    seq?: number;
+    date: string;
+    action: string;
+    source?: 'server' | 'client';
+    entityType?: string;
+    entityId?: string;
+    userRole: string;
+    username?: string;
+    details?: string;
+    snapshot?: string | null;
+    hasSnapshot?: boolean;
+    prevHash?: string | null;
+    entryHash?: string | null;
+}
+
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    action: string;
+    source?: 'server' | 'client';
+    entityType: string;
     entityId: string;
-    userRole: UserRole;
+    userRole: UserRole | string;
+    username?: string;
     details: string;
     snapshot?: string; // JSON snapshot of deleted entity
+    hasSnapshot?: boolean;
+    prevHash?: string | null;
+    entryHash?: string | null;
 }
 
 export interface AppNotification {
@@ -715,6 +1126,6 @@ export interface AppNotification {
     referenceId?: string;
 }
 
-export type Page = 'Dashboard' | 'Sales' | 'Purchases' | 'Banking' | 'Customers' | 'Products' | 'Expenses' | 'Charging Services' | 'Warranty' | 'Reports' | 'Settings' | 'Mobile';
+export type Page = 'Dashboard' | 'Sales' | 'Purchases' | 'Banking' | 'Customers' | 'Products' | 'Expenses' | 'Charging Services' | 'Warranty' | 'Reports' | 'Settings' | 'Mobile' | 'Support';
 
 export type UserRole = 'admin' | 'staff';

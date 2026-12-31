@@ -45,6 +45,7 @@ class CacheConfig:
     cache_dir: Path = field(default_factory=lambda: Path("./data/semantic_cache"))
     max_entries: int = 10_000
     ttl_seconds: int = 86_400
+    tier1_ttl_seconds: int = 300
     vector_backend: VectorBackend = "faiss"
     threshold: ThresholdConfig = field(default_factory=ThresholdConfig)
 
@@ -74,6 +75,8 @@ class CacheLookupResult:
     entry_id: str | None
     effective_threshold: float
     latency_ms: float
+    cache_tier: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class SemanticCache:
@@ -92,6 +95,7 @@ class SemanticCache:
         cache_dir: Path | None = None,
         max_entries: int = 10_000,
         ttl_seconds: int = 86_400,
+        tier1_ttl_seconds: int = 300,
         initial_threshold: float = 0.88,
         threshold_tuner: ThresholdTuner | None = None,
     ) -> None:
@@ -105,6 +109,7 @@ class SemanticCache:
                 cache_dir=cache_dir or Path("./data/semantic_cache"),
                 max_entries=max_entries,
                 ttl_seconds=ttl_seconds,
+                tier1_ttl_seconds=tier1_ttl_seconds,
                 threshold=tuner_cfg,
             )
 
@@ -112,10 +117,12 @@ class SemanticCache:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_entries = self.config.max_entries
         self.ttl_seconds = self.config.ttl_seconds
+        self.tier1_ttl_seconds = self.config.tier1_ttl_seconds
         self._lock = threading.RLock()
         self._entries: OrderedDict[str, CacheEntry] = OrderedDict()
         self._id_to_faiss_idx: dict[str, int] = {}
         self._faiss_idx_to_id: dict[int, str] = {}
+        self._scope_to_ids: dict[tuple[str, str | None], set[str]] = {}
         self._index = faiss.IndexFlatIP(EMBED_DIM)
         self._tuner = threshold_tuner or ThresholdTuner(self.config.threshold)
         self._chroma_collection = None
@@ -147,6 +154,76 @@ class SemanticCache:
     def threshold(self) -> float:
         return self._tuner.threshold
 
+    @staticmethod
+    def _scope_key(metadata: dict[str, Any] | None) -> tuple[str, str | None]:
+        meta = metadata or {}
+        tier = str(meta.get("cache_tier") or "exact")
+        ctx = meta.get("context_key")
+        ctx_norm = None if ctx is None else str(ctx)
+        return (tier, ctx_norm)
+
+    def _index_scope(self, entry: CacheEntry) -> None:
+        key = self._scope_key(entry.metadata)
+        bucket = self._scope_to_ids.get(key)
+        if bucket is None:
+            self._scope_to_ids[key] = {entry.id}
+        else:
+            bucket.add(entry.id)
+
+    def _unindex_scope(self, entry: CacheEntry) -> None:
+        key = self._scope_key(entry.metadata)
+        bucket = self._scope_to_ids.get(key)
+        if bucket is not None:
+            bucket.discard(entry.id)
+            if not bucket:
+                self._scope_to_ids.pop(key, None)
+
+    def _search_live_candidates(
+        self,
+        vec: NDArray[np.float32],
+        candidate_ids: list[str],
+    ) -> list[tuple[float, str]]:
+        """Score ONLY live entries in candidate_ids, ignoring tombstones and other scopes."""
+        if not candidate_ids:
+            return []
+
+        faiss_ids: list[int] = []
+        valid_ids: list[str] = []
+        for eid in candidate_ids:
+            fidx = self._id_to_faiss_idx.get(eid)
+            if fidx is not None and eid in self._entries:
+                faiss_ids.append(fidx)
+                valid_ids.append(eid)
+
+        if not valid_ids:
+            return []
+
+        k = min(len(valid_ids), self._LOOKUP_K)
+        # Prefer FAISS IDSelectorArray so tombstoned vectors and unrelated scopes
+        # are filtered inside FAISS C++ without ever crowding top-k results.
+        if hasattr(faiss, "IDSelectorArray") and hasattr(faiss, "SearchParameters"):
+            try:
+                sel = faiss.IDSelectorArray(np.array(faiss_ids, dtype=np.int64))
+                params = faiss.SearchParameters(sel=sel)
+                similarities, indices = self._index.search(vec, k=k, params=params)
+                hits: list[tuple[float, str]] = []
+                for rank in range(indices.shape[1]):
+                    idx = int(indices[0][rank])
+                    if idx < 0:
+                        break
+                    eid = self._faiss_idx_to_id.get(idx)
+                    if eid is not None and eid in self._entries:
+                        hits.append((float(similarities[0][rank]), eid))
+                return hits
+            except (TypeError, AttributeError, RuntimeError):
+                pass
+
+        # Portable exact inner-product fallback over live candidate vectors.
+        mat = np.stack([self._entries[eid].embedding for eid in valid_ids]).astype(np.float32)
+        sims = (mat @ vec.reshape(-1)).tolist()
+        ranked = sorted(zip(sims, valid_ids), key=lambda item: item[0], reverse=True)
+        return ranked[:k]
+
     def lookup(
         self,
         query_embedding: NDArray[np.float32],
@@ -154,13 +231,13 @@ class SemanticCache:
         ood_gamma: float = 0.02,
         ood_delta: float = 2.0,
         context_key: str | None = None,
+        cache_tier: str = "exact",
     ) -> CacheLookupResult:
         """Find the closest live, in-context cached answer above threshold.
 
-        ``context_key`` fingerprints the request's RAG context. When provided, an
-        entry only counts as a hit if it was stored under the *same* context, so
-        two identical questions asked over different business data (or different
-        reporting periods) never share a cached — and now stale — answer.
+        Searches strictly over live entries matching ``(cache_tier, context_key)``,
+        so tombstoned vectors and unrelated task/context entries can never cause
+        false misses or cross-task collisions.
         """
         t0 = time.perf_counter()
 
@@ -168,32 +245,27 @@ class SemanticCache:
             self._purge_expired()
 
             tau_eff = self._tuner.effective_threshold(ood_score, ood_gamma, ood_delta)
+            scope = (cache_tier or "exact", None if context_key is None else str(context_key))
+            candidate_ids = list(self._scope_to_ids.get(scope, ()))
 
-            if self._index.ntotal == 0:
+            if not candidate_ids or self._index.ntotal == 0:
                 self._tuner.record_query(was_hit=False)
                 return self._miss(t0, 0.0, ood_score, ood_gamma, ood_delta, tau_eff)
 
             vec = query_embedding.reshape(1, -1).astype(np.float32)
-            k = min(self._index.ntotal, self._LOOKUP_K)
-            similarities, indices = self._index.search(vec, k=k)
-            best_sim = float(similarities[0][0]) if similarities.size else 0.0
+            ranked = self._search_live_candidates(vec, candidate_ids)
+            best_sim = ranked[0][0] if ranked else 0.0
 
-            for rank in range(indices.shape[1]):
-                idx = int(indices[0][rank])
-                sim = float(similarities[0][rank])
-                if idx < 0 or sim < tau_eff:
-                    break  # neighbours are sorted desc; nothing further can qualify
+            for sim, entry_id in ranked:
+                if sim < tau_eff:
+                    break  # candidates are sorted desc; nothing further can qualify
 
-                entry_id = self._faiss_idx_to_id.get(idx)
-                if entry_id is None or entry_id not in self._entries:
-                    continue  # tombstoned vector still in the index — skip it
-
-                entry = self._entries[entry_id]
+                entry = self._entries.get(entry_id)
+                if entry is None:
+                    continue
                 if entry.is_expired():
                     self._remove_entry(entry_id)
                     continue
-                if (entry.metadata.get("context_key") or "") != (context_key or ""):
-                    continue  # same question, different underlying data (or none) — not a valid hit
 
                 self._entries.move_to_end(entry_id)
                 entry.last_accessed = time.time()
@@ -207,6 +279,8 @@ class SemanticCache:
                     entry_id=entry_id,
                     effective_threshold=tau_eff,
                     latency_ms=(time.perf_counter() - t0) * 1000,
+                    cache_tier=str(entry.metadata.get("cache_tier") or "exact"),
+                    metadata=dict(entry.metadata),
                 )
 
             self._tuner.record_query(was_hit=False)
@@ -236,6 +310,7 @@ class SemanticCache:
         response_text: str,
         embedding: NDArray[np.float32],
         metadata: dict[str, Any] | None = None,
+        ttl_seconds: int | None = None,
     ) -> str:
         with self._lock:
             self._purge_expired()
@@ -243,6 +318,8 @@ class SemanticCache:
 
             entry_id = str(uuid.uuid4())
             now = time.time()
+            entry_meta = dict(metadata or {})
+            entry_meta.setdefault("cache_tier", "exact")
             entry = CacheEntry(
                 id=entry_id,
                 query_text=query_text,
@@ -250,8 +327,8 @@ class SemanticCache:
                 embedding=embedding.copy(),
                 created_at=now,
                 last_accessed=now,
-                ttl_seconds=self.ttl_seconds,
-                metadata=metadata or {},
+                ttl_seconds=self.ttl_seconds if ttl_seconds is None else int(ttl_seconds),
+                metadata=entry_meta,
             )
 
             faiss_idx = self._index.ntotal
@@ -259,14 +336,20 @@ class SemanticCache:
             self._entries[entry_id] = entry
             self._id_to_faiss_idx[entry_id] = faiss_idx
             self._faiss_idx_to_id[faiss_idx] = entry_id
+            self._index_scope(entry)
 
             if self._chroma_collection is not None:
                 try:
+                    chroma_meta = {
+                        k: v if isinstance(v, (str, int, float, bool)) else json.dumps(v)
+                        for k, v in entry_meta.items()
+                        if v is not None
+                    }
                     self._chroma_collection.add(
                         ids=[entry_id],
                         embeddings=[embedding.tolist()],
                         documents=[query_text],
-                        metadatas=[{"response": response_text, **(metadata or {})}],
+                        metadatas=[{"response": response_text, **chroma_meta}],
                     )
                 except Exception as exc:
                     logger.debug("Chroma store skipped for %s: %s", entry_id, exc)
@@ -301,13 +384,51 @@ class SemanticCache:
             self._remove_entry(entry_id)
             return True
 
+    def invalidate_domains(
+        self,
+        domains: list[str] | None = None,
+        *,
+        invalidate_all: bool = False,
+        include_templates: bool = False,
+    ) -> int:
+        """Remove cached entries tagged with any of ``domains``.
+
+        By default, domain writes only invalidate Tier 1 ``exact`` entries so
+        Tier 2 ``template`` entries stay warm and hydrate live snapshot values.
+        Full resets (``invalidate_all=True``) clear Tier 1 entries (and Tier 2
+        if ``include_templates=True``).
+        """
+        target_domains = {d.strip().lower() for d in (domains or []) if d and d.strip()}
+        if not invalidate_all and not target_domains:
+            return 0
+
+        with self._lock:
+            to_remove: list[str] = []
+            for eid, entry in self._entries.items():
+                tier = str(entry.metadata.get("cache_tier") or "exact")
+                if tier == "template" and not include_templates:
+                    continue
+                if invalidate_all:
+                    to_remove.append(eid)
+                    continue
+                raw_domains = entry.metadata.get("domains") or []
+                entry_domains = {str(d).strip().lower() for d in raw_domains if d}
+                if entry_domains & target_domains:
+                    to_remove.append(eid)
+
+            for eid in to_remove:
+                self._remove_entry(eid)
+            return len(to_remove)
+
     def _evict_lru_if_needed(self) -> None:
         while len(self._entries) >= self.max_entries:
             oldest_id, _ = next(iter(self._entries.items()))
             self._remove_entry(oldest_id)
 
     def _remove_entry(self, entry_id: str) -> None:
-        existed = self._entries.pop(entry_id, None) is not None
+        removed = self._entries.pop(entry_id, None)
+        if removed is not None:
+            self._unindex_scope(removed)
         faiss_idx = self._id_to_faiss_idx.pop(entry_id, None)
         if faiss_idx is not None:
             self._faiss_idx_to_id.pop(faiss_idx, None)
@@ -322,9 +443,10 @@ class SemanticCache:
             (self.cache_dir / f"{entry_id}.json").unlink(missing_ok=True)
         except OSError as exc:
             logger.debug("Could not delete cache file for %s: %s", entry_id, exc)
-        if existed:
+        if removed is not None:
             self._removals_since_rebuild += 1
-        if len(self._entries) == 0 or self._removals_since_rebuild >= _REBUILD_REMOVAL_THRESHOLD:
+        rebuild_limit = min(_REBUILD_REMOVAL_THRESHOLD, max(64, len(self._entries)))
+        if len(self._entries) == 0 or self._removals_since_rebuild >= rebuild_limit:
             self._removals_since_rebuild = 0
             self._rebuild_index()
 
@@ -332,10 +454,12 @@ class SemanticCache:
         self._index = faiss.IndexFlatIP(EMBED_DIM)
         self._id_to_faiss_idx.clear()
         self._faiss_idx_to_id.clear()
+        self._scope_to_ids.clear()
         for i, (entry_id, entry) in enumerate(self._entries.items()):
             self._index.add(entry.embedding.reshape(1, -1))
             self._id_to_faiss_idx[entry_id] = i
             self._faiss_idx_to_id[i] = entry_id
+            self._index_scope(entry)
 
     def _purge_expired(self) -> None:
         now = time.time()

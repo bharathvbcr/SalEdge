@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="theme-color" content="#D32F2F" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#C62828" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="SalEdge" />
@@ -15,19 +15,40 @@
       @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
       
       :root {
-        --brand-red: #D32F2F;
-        --focus-ring-color: rgba(211, 47, 47, 0.2);
-        
-        /* Light Theme */
+        /* Light Theme (WCAG 2.1 AA compliant) */
+        --brand-red-rgb: 198 40 40;
+        --brand-red: rgb(var(--brand-red-rgb));
+        --brand-red-hover: #991b1b;
+        --brand-red-solid: #c62828;
+        --brand-red-solid-hover: #991b1b;
+        --brand-red-on-solid: #ffffff;
+        --focus-ring-color: rgba(198, 40, 40, 0.25);
+        --focus-outline-color: var(--brand-red);
+        --link-color: #1d4ed8;
+        --link-hover-color: #1e40af;
+
+        --btn-success-bg: #15803d;
+        --btn-success-hover: #166534;
+        --btn-danger-bg: #dc2626;
+        --btn-danger-hover: #b91c1c;
+        --btn-warning-bg: #a16207;
+        --btn-warning-hover: #854d0e;
+        --btn-info-bg: #2563eb;
+        --btn-info-hover: #1d4ed8;
+        --btn-indigo-bg: #4f46e5;
+        --btn-indigo-hover: #4338ca;
+        --btn-purple-bg: #9333ea;
+        --btn-purple-hover: #7e22ce;
+
         --bg-primary: rgb(248 250 252); /* slate-50 */
         --bg-secondary: rgb(255 255 255); /* white */
         --bg-tertiary: rgb(241 245 249); /* slate-100 */
         --text-primary: rgb(15 23 42); /* slate-900 */
         --text-secondary: rgb(51 65 85); /* slate-700 */
-        --text-muted: rgb(100 116 139); /* slate-500 */
-        --border-color: rgba(0, 0, 0, 0.08);
+        --text-muted: rgb(71 85 105); /* slate-600 */
+        --border-color: rgb(110 124 143); /* >= 3.0:1 on all light surfaces */
         --glass-bg: rgba(255, 255, 255, 0.6);
-        --glass-border: rgba(255, 255, 255, 0.3);
+        --glass-border: rgba(110, 124, 143, 0.45);
 
         --status-green-bg: #dcfce7; --status-green-text: #166534;
         --status-red-bg: #fee2e2; --status-red-text: #991b1b;
@@ -37,22 +58,77 @@
       }
 
       body.dark {
-        /* Dark Theme - High Contrast */
+        /* Dark Theme (WCAG 2.1 AA compliant) */
+        --brand-red-rgb: 248 113 113;
+        --brand-red: rgb(var(--brand-red-rgb));
+        --brand-red-hover: #fca5a5;
+        --brand-red-solid: #c62828;
+        --brand-red-solid-hover: #991b1b;
+        --brand-red-on-solid: #ffffff;
+        --focus-ring-color: rgba(248, 113, 113, 0.35);
+        --focus-outline-color: var(--brand-red);
+        --link-color: #60a5fa;
+        --link-hover-color: #93c5fd;
+
         --bg-primary: rgb(2 6 23); /* slate-950 */
         --bg-secondary: rgb(15 23 42); /* slate-900 */
         --bg-tertiary: rgb(30 41 59); /* slate-800 */
         --text-primary: rgb(248 250 252); /* slate-50 */
         --text-secondary: rgb(203 213 225); /* slate-300 */
         --text-muted: rgb(148 163 184); /* slate-400 */
-        --border-color: rgb(51 65 85); /* slate-700 */
+        --border-color: rgb(125 141 163); /* >= 3.0:1 on all dark surfaces */
         --glass-bg: rgba(15, 23, 42, 0.6);
-        --glass-border: rgba(255, 255, 255, 0.15);
+        --glass-border: rgba(148, 163, 184, 0.45);
 
         --status-green-bg: #14532d; --status-green-text: #dcfce7;
         --status-red-bg: #7f1d1d; --status-red-text: #fee2e2;
         --status-yellow-bg: #713f12; --status-yellow-text: #fef9c3;
         --status-blue-bg: #1e3a8a; --status-blue-text: #dbeafe;
         --status-purple-bg: #581c87; --status-purple-text: #e9d5ff;
+      }
+
+      body.dark.high-contrast,
+      body.high-contrast {
+        /* High-Contrast Theme (WCAG 2.1 AAA >= 7.0:1 text, >= 4.5:1 borders) */
+        --brand-red-rgb: 255 138 138;
+        --brand-red: rgb(var(--brand-red-rgb));
+        --brand-red-hover: #ffb3b3;
+        --brand-red-solid: #991b1b;
+        --brand-red-solid-hover: #7f1d1d;
+        --brand-red-on-solid: #ffffff;
+        --focus-ring-color: rgba(253, 224, 71, 0.5);
+        --focus-outline-color: #fde047;
+        --link-color: #7dd3fc;
+        --link-hover-color: #bae6fd;
+
+        --btn-success-bg: #166534;
+        --btn-success-hover: #14532d;
+        --btn-danger-bg: #991b1b;
+        --btn-danger-hover: #7f1d1d;
+        --btn-warning-bg: #713f12;
+        --btn-warning-hover: #422006;
+        --btn-info-bg: #1e40af;
+        --btn-info-hover: #1e3a8a;
+        --btn-indigo-bg: #3730a3;
+        --btn-indigo-hover: #312e81;
+        --btn-purple-bg: #6b21a8;
+        --btn-purple-hover: #581c87;
+
+        --bg-primary: rgb(0 0 0);
+        --bg-secondary: rgb(12 12 16);
+        --bg-tertiary: rgb(24 24 30);
+        --text-primary: rgb(255 255 255);
+        --text-secondary: rgb(241 245 249);
+        --text-muted: rgb(203 213 225);
+        --border-color: rgb(180 190 204);
+        --glass-bg: rgba(12, 12, 16, 0.92);
+        --glass-border: rgb(180 190 204);
+
+        --status-green-bg: #052e16; --status-green-text: #bbf7d0;
+        --status-red-bg: #450a0a; --status-red-text: #fecaca;
+        --status-yellow-bg: #422006; --status-yellow-text: #fef08a;
+        --status-blue-bg: #172554; --status-blue-text: #bfdbfe;
+        --status-purple-bg: #3b0764; --status-purple-text: #e9d5ff;
       }
       
       body {
@@ -68,18 +144,6 @@
 </head>
 <body class="bg-bg-primary">
     <div id="root"></div>
-    <script type="importmap">
-    {
-      "imports": {
-        "react": "https://aistudiocdn.com/react@^19.2.0",
-        "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/",
-        "react/": "https://aistudiocdn.com/react@^19.2.0/",
-        "recharts": "https://aistudiocdn.com/recharts@^2.12.7",
-        "jspdf": "https://aistudiocdn.com/jspdf@^2.5.1",
-        "html2canvas": "https://aistudiocdn.com/html2canvas@^1.4.1"
-      }
-    }
-    </script>
     <script type="module" src="/index.tsx"></script>
 </body>
 </html>

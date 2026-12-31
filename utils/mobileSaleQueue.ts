@@ -1,15 +1,29 @@
 import { PAGE_INTENT_EVENT } from './pageActions.ts';
 
 export interface MobileSaleQueueItem {
+    id?: number;
     inventoryItemId: string;
     firmId: string;
     scannedCode: string;
     label: string;
     serialNumber?: string;
+    scannedByUserId?: number;
+    scannedByUsername?: string;
+    scannedByDisplayName?: string;
+    status?: 'pending' | 'claimed';
+    claimedByUserId?: number | null;
+    claimedByUsername?: string | null;
+    claimedAt?: string | null;
+    createdAt?: string;
 }
 
-const QUEUE_KEY = 'bsms_mobile_sale_queue';
+// Local tab navigation intent key — intentionally kept in sessionStorage
+// so navigating to Sales stays independent per device/tab.
 const OPEN_SALE_KEY = 'bsms_mobile_open_sale';
+
+// Legacy local-only queue key retained solely for backwards compatibility;
+// live mobile-to-desktop queue state is persisted via `/api/sale-queue`.
+const QUEUE_KEY = 'bsms_mobile_sale_queue';
 
 export function getSaleQueue(): MobileSaleQueueItem[] {
     try {

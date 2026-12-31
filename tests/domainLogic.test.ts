@@ -5,9 +5,15 @@ import { computeProfitLoss } from '../utils/reports.ts';
 import { computeDayBook, computePeriodSummary } from '../utils/periodSummary.ts';
 import { computeBalances } from '../utils/bankingBalances.ts';
 import { addMonthsClamped, computeWarrantyEnds, calendarDaysUntil, isOnOrBeforeDay } from '../utils/warrantyDates.ts';
-import { getWarrantyStatus } from '../utils/warrantyLookup.ts';
+import {
+    formatWarrantyVehicleDetails,
+    getExpiringSoonWarranties,
+    getWarrantyStatus,
+    reconcileTransactionWarrantyLogs,
+} from '../utils/warrantyLookup.ts';
 import { toDateKey } from '../utils/reportPeriods.ts';
-import { toDateKeyLocal } from '../utils/localDate.ts';
+import { toDateKeyLocal, addDaysToDateKey } from '../utils/localDate.ts';
+import { formatUpiPayUri, generateUpiQrDataUrl } from '../utils/upiQr.ts';
 import { setSaleQueue, getSaleQueue, MobileSaleQueueItem } from '../utils/mobileSaleQueue.ts';
 import { Expense, PaymentVoucher, Transaction, WarrantyLog } from '../types.ts';
 
@@ -125,6 +131,25 @@ describe('daily close day book with vouchers', () => {
         assert.equal(b.cashBalance, -1000 + 400);
         assert.equal(b.bankBalance, 1000 - 400);
     });
+
+    it('aggregates Cheque vouchers into bankIn (not cardIn) while keeping Card in cardIn', () => {
+        const db = computeDayBook([], [], '2026-08-22', 'all', [
+            { id: 'V1', date: '2026-08-22T10:00:00Z', type: 'Receipt', firmId: 'F1', partyName: 'C1', amount: 8000, method: 'Cheque', referenceNumber: 'CHQ-1' },
+            { id: 'V2', date: '2026-08-22T11:00:00Z', type: 'Payment', firmId: 'F1', partyName: 'S1', amount: 2500, method: 'Cheque', referenceNumber: 'CHQ-2' },
+            { id: 'V3', date: '2026-08-22T12:00:00Z', type: 'Receipt', firmId: 'F1', partyName: 'C2', amount: 1200, method: 'Card' },
+        ]);
+        assert.equal(db.bankIn, 5500);
+        assert.equal(db.cardIn, 1200);
+        assert.equal(db.cashIn, 0);
+        assert.equal(db.expectedCash, 0);
+
+        const b = computeBalances([], [], [], [
+            { id: 'V1', date: '2026-08-22T10:00:00Z', type: 'Receipt', firmId: 'F1', partyName: 'C1', amount: 8000, method: 'Cheque' },
+            { id: 'V2', date: '2026-08-22T11:00:00Z', type: 'Payment', firmId: 'F1', partyName: 'S1', amount: 2500, method: 'Cheque' },
+        ]);
+        assert.equal(b.cashBalance, 0);
+        assert.equal(b.bankBalance, 5500);
+    });
 });
 
 describe('period summary with credit notes', () => {
@@ -223,5 +248,310 @@ describe('mobile scan queue storage failures', () => {
                 value: original,
             });
         }
+    });
+});
+
+describe('warranty log reconciliation on invoice edits', () => {
+    const baseItem = {
+        id: 'INV-1',
+        name: 'Exide Xpress 150Ah',
+        quantity: 2,
+        price: 12000,
+        serialNumbers: 'SN-100, SN-200',
+        guaranteePeriodMonths: 18,
+        warrantyPeriodMonths: 18,
+        discount: { type: 'fixed' as const, value: 0 },
+    };
+
+    const existingLogs: WarrantyLog[] = [
+        {
+            id: 'WTY-EXISTING-1',
+            transactionId: 'T1',
+            inventoryId: 'INV-1',
+            productName: 'Exide Xpress 150Ah',
+            serialNumber: 'SN-100',
+            customerName: 'Old Name',
+            customerPhone: '9000000001',
+            saleDate: '2026-01-15T10:00:00.000Z',
+            saleCategory: '4-Wheeler',
+            vehicleModel: 'Swift',
+            vehicleNumber: 'DL-01-AA-1111',
+            guaranteePeriodMonths: 18,
+            guaranteeEndDate: '2027-07-15T10:00:00.000Z',
+            warrantyPeriodMonths: 18,
+            warrantyEndDate: '2029-01-15T10:00:00.000Z',
+        },
+        {
+            id: 'WTY-EXISTING-2',
+            transactionId: 'T1',
+            inventoryId: 'INV-1',
+            productName: 'Exide Xpress 150Ah',
+            serialNumber: 'SN-200',
+            customerName: 'Old Name',
+            customerPhone: '9000000001',
+            saleDate: '2026-01-15T10:00:00.000Z',
+            guaranteePeriodMonths: 18,
+            guaranteeEndDate: '2027-07-15T10:00:00.000Z',
+            warrantyPeriodMonths: 18,
+            warrantyEndDate: '2029-01-15T10:00:00.000Z',
+        },
+        {
+            id: 'WTY-OTHER-TX',
+            transactionId: 'T2',
+            inventoryId: 'INV-9',
+            productName: 'Amaron 65Ah',
+            serialNumber: 'SN-999',
+            customerName: 'Other Customer',
+            customerPhone: '9888888888',
+            saleDate: '2026-01-10T10:00:00.000Z',
+            guaranteePeriodMonths: 12,
+            guaranteeEndDate: '2027-01-10T10:00:00.000Z',
+            warrantyPeriodMonths: 12,
+            warrantyEndDate: '2028-01-10T10:00:00.000Z',
+        },
+    ];
+
+    it('preserves WarrantyLog IDs on routine invoice edits while updating mutable fields', () => {
+        const edited = txn({
+            id: 'T1',
+            date: '2026-02-01T10:00:00.000Z',
+            customerName: 'Updated Name',
+            customerPhone: '9111111111',
+            saleCategory: 'Inverter',
+            vehicleModel: 'Luminous 900VA',
+            vehicleNumber: 'INV-HOME',
+            items: [{ ...baseItem, guaranteePeriodMonths: 24, warrantyPeriodMonths: 12 }],
+        });
+
+        const reconciled = reconcileTransactionWarrantyLogs(existingLogs, edited, i => `WTY-NEW-${i}`);
+        assert.equal(reconciled.length, 3);
+        assert.equal(reconciled[0].id, 'WTY-OTHER-TX');
+
+        const sn100 = reconciled.find(l => l.serialNumber === 'SN-100');
+        const sn200 = reconciled.find(l => l.serialNumber === 'SN-200');
+        assert.equal(sn100?.id, 'WTY-EXISTING-1');
+        assert.equal(sn200?.id, 'WTY-EXISTING-2');
+        assert.equal(sn100?.customerName, 'Updated Name');
+        assert.equal(sn100?.customerPhone, '9111111111');
+        assert.equal(sn100?.saleCategory, 'Inverter');
+        assert.equal(sn100?.vehicleModel, 'Luminous 900VA');
+        assert.equal(sn100?.vehicleNumber, 'INV-HOME');
+        assert.equal(sn100?.guaranteePeriodMonths, 24);
+        assert.equal(sn100?.warrantyPeriodMonths, 12);
+        assert.equal(new Date(sn100!.guaranteeEndDate).getFullYear(), 2028);
+    });
+
+    it('falls back to serialNumber within the same transaction if inventoryId changes', () => {
+        const edited = txn({
+            id: 'T1',
+            date: '2026-01-15T10:00:00.000Z',
+            items: [{ ...baseItem, id: 'INV-REPLACED', serialNumbers: 'SN-100' }],
+        });
+
+        const reconciled = reconcileTransactionWarrantyLogs(existingLogs, edited, i => `WTY-NEW-${i}`);
+        const sn100 = reconciled.find(l => l.serialNumber === 'SN-100');
+        assert.equal(sn100?.id, 'WTY-EXISTING-1');
+        assert.equal(sn100?.inventoryId, 'INV-REPLACED');
+    });
+
+    it('mints new IDs only for newly added serials and drops removed serials', () => {
+        const edited = txn({
+            id: 'T1',
+            date: '2026-01-15T10:00:00.000Z',
+            items: [{ ...baseItem, serialNumbers: 'SN-100, SN-300' }],
+        });
+
+        const reconciled = reconcileTransactionWarrantyLogs(existingLogs, edited, i => `WTY-NEW-${i}`);
+        const forT1 = reconciled.filter(l => l.transactionId === 'T1');
+        assert.deepEqual(
+            forT1.map(l => [l.serialNumber, l.id]),
+            [
+                ['SN-100', 'WTY-EXISTING-1'],
+                ['SN-300', 'WTY-NEW-0'],
+            ],
+        );
+        assert.equal(reconciled.find(l => l.serialNumber === 'SN-200'), undefined);
+    });
+
+    it('removes transaction warranty logs on Quotation or Return conversion without affecting other sales', () => {
+        const quotation = txn({ id: 'T1', status: 'Quotation', items: [baseItem] });
+        const afterQuotation = reconcileTransactionWarrantyLogs(existingLogs, quotation, i => `WTY-NEW-${i}`);
+        assert.deepEqual(afterQuotation.map(l => l.id), ['WTY-OTHER-TX']);
+
+        const returnTx = txn({ id: 'T1', type: 'Return', status: 'Paid', items: [baseItem] });
+        const afterReturn = reconcileTransactionWarrantyLogs(existingLogs, returnTx, i => `WTY-NEW-${i}`);
+        assert.deepEqual(afterReturn.map(l => l.id), ['WTY-OTHER-TX']);
+    });
+});
+
+describe('warranty vehicle details formatting with transaction fallback', () => {
+    it('formats category, model, and number directly from WarrantyLog', () => {
+        const formatted = formatWarrantyVehicleDetails({
+            transactionId: 'T1',
+            saleCategory: '4-Wheeler',
+            vehicleModel: 'Maruti Swift',
+            vehicleNumber: 'DL-5C-1234',
+        });
+        assert.equal(formatted, '[4-Wheeler] Maruti Swift DL-5C-1234');
+    });
+
+    it('falls back to linked Transaction when legacy WarrantyLog lacks vehicle fields', () => {
+        const txs = [
+            txn({
+                id: 'T-LEGACY',
+                saleCategory: '2-Wheeler',
+                vehicleModel: 'Honda Activa',
+                vehicleNumber: 'KA-01-XY-9876',
+            }),
+        ];
+        const formatted = formatWarrantyVehicleDetails({ transactionId: 'T-LEGACY' }, txs);
+        assert.equal(formatted, '[2-Wheeler] Honda Activa KA-01-XY-9876');
+    });
+
+    it('returns empty string only when neither WarrantyLog nor Transaction has vehicle data', () => {
+        const txs = [txn({ id: 'T-EMPTY' })];
+        assert.equal(formatWarrantyVehicleDetails({ transactionId: 'T-EMPTY' }, txs), '');
+    });
+});
+
+describe('dashboard expiring-soon warranty filter (0 to 30 calendar days)', () => {
+    function logWithEnd(id: string, warrantyEndDate: string): WarrantyLog {
+        return {
+            id,
+            transactionId: 'T1',
+            inventoryId: 'INV-1',
+            productName: 'Battery',
+            serialNumber: id,
+            customerName: 'Customer',
+            customerPhone: '9876543210',
+            saleDate: '2025-01-01T00:00:00.000Z',
+            guaranteePeriodMonths: 12,
+            guaranteeEndDate: '2026-01-01T00:00:00.000Z',
+            warrantyPeriodMonths: 12,
+            warrantyEndDate,
+        };
+    }
+
+    it('includes same-day IST boundary expiry (0 days) and 30-day boundary, excludes -1 and 31 days', () => {
+        // Local midday on 2026-06-15; a same-day end timestamp earlier that morning
+        // (e.g. 05:30 IST from UTC midnight) must still count as 0 days remaining.
+        const now = new Date(2026, 5, 15, 14, 30, 0);
+        const yesterday = new Date(2026, 5, 14, 23, 59, 0).toISOString();
+        const todayEarlier = new Date(2026, 5, 15, 5, 30, 0).toISOString();
+        const in10Days = new Date(2026, 5, 25, 12, 0, 0).toISOString();
+        const in30DaysLate = new Date(2026, 6, 15, 23, 59, 0).toISOString();
+        const in31DaysEarly = new Date(2026, 6, 16, 0, 1, 0).toISOString();
+
+        const logs = [
+            logWithEnd('EXP-YESTERDAY', yesterday),
+            logWithEnd('EXP-31', in31DaysEarly),
+            logWithEnd('EXP-30', in30DaysLate),
+            logWithEnd('EXP-TODAY', todayEarlier),
+            logWithEnd('EXP-10', in10Days),
+        ];
+
+        const result = getExpiringSoonWarranties(logs, now, 30);
+        assert.deepEqual(
+            result.map(l => l.id),
+            ['EXP-TODAY', 'EXP-10', 'EXP-30'],
+        );
+    });
+});
+
+describe('POS payment modes (Bank Transfer & Cheque)', () => {
+    it('computeDayBook routes both Bank Transfer and Cheque into bankIn (and reverses on Return)', () => {
+        const db = computeDayBook(
+            [
+                txn({
+                    id: 'T-BT',
+                    date: '2026-08-22T10:00:00Z',
+                    total: 8000,
+                    payments: [
+                        { method: 'Bank Transfer', amount: 5000, referenceNumber: 'UTR123456' },
+                        { method: 'Cheque', amount: 3000, referenceNumber: 'CHQ-00981' },
+                    ],
+                }),
+                txn({
+                    id: 'R-CHQ',
+                    type: 'Return',
+                    date: '2026-08-22T12:00:00Z',
+                    total: 1000,
+                    payments: [{ method: 'Cheque', amount: 1000, referenceNumber: 'CHQ-REF-1' }],
+                }),
+            ],
+            [],
+            '2026-08-22',
+            'F1',
+        );
+        assert.equal(db.cashIn, 0);
+        assert.equal(db.upiIn, 0);
+        assert.equal(db.cardIn, 0);
+        assert.equal(db.bankIn, 7000);
+    });
+
+    it('computeBalances routes Bank Transfer and Cheque payments to bankBalance', () => {
+        const b = computeBalances(
+            [
+                txn({
+                    id: 'T-MIX',
+                    total: 12000,
+                    payments: [
+                        { method: 'Cash', amount: 2000 },
+                        { method: 'Bank Transfer', amount: 6000, referenceNumber: 'NEFT-88' },
+                        { method: 'Cheque', amount: 4000, referenceNumber: 'CHQ-77' },
+                    ],
+                }),
+            ],
+            [],
+            [],
+            [],
+        );
+        assert.equal(b.cashBalance, 2000);
+        assert.equal(b.bankBalance, 10000);
+    });
+});
+
+describe('local UPI QR helper', () => {
+    it('formats a valid upi://pay URI with encoded payee name and note', () => {
+        const uri = formatUpiPayUri({
+            upiId: ' shop@okaxis ',
+            payeeName: 'Power Cell & Co',
+            amount: 4599.5,
+            note: 'Invoice INV-101',
+        });
+        assert.equal(
+            uri,
+            'upi://pay?pa=shop@okaxis&pn=Power%20Cell%20%26%20Co&am=4599.50&cu=INR&tn=Invoice%20INV-101'
+        );
+    });
+
+    it('omits tn parameter when note is empty', () => {
+        const uri = formatUpiPayUri({
+            upiId: 'merchant@upi',
+            payeeName: 'SalEdge',
+            amount: 100,
+            note: '   ',
+        });
+        assert.equal(uri, 'upi://pay?pa=merchant@upi&pn=SalEdge&am=100.00&cu=INR');
+    });
+
+    it('generates a local PNG data URL offline via qrcode', async () => {
+        const dataUrl = await generateUpiQrDataUrl({
+            upiId: 'merchant@upi',
+            payeeName: 'SalEdge',
+            amount: 1250,
+            note: 'POS Sale',
+        });
+        assert.ok(dataUrl.startsWith('data:image/png;base64,'));
+        assert.ok(dataUrl.length > 100);
+    });
+});
+
+describe('due-date preset calculation', () => {
+    it('computes +7d, +15d, and +30d presets including month and year rollovers', () => {
+        assert.equal(addDaysToDateKey('2026-08-22', 7), '2026-08-29');
+        assert.equal(addDaysToDateKey('2026-08-22', 15), '2026-09-06');
+        assert.equal(addDaysToDateKey('2026-08-22', 30), '2026-09-21');
+        assert.equal(addDaysToDateKey('2026-12-20', 15), '2027-01-04');
     });
 });

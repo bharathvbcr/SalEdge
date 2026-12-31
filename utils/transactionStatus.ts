@@ -3,22 +3,40 @@ import type { Transaction } from '../types.js';
 export type TransactionStatus = Transaction['status'];
 export type EffectiveQuotationStatus = 'Open' | 'Converted' | 'Expired';
 
-const NON_SALE_STATUSES: ReadonlySet<TransactionStatus> = new Set([
+const QUOTATION_STATUSES: ReadonlySet<TransactionStatus> = new Set([
     'Quotation',
     'Converted',
     'Expired',
 ]);
 
+/** True for quotation-lifecycle documents only; use it for wording and routing, not totals. */
+export function isQuotationStatus(status: TransactionStatus): boolean {
+    return QUOTATION_STATUSES.has(status);
+}
+
+export function isQuotationTransaction(t: Pick<Transaction, 'status'>): boolean {
+    return isQuotationStatus(t.status);
+}
+
 /**
- * Returns true for any quotation-lifecycle status (open, converted, or expired).
+ * Returns true for quotations (open, converted, expired) and cancelled bills.
  * These records must never affect stock quantities, GST returns, revenue charts,
  * drawer balances, or customer spend/dues.
  */
 export function isNonSaleStatus(status: TransactionStatus): boolean {
-    return NON_SALE_STATUSES.has(status);
+    return status === 'Cancelled' || isQuotationStatus(status);
 }
 
 export function isNonSaleTransaction(t: Pick<Transaction, 'status'>): boolean {
+    return isNonSaleStatus(t.status);
+}
+
+/**
+ * True for records that never count toward any total: revenue, GST, dues, cash,
+ * stock movement or accounting exports. Every report and export filters through
+ * this, so a new non-counting status only has to be added to `isNonSaleStatus`.
+ */
+export function isExcludedFromTotals(t: Pick<Transaction, 'status'>): boolean {
     return isNonSaleStatus(t.status);
 }
 
@@ -29,6 +47,18 @@ export function isFinalizedSaleStatus(status: TransactionStatus): boolean {
 
 export function isFinalizedSaleTransaction(t: Pick<Transaction, 'status'>): boolean {
     return isFinalizedSaleStatus(t.status);
+}
+
+/**
+ * Amount the customer still owes on a bill. Zero for quotations, credit notes
+ * and any other non-billable status, so reminders and UPI links never ask for it.
+ */
+export function computeTransactionBalanceDue(
+    t: Pick<Transaction, 'status' | 'type' | 'total' | 'payments'>
+): number {
+    if (!isFinalizedSaleTransaction(t) || t.type === 'Return') return 0;
+    const paid = t.payments.reduce((sum, p) => sum + p.amount, 0);
+    return Math.max(0, Math.round((t.total - paid) * 100) / 100);
 }
 
 /** Formats a Date as local YYYY-MM-DD for timezone-safe date-only comparison. */

@@ -76,14 +76,11 @@ export const ExpensesPage: React.FC = () => {
     }, [filteredExpenses]);
 
     const COLORS = ['#ef4444', '#f97316', '#f59e0b', '#84cc16', '#06b6d4', '#6366f1', '#8b5cf6', '#d946ef'];
-    const legendTextColor = theme === 'dark' ? '#cbd5e1' : '#475569';
+    const legendTextColor = theme === 'light' ? '#475569' : theme === 'high-contrast' ? '#ffffff' : '#cbd5e1';
 
     const handleSaveExpense = (data: Omit<Expense, 'id'> | Expense) => {
-        if ('id' in data) {
-            updateExpense(data);
-        } else {
-            addExpense(data);
-        }
+        const saved = 'id' in data ? updateExpense(data) : addExpense(data);
+        if (!saved) return;
         setFormOpen(false);
         setExpenseToEdit(null);
         setFormPrefill(null);
@@ -136,7 +133,7 @@ export const ExpensesPage: React.FC = () => {
                                     ))}
                                 </Pie>
                                 <Tooltip 
-                                     formatter={(value: number) => `${defaultFirm?.financials.currencySymbol || '₹'}${value.toLocaleString('en-IN')}`}
+                                     formatter={(value) => `${defaultFirm?.financials.currencySymbol || '₹'}${Number(value).toLocaleString('en-IN')}`}
                                      contentStyle={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)', borderRadius: '0.5rem' }}
                                 />
                                 <Legend 
@@ -197,6 +194,7 @@ export const ExpensesPage: React.FC = () => {
 
             {isFormOpen && (
                 <ExpenseForm
+                    key={expenseToEdit?.id ?? (formPrefill?.intentId != null ? `intent-${formPrefill.intentId}` : 'new')}
                     expense={expenseToEdit}
                     initialData={formPrefill ?? undefined}
                     onSave={handleSaveExpense}

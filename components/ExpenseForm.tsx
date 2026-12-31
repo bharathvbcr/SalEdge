@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { Expense, PaymentMethod } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-import { FormField } from './FormField.tsx';
+import { FormField, FormInput, FormSelect } from './FormField.tsx';
+import { expenseFormSchema, ExpenseFormValues } from '../utils/formSchemas.ts';
 import type { ExpenseFormPrefill } from '../utils/pageActions.ts';
 
 interface ExpenseFormProps {
@@ -25,54 +28,70 @@ function toDateInputValue(date?: string): string {
 
 export const ExpenseForm: React.FC<ExpenseFormProps> = ({ expense, initialData, onSave, onClose }) => {
     const { defaultFirm } = useConfig();
-    const [formData, setFormData] = useState({
+
+    const defaultValues: ExpenseFormValues = {
         date: toDateInputValue(expense?.date ?? initialData?.date),
-        category: expense?.category || initialData?.category || 'Other',
+        category: (expense?.category || initialData?.category || 'Other') as ExpenseFormValues['category'],
         description: expense?.description || initialData?.description || '',
-        amount: expense?.amount ?? initialData?.amount ?? '',
-        method: (expense?.method || initialData?.method || 'Cash') as PaymentMethod,
+        amount: expense?.amount != null ? String(expense.amount) : initialData?.amount != null ? String(initialData.amount) : '',
+        method: (expense?.method || initialData?.method || 'Cash') as ExpenseFormValues['method'],
+    };
+    const {
+        register,
+        handleSubmit,
+        reset,
+        formState: { errors },
+    } = useForm<ExpenseFormValues>({
+        resolver: zodResolver(expenseFormSchema),
+        mode: 'onBlur',
+        defaultValues,
     });
 
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
+    useEffect(() => {
+        if (initialData?.intentId == null) return;
+        reset(defaultValues);
+        // Only a new intent may refill the form: background data syncs must not wipe what the user has typed.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [initialData?.intentId]);
+
+    const onValid = (values: ExpenseFormValues) => {
         const saveData = {
-            date: new Date(formData.date).toISOString(),
-            category: formData.category as Expense['category'],
-            description: formData.description,
-            amount: Number(formData.amount),
-            method: formData.method,
+            date: new Date(values.date).toISOString(),
+            category: values.category as Expense['category'],
+            description: values.description.trim(),
+            amount: Number(values.amount),
+            method: values.method as PaymentMethod,
         };
         onSave(expense ? { ...saveData, id: expense.id } : saveData);
     };
 
     const categories: Expense['category'][] = ['Rent', 'Salaries', 'Utilities', 'Marketing', 'Supplies', 'Other'];
-
     const paymentMethods: PaymentMethod[] = ['Cash', 'UPI', 'Card', 'Bank Transfer'];
 
     return (
         <Modal onClose={onClose} size="md" ariaLabel={expense ? 'Edit Expense' : 'Log New Expense'}>
             <ModalHeader title={expense ? 'Edit Expense' : 'Log New Expense'} onClose={onClose} />
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                 <div className="grid grid-cols-2 gap-4">
-                    <FormField label="Date">
-                        <input type="date" value={formData.date} onChange={e => setFormData({ ...formData, date: e.target.value })} className="form-input" required />
+                    <FormField label="Date" required error={errors.date?.message}>
+                        <FormInput type="date" {...register('date')} className="form-input" />
                     </FormField>
-                    <FormField label="Category">
-                        <select value={formData.category} onChange={e => setFormData({ ...formData, category: e.target.value as Expense['category'] })} className="form-input" required>
+                    <FormField label="Category" required error={errors.category?.message}>
+                        <FormSelect {...register('category')} className="form-input">
                             {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                        </select>
+                        </FormSelect>
                     </FormField>
                 </div>
-                <FormField label="Description">
-                    <input type="text" placeholder="e.g., Monthly Shop Rent" value={formData.description} onChange={e => setFormData({ ...formData, description: e.target.value })} className="form-input" required />
+                <FormField label="Description" required error={errors.description?.message}>
+                    <FormInput type="text" placeholder="e.g., Monthly Shop Rent" {...register('description')} className="form-input" />
                 </FormField>
-                <FormField label={`Amount (${defaultFirm?.financials.currencySymbol || '₹'})`}>
-                    <input type="number" placeholder="0.00" value={formData.amount} onChange={e => setFormData({ ...formData, amount: e.target.value })} className="form-input" required min="0" step="0.01" />
+                <FormField label={`Amount (${defaultFirm?.financials.currencySymbol || '₹'})`} required error={errors.amount?.message}>
+                    <FormInput type="number" placeholder="0.00" {...register('amount')} className="form-input" min="0" step="0.01" />
                 </FormField>
-                <FormField label="Payment Method">
-                    <select value={formData.method} onChange={e => setFormData({ ...formData, method: e.target.value as PaymentMethod })} className="form-input" required>
+                <FormField label="Payment Method" required error={errors.method?.message}>
+                    <FormSelect {...register('method')} className="form-input">
                         {paymentMethods.map(m => <option key={m} value={m}>{m}</option>)}
-                    </select>
+                    </FormSelect>
                 </FormField>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">

@@ -4,26 +4,88 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/release-tools.mjs'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag name to release (e.g. v0.0.1)'
+        description: 'Tag name to release (e.g. v0.2.3)'
         required: true
-        default: 'v0.0.1'
+        default: 'v0.2.3'
 
+# Least-privilege default: preflight and matrix build jobs only read the repo
+# and upload workflow artifacts. Only the final environment-protected publish
+# job requests `contents: write`.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  # Never cancel an in-flight release build: four platform jobs publish into
-  # the same GitHub release, and cancelling mid-upload leaves a partial,
-  # missing-assets release behind.
-  cancel-in-progress: false
+  group: release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  # Never cancel an in-flight tag or workflow_dispatch release run; only cancel
+  # superseded pull_request validation runs.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  release-desktop:
-    name: Build & Release (${{ matrix.platform }})
+  preflight:
+    name: Preflight Quality & Version Gates
+    runs-on: ubuntu-22.04 # matches ci.yml; 24.04 dropped libappindicator3-dev
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Verify Manifest & Tag Version Parity
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/release-tools.mjs verify-version
+
+      # Bun installs and runs scripts; tools and sidecar build use Node 22.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Dependency Audit
+        run: bun run audit
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy # ci:local runs clippy
+
+      - name: Check Rust Formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      # tauri-build validates externalBin entries at compile time, so the
+      # sidecar binary must exist before cargo check runs inside ci:local.
+      - name: Download Node Sidecar
+        run: node scripts/fetch-node-sidecar.mjs x86_64-unknown-linux-gnu
+
+      - name: Install Node Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck, Build, Test & Cargo Check
+        run: bun run ci:local
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.platform }})
+    needs: [preflight]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -42,18 +104,6 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
-
-      - name: Verify Tag Matches App Version
-        shell: bash
-        run: |
-          APP_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          RELEASE_TAG="${{ inputs.tag || github.ref_name }}"
-          TAG_VERSION="${RELEASE_TAG#v}"
-          echo "Tag version: ${TAG_VERSION}, app version: ${APP_VERSION}"
-          if [ "${TAG_VERSION}" != "${APP_VERSION}" ]; then
-            echo "::error::Tag v${TAG_VERSION} does not match src-tauri/tauri.conf.json version ${APP_VERSION}. Update the version and re-tag."
-            exit 1
-          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -101,18 +151,77 @@ jobs:
       - name: Download Node Sidecar
         run: node scripts/fetch-node-sidecar.mjs ${{ matrix.target }}
 
-      - name: Build Web Client & Server
-        run: bun run build:desktop
-
-      - name: Build Tauri Desktop & Publish Release
-        uses: tauri-apps/tauri-action@v0
+      # src-tauri/tauri.conf.json's beforeBuildCommand builds the web client and server
+      # bundle and stages the native runtime once, so there is no separate build step.
+      # Running without tagName/releaseId keeps tauri-action strictly in build-only mode.
+      - name: Build Tauri Desktop Installers
+        id: tauri-build
+        uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NO_STRIP: 'true'
           APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
-          tagName: ${{ inputs.tag || github.ref_name }}
-          releaseName: 'SalEdge BSMS ${{ inputs.tag || github.ref_name }}'
-          releaseBody: 'See the release assets below for macOS, Windows, and Linux standalone desktop installers.'
-          releaseDraft: false
-          prerelease: false
+          args: --target ${{ matrix.target }}
+
+      # Boots the server bundle and staged runtime that went into the installers.
+      - name: Verify Packaged Server Runtime with Node Sidecar
+        run: node scripts/verify-packaged-runtime.mjs --target ${{ matrix.target }}
+
+      - name: Stage Installers & Generate SHA-256 Checksums
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
+        run: node scripts/release-tools.mjs stage-artifacts --target ${{ matrix.target }} --out-dir release-stage/${{ matrix.target }}
+
+      - name: Upload Platform Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-stage/${{ matrix.target }}
+          retention-days: 30
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [preflight, build-desktop]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # Repository admins must configure the `production-release` environment
+    # with required reviewers in GitHub Settings -> Environments.
+    environment: production-release
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download All Platform Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: downloaded-artifacts
+
+      - name: Verify Checksums, File Counts & Assemble Release Bundle
+        run: node scripts/release-tools.mjs verify-artifacts --in-dir downloaded-artifacts --out-dir release-bundle
+
+      - name: Publish GitHub Release Atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::GitHub Release $RELEASE_TAG already exists. Refusing to overwrite an existing release."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" release-bundle/* \
+            --draft \
+            --target "${{ github.sha }}" \
+            --title "SalEdge BSMS ${RELEASE_TAG}" \
+            --notes "See the release assets below for macOS, Windows, and Linux standalone desktop installers. Verify downloads with \`SHA256SUMS.txt\`."
+          gh release edit "$RELEASE_TAG" --draft=false

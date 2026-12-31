@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback, useId } from 'react';
 import { IconX } from './icons.tsx';
 import { hapticSuccess, playScanBeep } from '../utils/haptics.ts';
 import { needsHttpsForCamera } from '../utils/mobileConnect.ts';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 
 interface BarcodeScannerProps {
     onScan: (code: string) => void;
@@ -141,16 +142,34 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
         ? 'fixed inset-0 z-50 rounded-none'
         : 'rounded-xl';
 
+    const handleClose = useCallback(() => {
+        onClose?.();
+    }, [onClose]);
+
+    const isFullscreenDialog = fullscreen && active;
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: isFullscreenDialog,
+        onClose: handleClose,
+        ariaLabel: 'Barcode scanner',
+        lockScroll: isFullscreenDialog,
+    });
+
     return (
-        <div className={`relative bg-black overflow-hidden ${shellClass} ${className}`}>
+        <div
+            {...dialogProps}
+            className={`relative bg-black overflow-hidden ${shellClass} ${className}`}
+        >
             {onClose && (
-                <button onClick={onClose} className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/50 text-white" aria-label="Close">
+                <button type="button" onClick={onClose} className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/50 text-white" aria-label="Close">
                     <IconX className="h-5 w-5" />
                 </button>
             )}
             {torchSupported && isRunning && (
                 <button
+                    type="button"
                     onClick={toggleTorch}
+                    aria-label={torchOn ? 'Turn off flashlight' : 'Turn on flashlight'}
+                    aria-pressed={torchOn}
                     className={`absolute top-3 left-3 z-10 p-2 rounded-full text-xs font-bold ${torchOn ? 'bg-yellow-400 text-black' : 'bg-black/50 text-white'}`}
                 >
                     🔦

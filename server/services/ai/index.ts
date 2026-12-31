@@ -5,6 +5,12 @@ import type { AiProvider, ResolvedAiSettings } from './types.js';
 
 export { parseJsonFromText, validatePurchaseExtraction, validateInsights, detectMimeType } from './jsonUtils.js';
 export {
+    inferReportPeriodFromMessage,
+    isValidReportPeriod,
+    parseReferenceDateKey,
+} from './periodParser.js';
+export { buildServerAiBusinessSnapshot } from './serverSnapshot.js';
+export {
     clearOllamaModelCache,
     fetchOllamaModelNames,
     resolveOllamaModels,
@@ -25,9 +31,9 @@ function parseBoolEnv(value: string | undefined, defaultValue: boolean): boolean
 }
 
 export function resolveAiSettings(settings: AiSettings): ResolvedAiSettings {
-    const semanticLayerUrl =
-        settings.semanticLayerUrl?.trim()
-        || getActiveSemanticLayerUrl();
+    // Always bind to the server-managed semantic layer instance — never accept
+    // client-supplied semanticLayerUrl overrides.
+    const semanticLayerUrl = getActiveSemanticLayerUrl();
 
     const semanticLayerEnabled =
         settings.provider === 'ollama'

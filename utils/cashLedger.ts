@@ -1,6 +1,6 @@
 import { Transaction, Expense, Purchase, PaymentVoucher } from '../types.ts';
 import { roundPaise } from '../indianGST.ts';
-import { isNonSaleTransaction } from './transactionStatus.ts';
+import { isExcludedFromTotals } from './transactionStatus.ts';
 
 export type CashMovements = {
     cashIn: number;
@@ -23,7 +23,7 @@ export type CashMovements = {
 /**
  * Shared cash-movement reducer used by both Banking Balances and Day Book /
  * Daily Close so cash drawer and bank deltas follow one canonical set of rules:
- * - Quotations are excluded entirely.
+ * - Quotations and Cancelled transactions are excluded entirely.
  * - Return (credit note) payments are negated (money leaves drawer / bank).
  * - Receipt vouchers add, Payment vouchers subtract.
  * - Contra vouchers transfer between drawer and bank (method Cash = drawer → bank;
@@ -50,7 +50,7 @@ export function computeCashMovements(
     let nonCashPurchases = 0;
 
     transactions.forEach(t => {
-        if (isNonSaleTransaction(t)) return;
+        if (isExcludedFromTotals(t)) return;
         // Return (credit note) payments are refunds: money leaves the drawer /
         // bank. Payment amounts are stored positive for returns, so flip the
         // direction instead of adding the payout as income.

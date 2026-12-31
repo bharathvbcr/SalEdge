@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { BrandMark } from './BrandMark.tsx';
-import { Page, InventoryItem, ProductType, WarrantyLog } from '../types.ts';
+import { Page, InventoryItem, ProductType, WarrantyClaim, WarrantyLog } from '../types.ts';
 import { useAppData } from '../context/AppDataContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
@@ -9,27 +10,52 @@ import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { MobileInstallBanner } from './MobileInstallBanner.tsx';
 import { lookupByBarcode, searchInventory, getProductName, InventoryLookupResult } from '../utils/inventoryLookup.ts';
 import { lookupWarrantyBySerial, getWarrantyStatus } from '../utils/warrantyLookup.ts';
-import { requestWarrantySearch } from '../utils/pageActions.ts';
+import { requestWarrantySearch, requestViewReceipt } from '../utils/pageActions.ts';
+import { WarrantyClaimModal } from './warranty/WarrantyClaimModal.tsx';
 import { getMobilePrefs, setMobilePrefs, MobilePrefs } from '../utils/mobilePrefs.ts';
 import {
-    getSaleQueue, addToSaleQueue, removeFromSaleQueue, clearSaleQueue, requestOpenSale,
+    requestOpenSale,
     MobileSaleQueueItem,
 } from '../utils/mobileSaleQueue.ts';
+import { api, ApiError } from '../utils/api.ts';
+import { useSaleQueue } from '../hooks/useSaleQueue.ts';
 import { hapticError, hapticSuccess, playScanBeep, playScanErrorBeep } from '../utils/haptics.ts';
 import { isSerialInInventory, isSerialTrackedItem, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { IconPlus, IconMinus, IconAlertTriangle, IconTrash, IconSales, IconSettings, IconUpload } from './icons.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { FormField, FormInput, FormTextarea, FormSelect } from './FormField.tsx';
 
 import { readMobileInvoiceImage } from '../utils/imageFile.ts';
 import { requestOpenPurchase } from '../utils/mobilePurchaseQueue.ts';
 import { MobileModelPickerSheet } from './mobile/MobileModelPickerSheet.tsx';
+import { OfflineSyncDrawer } from './mobile/OfflineSyncDrawer.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
 import { DEFAULT_SALE_CATEGORIES } from '../constants.ts';
-import { computeSaleTotals } from '../utils/salePricing.ts';
-import { getGstRateForHsn, getStateCodeFromGSTIN } from '../indianGST.ts';
+import { getGstRateForHsn, INDIAN_STATES, resolveGstMetadata, splitTaxAmount } from '../indianGST.ts';
+import { computeQuickSaleTaxAndMetadata } from '../utils/posGstMetadata.ts';
+import { validateTransactionGstCompliance } from '../utils/gstCompliance.ts';
+import { isStorageHydrated } from '../hooks/useApiStorage.tsx';
 import { CartItem } from './sales/types.ts';
+import {
+    COUNT_BASELINE_KEY,
+    clearAddBatteryDraft,
+    clearCountMapDraft,
+    clearOfflineStockQueue,
+    enqueueOfflineStock,
+    loadAddBatteryDraft,
+    loadCountMapDraft,
+    loadOfflineStockQueue,
+    MAX_OFFLINE_STOCK_QUEUE,
+    PendingOfflineStockItem,
+    removeOfflineStockItem,
+    saveAddBatteryDraft,
+    saveCountMapDraft,
+    saveOfflineStockQueue,
+    updateOfflineStockItem,
+    validateQueuedStockAgainstInventory,
+} from '../utils/offlineDraftStore.ts';
 
 type MobileMode = 'scan' | 'sale' | 'add' | 'count' | 'inventory' | 'warranty' | 'purchase';
 
@@ -180,11 +206,21 @@ const ResultCard: React.FC<{
             {item && onAdjust && !isSerialTrackedItem(item) && (
                 <div className="flex items-center gap-3">
                     <span className="text-sm text-text-muted">Adjust:</span>
-                    <button onClick={() => onAdjust(item, -1)} className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-red-bg text-status-red-text">
+                    <button
+                        type="button"
+                        onClick={() => onAdjust(item, -1)}
+                        className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-red-bg text-status-red-text"
+                        aria-label="Decrease stock"
+                    >
                         <IconMinus className="h-5 w-5" />
                     </button>
                     <span className="font-bold text-lg w-8 text-center">{item.stock}</span>
-                    <button onClick={() => onAdjust(item, 1)} className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-green-bg text-status-green-text">
+                    <button
+                        type="button"
+                        onClick={() => onAdjust(item, 1)}
+                        className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-green-bg text-status-green-text"
+                        aria-label="Increase stock"
+                    >
                         <IconPlus className="h-5 w-5" />
                     </button>
                 </div>
@@ -226,8 +262,16 @@ const ResultCard: React.FC<{
     );
 };
 
-const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> = ({ log, onViewWarranty }) => {
+const WarrantyCard: React.FC<{
+    log: WarrantyLog;
+    activeClaim?: WarrantyClaim;
+    onStartClaim?: () => void;
+    onViewClaim?: () => void;
+    onViewInvoice?: () => void;
+    onViewWarranty?: () => void;
+}> = ({ log, activeClaim, onStartClaim, onViewClaim, onViewInvoice, onViewWarranty }) => {
     const status = getWarrantyStatus(log);
+    const isReplacedOrActive = log.claimStatus === 'Replaced' || log.claimStatus === 'Active' || Boolean(activeClaim);
     return (
         <div className="bg-bg-secondary rounded-xl border border-border-color p-4 space-y-3 shadow-sm">
             <div className="flex items-start justify-between gap-2">
@@ -243,6 +287,21 @@ const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> 
                 </div>
                 <span className={`px-3 py-1 rounded-full text-xs font-bold ${status.className}`}>{status.text}</span>
             </div>
+            {(activeClaim || log.replacedBySerialNumber) && (
+                <div className="p-2.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-purple-800 dark:text-purple-200">
+                            {activeClaim ? `Claim ${activeClaim.id} · ${activeClaim.status}` : 'Already Replaced'}
+                        </span>
+                        {activeClaim && <span className="font-semibold text-text-muted">{activeClaim.claimType}</span>}
+                    </div>
+                    {log.replacedBySerialNumber && (
+                        <p className="font-mono text-purple-700 dark:text-purple-300">
+                            Replaced by SN: {log.replacedBySerialNumber}
+                        </p>
+                    )}
+                </div>
+            )}
             <div className="grid grid-cols-2 gap-2 text-sm">
                 <div className="bg-bg-tertiary rounded-lg p-2">
                     <p className="text-[10px] text-text-muted uppercase">Customer</p>
@@ -262,27 +321,49 @@ const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> 
                     <p className="font-medium">{new Date(log.warrantyEndDate).toLocaleDateString()}</p>
                 </div>
             </div>
-            {status.daysRemaining !== null && status.phase !== 'expired' && (
+            {status.daysRemaining !== null && status.phase !== 'expired' && status.phase !== 'replaced' && (
                 <p className="text-sm text-center font-semibold text-status-green-text">
                     {status.daysRemaining} days remaining in {status.phase}
                 </p>
             )}
-            {onViewWarranty && (
-                <button onClick={onViewWarranty} className="w-full btn-secondary py-2 text-sm">
-                    Open Warranty Page
-                </button>
-            )}
+            <div className="grid grid-cols-1 gap-2">
+                {isReplacedOrActive && onViewClaim ? (
+                    <button type="button" onClick={onViewClaim} className="w-full btn-primary py-2.5 text-sm">
+                        View Active / Existing Claim
+                    </button>
+                ) : onStartClaim ? (
+                    <button type="button" onClick={onStartClaim} className="w-full btn-primary py-2.5 text-sm">
+                        Start RMA Claim ({status.phase === 'warranty' ? 'Pro-Rata' : 'Free Replacement'})
+                    </button>
+                ) : null}
+                <div className="grid grid-cols-2 gap-2">
+                    {onViewInvoice && (
+                        <button type="button" onClick={onViewInvoice} className="btn-secondary py-2 text-xs">
+                            View Invoice
+                        </button>
+                    )}
+                    {onViewWarranty && (
+                        <button type="button" onClick={onViewWarranty} className="btn-secondary py-2 text-xs">
+                            Open Warranty Hub
+                        </button>
+                    )}
+                </div>
+            </div>
         </div>
     );
 };
 
 export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavigate }) => {
-    const { inventory, addStock, addTransaction, updateStockQuantity, updateBatchDetails, performStockTake, warrantyLogs, addPurchaseInvoiceUpload } = useAppData();
+    const { userRole } = useAuth();
+    // Stock-in, vendor bills and price edits write admin-only data.
+    const isAdmin = userRole === 'admin';
+    const { inventory, addStock, addTransaction, updateStockQuantity, updateBatchDetails, performStockTake, warrantyLogs, warrantyClaims, addPurchaseInvoiceUpload } = useAppData();
     const { productTypes, addProductType, updateProductType } = useMasterData();
     const { config } = useConfig();
     const { addToast } = useToast();
 
     const [mode, setMode] = useState<MobileMode>('scan');
+    const [desktopView, setDesktopView] = useState<'companion' | 'pair'>('companion');
     const [firmId, setFirmId] = useState(config.firms[0]?.id ?? '');
     const [manualCode, setManualCode] = useState('');
     const [lastCode, setLastCode] = useState('');
@@ -290,40 +371,72 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     const [searchQuery, setSearchQuery] = useState('');
     const [showScanner, setShowScanner] = useState(true);
     const [scanHistory, setScanHistory] = useState<ScanHistoryEntry[]>(loadScanHistory);
-    const [saleQueue, setSaleQueue] = useState<MobileSaleQueueItem[]>(getSaleQueue);
-    const [countMap, setCountMap] = useState<Record<string, number>>({});
+    const {
+        items: allQueueItems,
+        pendingItems: saleQueue,
+        claimedCount,
+        applySnapshot: applyQueueSnapshot,
+    } = useSaleQueue();
+    const [countMap, setCountMap] = useState<Record<string, number>>(loadCountMapDraft);
+    // Stock on hand when each row was counted: a sale made since then must not be undone.
+    const [stockAtCount, setStockAtCount] = useState<Record<string, number>>(() => loadCountMapDraft(COUNT_BASELINE_KEY));
+    const [editingCountId, setEditingCountId] = useState<string | null>(null);
+    const [editingCountValue, setEditingCountValue] = useState('');
     const [warrantyLog, setWarrantyLog] = useState<WarrantyLog | null>(null);
+    const [claimModalState, setClaimModalState] = useState<{ log: WarrantyLog; claim?: WarrantyClaim } | null>(null);
     const [prefs, setPrefs] = useState<MobilePrefs>(getMobilePrefs);
     const [showSettings, setShowSettings] = useState(false);
     const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const [offlineQueue, setOfflineQueue] = useState<PendingOfflineStockItem[]>(loadOfflineStockQueue);
+    const [showSyncDrawer, setShowSyncDrawer] = useState(false);
+    const [isSyncingOffline, setIsSyncingOffline] = useState(false);
     const [countConfirm, setCountConfirm] = useState<{ count: number; onConfirm: () => void } | null>(null);
-    const [quickSaleConfirm, setQuickSaleConfirm] = useState<{ count: number; total: number } | null>(null);
+    const [quickSaleConfirm, setQuickSaleConfirm] = useState<{
+        count: number;
+        total: number;
+        taxAmount: number;
+        taxRegime: 'Regular' | 'Composition';
+        placeOfSupply: string;
+    } | null>(null);
     const [lastSaleScan, setLastSaleScan] = useState<{ serial: string; label: string } | null>(null);
 
-    const [addProductId, setAddProductId] = useState('');
-    const [addSerial, setAddSerial] = useState('');
-    const [addBatch, setAddBatch] = useState('');
-    const [addMrp, setAddMrp] = useState('');
-    const [addCost, setAddCost] = useState('');
+    const initialAddDraftRef = useRef(loadAddBatteryDraft());
+    const [addProductId, setAddProductId] = useState(initialAddDraftRef.current?.productId ?? '');
+    const [addSerial, setAddSerial] = useState(initialAddDraftRef.current?.serial ?? '');
+    const [addBatch, setAddBatch] = useState(initialAddDraftRef.current?.batch ?? '');
+    const [addMrp, setAddMrp] = useState(initialAddDraftRef.current?.mrp ?? '');
+    const [addCost, setAddCost] = useState(initialAddDraftRef.current?.cost ?? '');
+    const [addErrors, setAddErrors] = useState<{
+        productId?: string;
+        serial?: string;
+        batch?: string;
+        cost?: string;
+        mrp?: string;
+        form?: string;
+    }>({});
     const [addSessionCount, setAddSessionCount] = useState(0);
     const [addSessionSerials, setAddSessionSerials] = useState<{ serial: string; name: string }[]>([]);
-    const [addModelLocked, setAddModelLocked] = useState(false);
+    const [addModelLocked, setAddModelLocked] = useState(initialAddDraftRef.current?.modelLocked ?? false);
     const [pendingAddSerial, setPendingAddSerial] = useState('');
     const [showModelPicker, setShowModelPicker] = useState(false);
     const [purchaseSerials, setPurchaseSerials] = useState<string[]>([]);
     const [purchaseInvoiceNo, setPurchaseInvoiceNo] = useState('');
     const [purchaseNotes, setPurchaseNotes] = useState('');
     const [purchasePreview, setPurchasePreview] = useState<string | null>(null);
+    const [pendingDiscardAction, setPendingDiscardAction] = useState<'saleQueue' | 'purchaseSerials' | 'stockCount' | 'offlineQueue' | null>(null);
     const purchaseImageRef = useRef<HTMLInputElement>(null);
     const serialInputRef = useRef<HTMLInputElement>(null);
     const manualInputRef = useRef<HTMLInputElement>(null);
+    const prevAddProductIdRef = useRef(addProductId);
+    const syncingOfflineRef = useRef(false);
+    const wasOfflineRef = useRef(!isOnline);
 
     const activeFirm = config.firms.find(f => f.id === firmId) ?? config.firms[0];
     const currencySymbol = activeFirm?.financials.currencySymbol ?? '₹';
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : DEFAULT_SALE_CATEGORIES;
-    const queuedInventoryIds = useMemo(() => new Set(saleQueue.map(q => q.inventoryItemId)), [saleQueue]);
+    const queuedInventoryIds = useMemo(() => new Set(allQueueItems.map(q => q.inventoryItemId)), [allQueueItems]);
 
     const searchResults = useMemo(
         () => searchInventory(searchQuery, inventory, productTypes),
@@ -356,9 +469,13 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }).filter(r => r.item);
     }, [countMap, inventory, productTypes]);
 
-    // Auto-fill prices from most recent batch when product changes
+    // Auto-fill prices from most recent batch when product changes (preserve hydrated draft values)
     useEffect(() => {
-        if (!addProductId) return;
+        if (!addProductId || prevAddProductIdRef.current === addProductId) {
+            prevAddProductIdRef.current = addProductId;
+            return;
+        }
+        prevAddProductIdRef.current = addProductId;
         const batches = inventory
             .filter(i => i.productTypeId === addProductId)
             .sort((a, b) => new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime());
@@ -369,9 +486,30 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
     }, [addProductId, inventory]);
 
+    // Persist Add Battery form draft in localStorage
+    useEffect(() => {
+        saveAddBatteryDraft({
+            productId: addProductId,
+            serial: addSerial,
+            batch: addBatch,
+            cost: addCost,
+            mrp: addMrp,
+            modelLocked: addModelLocked,
+        });
+    }, [addProductId, addSerial, addBatch, addCost, addMrp, addModelLocked]);
+
+    // Persist Count map in localStorage until applied or cleared
+    useEffect(() => {
+        saveCountMapDraft(countMap);
+        saveCountMapDraft(stockAtCount, COUNT_BASELINE_KEY);
+    }, [countMap, stockAtCount]);
+
     useEffect(() => {
         const on = () => setIsOnline(true);
-        const off = () => setIsOnline(false);
+        const off = () => {
+            wasOfflineRef.current = true;
+            setIsOnline(false);
+        };
         window.addEventListener('online', on);
         window.addEventListener('offline', off);
         return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
@@ -432,65 +570,303 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         });
     }, []);
 
-    const queueSaleItem = useCallback((item: InventoryItem, code: string) => {
+    const queueSaleItem = useCallback(async (item: InventoryItem, code: string) => {
+        if (!isOnline) {
+            hapticError();
+            playScanErrorBeep();
+            addToast('You appear offline. Connect to add items to the sale queue.', 'error');
+            return;
+        }
         const pt = productTypes.find(p => p.id === item.productTypeId);
         const label = getProductName(pt);
         const serialNumber = item.serialNumber || code;
-        const existing = getSaleQueue();
-        const next = addToSaleQueue({
-            inventoryItemId: item.id,
-            firmId: item.firmId,
-            scannedCode: code,
-            label,
-            serialNumber: serialNumber || undefined,
-        });
-        if (next.length === existing.length) {
+        try {
+            const res = await api.addSaleQueueItem({
+                inventoryItemId: item.id,
+                firmId: item.firmId,
+                scannedCode: code,
+                label,
+                serialNumber: serialNumber || undefined,
+            });
+            applyQueueSnapshot(res);
+            feedbackSuccess();
+            setLastSaleScan({ serial: serialNumber || code, label });
+            addToast(`Added ${label}${serialNumber ? ` · ${serialNumber}` : ''}`, 'success');
+            if (prefs.continuousScan && mode === 'sale') {
+                clearScanInput();
+                focusScanInput();
+            }
+        } catch (err) {
             hapticError();
             playScanErrorBeep();
-            addToast('This battery is already in the sale queue.', 'warning');
+            if (err instanceof ApiError && err.status === 409) {
+                addToast('This battery is already in the sale queue.', 'warning');
+                return;
+            }
+            addToast(err instanceof Error ? err.message : 'Failed to add item to sale queue.', 'error');
+        }
+    }, [isOnline, productTypes, applyQueueSnapshot, addToast, feedbackSuccess, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
+
+    const syncOfflineQueue = useCallback(async (includeConflicts = true) => {
+        if (!isOnline || syncingOfflineRef.current) return;
+        const current = loadOfflineStockQueue();
+        if (current.length === 0) {
+            setOfflineQueue([]);
             return;
         }
-        setSaleQueue(next);
-        feedbackSuccess();
-        setLastSaleScan({ serial: serialNumber || code, label });
-        addToast(`Added ${label}${serialNumber ? ` · ${serialNumber}` : ''}`, 'success');
-        if (prefs.continuousScan && mode === 'sale') {
-            clearScanInput();
-            focusScanInput();
+        if (!isStorageHydrated()) {
+            addToast('Stock has not loaded from the server yet. Queued batteries are kept; try again shortly.', 'warning');
+            return;
         }
-    }, [productTypes, addToast, feedbackSuccess, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
 
-    const submitAddStock = useCallback((overrides?: { productId?: string; serial?: string; batch?: string; cost?: number; mrp?: number }) => {
-        if (!isOnline) {
-            addToast('You appear offline. Connect to save inventory changes.', 'error');
-            return false;
+        syncingOfflineRef.current = true;
+        setIsSyncingOffline(true);
+
+        const remaining: PendingOfflineStockItem[] = [];
+        const committedSerials = new Set<string>();
+        let syncedCount = 0;
+        let conflictCount = 0;
+        let failedCount = 0;
+
+        for (const item of current) {
+            if (!includeConflicts && item.status === 'conflict') {
+                remaining.push(item);
+                continue;
+            }
+            const serialKey = item.serialNumber.trim().toLowerCase();
+            if (committedSerials.has(serialKey)) {
+                remaining.push({
+                    ...item,
+                    status: 'conflict',
+                    errorMessage: `Duplicate serial "${item.serialNumber}" already synced in this batch.`,
+                });
+                conflictCount += 1;
+                continue;
+            }
+            const liveConflict = validateQueuedStockAgainstInventory(item, inventory, productTypes);
+            if (liveConflict) {
+                remaining.push({
+                    ...item,
+                    status: 'conflict',
+                    errorMessage: liveConflict,
+                });
+                conflictCount += 1;
+                continue;
+            }
+            const ok = await addStock({
+                firmId: sharedInventoryFirmId(),
+                productTypeId: item.productId,
+                type: 'New',
+                serialNumber: item.serialNumber,
+                batchNumber: item.batchNumber,
+                purchaseDate: item.queuedAt.split('T')[0],
+                purchasePrice: item.purchasePrice,
+                mrp: item.mrp,
+                stock: 1,
+            }, { reason: 'Synced from mobile offline queue' });
+            if (ok) {
+                committedSerials.add(serialKey);
+                syncedCount += 1;
+            } else {
+                remaining.push({
+                    ...item,
+                    status: 'failed',
+                    errorMessage: 'Failed to save battery to inventory. Tap Retry to try again.',
+                });
+                failedCount += 1;
+            }
         }
+
+        // Keep anything queued while this batch was being saved.
+        const attempted = new Set(current.map(item => item.id));
+        remaining.push(...loadOfflineStockQueue().filter(item => !attempted.has(item.id)));
+        saveOfflineStockQueue(remaining);
+        setOfflineQueue(remaining);
+        syncingOfflineRef.current = false;
+        setIsSyncingOffline(false);
+
+        if (syncedCount > 0) {
+            feedbackSuccess();
+            addToast(`Synced ${syncedCount} queued batter${syncedCount === 1 ? 'y' : 'ies'}.`, 'success');
+        }
+        if (conflictCount > 0 || failedCount > 0) {
+            setShowSyncDrawer(true);
+            addToast(
+                `${conflictCount > 0 ? `${conflictCount} duplicate conflict(s)` : ''}${conflictCount > 0 && failedCount > 0 ? ' and ' : ''}${failedCount > 0 ? `${failedCount} failed item(s)` : ''} need review.`,
+                'warning',
+            );
+        }
+    }, [isOnline, inventory, productTypes, addStock, feedbackSuccess, addToast]);
+
+    const retryOfflineItem = useCallback(async (item: PendingOfflineStockItem) => {
+        if (!isOnline || syncingOfflineRef.current) return;
+        syncingOfflineRef.current = true;
+        setIsSyncingOffline(true);
+
+        const liveConflict = validateQueuedStockAgainstInventory(item, inventory, productTypes);
+        if (liveConflict) {
+            const next = updateOfflineStockItem(item.id, { status: 'conflict', errorMessage: liveConflict });
+            setOfflineQueue(next);
+            syncingOfflineRef.current = false;
+            setIsSyncingOffline(false);
+            hapticError();
+            playScanErrorBeep();
+            addToast(liveConflict, 'error');
+            return;
+        }
+
+        const ok = await addStock({
+            firmId: sharedInventoryFirmId(),
+            productTypeId: item.productId,
+            type: 'New',
+            serialNumber: item.serialNumber,
+            batchNumber: item.batchNumber,
+            purchaseDate: item.queuedAt.split('T')[0],
+            purchasePrice: item.purchasePrice,
+            mrp: item.mrp,
+            stock: 1,
+        }, { reason: 'Synced from mobile offline queue' });
+
+        if (ok) {
+            const next = removeOfflineStockItem(item.id);
+            setOfflineQueue(next);
+            feedbackSuccess();
+            addToast(`Synced ${item.productName} (${item.serialNumber}).`, 'success');
+        } else {
+            const next = updateOfflineStockItem(item.id, {
+                status: 'failed',
+                errorMessage: 'Failed to save battery to inventory. Tap Retry to try again.',
+            });
+            setOfflineQueue(next);
+            hapticError();
+            playScanErrorBeep();
+            addToast(`Could not sync ${item.serialNumber}.`, 'error');
+        }
+
+        syncingOfflineRef.current = false;
+        setIsSyncingOffline(false);
+    }, [isOnline, inventory, productTypes, addStock, feedbackSuccess, addToast]);
+
+    const handleRemoveOfflineItem = useCallback((id: string) => {
+        setOfflineQueue(prev => removeOfflineStockItem(id, prev));
+    }, []);
+
+    const handleClearOfflineQueue = useCallback(() => {
+        setOfflineQueue(clearOfflineStockQueue());
+    }, []);
+
+    // Automatically flush pending offline items when connectivity returns
+    useEffect(() => {
+        if (isOnline && wasOfflineRef.current) {
+            wasOfflineRef.current = false;
+            if (isAdmin && offlineQueue.some(item => item.status === 'pending')) {
+                syncOfflineQueue(false);
+            }
+        }
+    }, [isAdmin, isOnline, offlineQueue, syncOfflineQueue]);
+
+    const clearAddDraftForm = useCallback(() => {
+        setAddProductId('');
+        setAddSerial('');
+        setAddBatch('');
+        setAddCost('');
+        setAddMrp('');
+        setAddModelLocked(false);
+        setAddErrors({});
+        clearAddBatteryDraft();
+    }, []);
+
+    const submitAddStock = useCallback(async (overrides?: { productId?: string; serial?: string; batch?: string; cost?: number; mrp?: number }) => {
         const productId = overrides?.productId ?? addProductId;
-        if (!productId) {
-            addToast('Select a product', 'error');
-            return false;
-        }
         const serial = (overrides?.serial ?? addSerial).trim();
         const batch = (overrides?.batch ?? addBatch).trim();
-        if (!serial) {
-            addToast('Serial number is required for each battery.', 'error');
-            return false;
-        }
         const mrp = overrides?.mrp ?? parseFloat(addMrp);
         const cost = overrides?.cost ?? parseFloat(addCost);
-        if (isNaN(mrp) || mrp < 0 || isNaN(cost) || cost < 0) {
-            addToast('Enter valid cost and MRP first', 'error');
+
+        const nextErrors: {
+            productId?: string;
+            serial?: string;
+            batch?: string;
+            cost?: string;
+            mrp?: string;
+            form?: string;
+        } = {};
+
+        if (!productId) {
+            nextErrors.productId = 'Select a battery model.';
+        }
+        if (!serial) {
+            nextErrors.serial = 'Serial number is required for each battery.';
+        }
+        if (isNaN(cost) || cost < 0) {
+            nextErrors.cost = 'Enter a valid cost price (0 or more).';
+        }
+        if (isNaN(mrp) || mrp < 0) {
+            nextErrors.mrp = 'Enter a valid MRP (0 or more).';
+        }
+
+        if (serial && !nextErrors.serial) {
+            const liveConflict = describeSerialStockConflict(serial, productId);
+            if (liveConflict) {
+                nextErrors.serial = liveConflict;
+            }
+        }
+
+        if (Object.keys(nextErrors).length > 0) {
+            setAddErrors(nextErrors);
+            hapticError();
+            playScanErrorBeep();
             return false;
         }
-        const added = addStock({
+
+        setAddErrors({});
+        const pt = productTypes.find(p => p.id === productId);
+        const name = getProductName(pt);
+
+        if (!isOnline) {
+            const queued = enqueueOfflineStock({
+                productId,
+                productName: name,
+                serialNumber: serial,
+                batchNumber: batch || undefined,
+                purchasePrice: cost,
+                mrp,
+            }, offlineQueue);
+            if (!queued.ok) {
+                const msg = queued.reason === 'duplicate_in_queue'
+                    ? `Serial "${serial}" is already in the offline sync queue.`
+                    : queued.reason === 'queue_full'
+                        ? `Offline queue limit (${MAX_OFFLINE_STOCK_QUEUE}) reached. Connect and sync before adding more.`
+                        : 'Serial number is required for each battery.';
+                setAddErrors(queued.reason === 'queue_full' ? { form: msg } : { serial: msg });
+                hapticError();
+                playScanErrorBeep();
+                addToast(msg, 'error');
+                return false;
+            }
+            setOfflineQueue(queued.queue);
+            feedbackSuccess();
+            addToast(`Queued ${name} (${serial}) offline`, 'info');
+            setAddSessionSerials(prev => [{ serial, name }, ...prev].slice(0, 20));
+            setAddSerial('');
+            setAddBatch('');
+            if (!prefs.continuousScan || mode !== 'add') {
+                setLookupResult(null);
+                setShowScanner(true);
+            } else {
+                clearScanInput();
+                focusScanInput();
+            }
+            return true;
+        }
+
+        const added = await addStock({
             firmId: sharedInventoryFirmId(), productTypeId: productId, type: 'New',
             serialNumber: serial, batchNumber: batch || undefined,
             purchaseDate: new Date().toISOString().split('T')[0],
             purchasePrice: cost, mrp, stock: 1,
         }, { reason: 'Added via mobile companion' });
         if (!added) return false;
-        const pt = productTypes.find(p => p.id === productId);
-        const name = getProductName(pt);
         feedbackSuccess();
         addToast(`Added ${name} (${serial})`, 'success');
         setAddSessionCount(c => c + 1);
@@ -505,7 +881,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             focusScanInput();
         }
         return true;
-    }, [addProductId, addSerial, addBatch, addMrp, addCost, addStock, productTypes, addToast, prefs.continuousScan, mode, isOnline, feedbackSuccess, clearScanInput, focusScanInput]);
+    }, [addProductId, addSerial, addBatch, addMrp, addCost, addStock, productTypes, addToast, prefs.continuousScan, mode, isOnline, offlineQueue, describeSerialStockConflict, feedbackSuccess, clearScanInput, focusScanInput]);
 
     const getPricesForProduct = useCallback((productId: string) => {
         const batches = inventory
@@ -532,7 +908,22 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         if (addSessionSerials.some(e => e.serial.toLowerCase() === trimmed.toLowerCase())) {
             hapticError();
             playScanErrorBeep();
-            addToast(`Serial "${trimmed}" was already added this session.`, 'warning');
+            const msg = `Serial "${trimmed}" was already added this session.`;
+            setAddErrors(prev => ({ ...prev, serial: msg }));
+            addToast(msg, 'warning');
+            if (prefs.continuousScan && mode === 'add') {
+                clearScanInput();
+                focusScanInput();
+            }
+            return false;
+        }
+
+        if (offlineQueue.some(e => e.serialNumber.trim().toLowerCase() === trimmed.toLowerCase())) {
+            hapticError();
+            playScanErrorBeep();
+            const msg = `Serial "${trimmed}" is already in the offline sync queue.`;
+            setAddErrors(prev => ({ ...prev, serial: msg }));
+            addToast(msg, 'warning');
             if (prefs.continuousScan && mode === 'add') {
                 clearScanInput();
                 focusScanInput();
@@ -544,6 +935,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         if (stockConflict) {
             hapticError();
             playScanErrorBeep();
+            setAddErrors(prev => ({ ...prev, serial: stockConflict }));
             addToast(stockConflict, 'error');
             if (prefs.continuousScan && mode === 'add') {
                 clearScanInput();
@@ -580,7 +972,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             cost: prices.cost,
             mrp: prices.mrp,
         });
-    }, [addSessionSerials, describeSerialStockConflict, addProductId, addBatch, addCost, addMrp, getPricesForProduct, submitAddStock, addToast, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
+    }, [addSessionSerials, offlineQueue, describeSerialStockConflict, addProductId, addBatch, addCost, addMrp, getPricesForProduct, submitAddStock, addToast, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
 
     const assignModelForSerial = useCallback((productId: string, serial?: string) => {
         setAddProductId(productId);
@@ -628,20 +1020,11 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
         const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
-        const totals = computeSaleTotals({
-            cart,
-            overallDiscount: { type: 'fixed', value: 0 },
-            additionalCharges: { description: '', amount: 0 },
-            pointsToRedeem: 0,
-            pointsRedemptionValue: 0,
+        const { totals } = computeQuickSaleTaxAndMetadata({
+            items: cart,
             taxRegime,
-            gstRate,
-            finalPriceOverride: null,
-            finalPriceLocked: false,
-            pricingMode: 'discount-drives',
-            isReturnMode: false,
-            clubBuybackWithDiscount: false,
-            isInterstate: false,
+            fallbackGstRate: gstRate,
+            sellerGstin: activeFirm?.shopDetails.gstin,
         });
         return {
             subtotal: totals.itemsTotal,
@@ -652,16 +1035,33 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         };
     }, [inventory, productTypes, activeFirm]);
 
-    const executeQuickSale = useCallback(() => {
-        const queue = getSaleQueue();
-        if (queue.length === 0) {
+    const executeQuickSale = useCallback(async (selectedPlaceOfSupply?: string) => {
+        if (saleQueue.length === 0) {
             addToast('Scan items first', 'warning');
+            return;
+        }
+
+        let claimToken = '';
+        let claimedItems: MobileSaleQueueItem[] = [];
+        try {
+            const claimed = await api.claimSaleQueue(saleQueue.map(q => q.inventoryItemId));
+            claimToken = claimed.claimToken;
+            claimedItems = claimed.items;
+        } catch (err) {
+            hapticError();
+            playScanErrorBeep();
+            addToast(err instanceof Error ? err.message : 'Could not lock queued items for Quick Sale.', 'error');
+            return;
+        }
+
+        if (!claimToken || claimedItems.length === 0) {
+            addToast('Queued items are already claimed on another counter.', 'warning');
             return;
         }
 
         const cart: CartItem[] = [];
         const skipped: string[] = [];
-        for (const q of queue) {
+        for (const q of claimedItems) {
             const inv = inventory.find(i => i.id === q.inventoryItemId);
             if (!inv || inv.stock <= 0) {
                 skipped.push(q.label);
@@ -691,29 +1091,34 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
 
         if (cart.length === 0) {
-            clearSaleQueue();
-            setSaleQueue([]);
+            try {
+                const completed = await api.completeSaleQueue(claimToken);
+                applyQueueSnapshot(completed);
+            } catch { /* the live queue feed reconciles */ }
             setLastSaleScan(null);
             return;
         }
 
         const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
-        const totals = computeSaleTotals({
-            cart,
-            overallDiscount: { type: 'fixed', value: 0 },
-            additionalCharges: { description: '', amount: 0 },
-            pointsToRedeem: 0,
-            pointsRedemptionValue: 0,
+        const { totals, placeOfSupply, isInterstate } = computeQuickSaleTaxAndMetadata({
+            items: cart,
             taxRegime,
-            gstRate,
-            finalPriceOverride: null,
-            finalPriceLocked: false,
-            pricingMode: 'discount-drives',
-            isReturnMode: false,
-            clubBuybackWithDiscount: false,
-            isInterstate: false,
+            fallbackGstRate: gstRate,
+            placeOfSupply: selectedPlaceOfSupply,
+            sellerGstin: activeFirm?.shopDetails.gstin,
         });
+
+        const compliance = validateTransactionGstCompliance(
+            { firmId, taxRegime, placeOfSupply, isInterstate, type: 'Sale', status: 'Paid' },
+            activeFirm,
+        );
+        if (!compliance.valid) {
+            void api.releaseSaleQueue(claimToken).then(applyQueueSnapshot).catch(() => { /* claim expires on its own */ });
+            hapticError();
+            addToast(compliance.error || 'Transaction violates GST compliance rules.', 'error');
+            return;
+        }
 
         const items: Parameters<typeof addTransaction>[0]['items'] = cart.map((c, idx) => {
             const breakdown = totals.lineBreakdowns?.[idx];
@@ -741,7 +1146,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         });
 
         const total = totals.total;
-        addTransaction({
+        const created = await addTransaction({
             firmId,
             type: 'Sale',
             date: new Date().toISOString(),
@@ -753,8 +1158,8 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             taxRegime,
             taxAmount: totals.taxAmount,
             total,
-            placeOfSupply: getStateCodeFromGSTIN(activeFirm?.shopDetails.gstin || '') || undefined,
-            isInterstate: false,
+            placeOfSupply,
+            isInterstate,
             totalCgst: totals.totalCgst,
             totalSgst: totals.totalSgst,
             totalIgst: totals.totalIgst ?? 0,
@@ -764,27 +1169,34 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             status: 'Paid',
             notes: 'Mobile quick sale',
         });
+        if (!created) {
+            // Put the items back in the queue so staff can review or retry.
+            void api.releaseSaleQueue(claimToken).then(applyQueueSnapshot).catch(() => { /* claim expires on its own */ });
+            hapticError();
+            playScanErrorBeep();
+            return;
+        }
 
-        clearSaleQueue();
-        setSaleQueue([]);
+        try {
+            applyQueueSnapshot(await api.completeSaleQueue(claimToken));
+        } catch { /* the live queue feed reconciles */ }
         setLastSaleScan(null);
         feedbackSuccess();
-        addToast(`Sold ${items.length} battery(ies) for ${currencySymbol}${total.toLocaleString()}.`, 'success');
-    }, [inventory, productTypes, firmId, activeFirm, addTransaction, addToast, currencySymbol, feedbackSuccess]);
+        addToast(`Sold ${items.length} battery(ies) (${created.invoiceNumber || created.id}) for ${currencySymbol}${total.toLocaleString()}.`, 'success');
+    }, [saleQueue, inventory, productTypes, firmId, activeFirm, addTransaction, addToast, currencySymbol, feedbackSuccess, applyQueueSnapshot]);
 
     const handleQuickSale = useCallback(() => {
         if (!isOnline) {
             addToast('You appear offline. Connect to record the sale.', 'error');
             return;
         }
-        const queue = getSaleQueue();
-        if (queue.length === 0) {
+        if (saleQueue.length === 0) {
             addToast('Scan items first', 'warning');
             return;
         }
 
         let inStockCount = 0;
-        for (const q of queue) {
+        for (const q of saleQueue) {
             const inv = inventory.find(i => i.id === q.inventoryItemId);
             if (inv && inv.stock > 0) inStockCount += 1;
         }
@@ -793,9 +1205,18 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             return;
         }
 
-        const { total } = computeQuickSaleTotals(queue);
-        setQuickSaleConfirm({ count: inStockCount, total });
-    }, [inventory, addToast, isOnline, computeQuickSaleTotals]);
+        const { total, taxAmount, taxRegime } = computeQuickSaleTotals(saleQueue);
+        const defaultPlaceOfSupply = resolveGstMetadata({
+            sellerGstin: activeFirm?.shopDetails.gstin,
+        }).placeOfSupply ?? '';
+        setQuickSaleConfirm({
+            count: inStockCount,
+            total,
+            taxAmount,
+            taxRegime,
+            placeOfSupply: defaultPlaceOfSupply,
+        });
+    }, [saleQueue, inventory, addToast, isOnline, computeQuickSaleTotals, activeFirm]);
 
     const processCode = useCallback((code: string) => {
         const trimmed = code.trim();
@@ -888,6 +1309,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     addToast('Scan a battery serial to count.', 'warning');
                     return;
                 }
+                setStockAtCount(prev => ({ ...prev, [item.id]: prev[item.id] ?? item.stock }));
                 setCountMap(prev => ({
                     ...prev,
                     [item.id]: isSerialTrackedItem(item) ? 1 : (prev[item.id] ?? item.stock) + 1,
@@ -970,9 +1392,10 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         if (mode === 'scan') setShowScanner(false);
     }, [inventory, productTypes, firmId, mode, pushHistory, addToast, queueSaleItem, warrantyLogs, prefs.continuousScan, addProductId, addBatch, addModelLocked, tryProcessAddSerial, queuedInventoryIds, describeSerialStockConflict, describeSoldSerial, clearScanInput, focusScanInput]);
 
-    const handleAdjust = (item: InventoryItem, delta: number) => {
+    const handleAdjust = async (item: InventoryItem, delta: number) => {
         if (item.stock + delta < 0) { addToast('Cannot reduce below zero.', 'error'); return; }
-        updateStockQuantity(item.id, delta);
+        const ok = await updateStockQuantity(item.id, delta);
+        if (!ok) return;
         const newStock = item.stock + delta;
         setLookupResult(prev => {
             if (!prev) return prev;
@@ -999,11 +1422,47 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
 
     const handleAddStock = (e: React.FormEvent) => {
         e.preventDefault();
-        if (addSerial.trim()) {
-            tryProcessAddSerial(addSerial);
-        } else {
-            submitAddStock();
+        submitAddStock();
+    };
+
+    const handleStartEditCount = (itemId: string, currentCount: number) => {
+        setEditingCountId(itemId);
+        setEditingCountValue(String(currentCount));
+    };
+
+    const handleSaveEditCount = (item: InventoryItem) => {
+        const parsed = parseInt(editingCountValue, 10);
+        if (isNaN(parsed) || parsed < 0) {
+            addToast('Enter a valid non-negative count.', 'error');
+            return;
         }
+        const bounded = isSerialTrackedItem(item) ? Math.min(1, parsed) : parsed;
+        setCountMap(prev => ({ ...prev, [item.id]: bounded }));
+        setStockAtCount(prev => ({ ...prev, [item.id]: item.stock }));
+        setEditingCountId(null);
+        setEditingCountValue('');
+    };
+
+    const handleUndoCountRow = (itemId: string) => {
+        const withoutRow = (prev: Record<string, number>) => {
+            const next = { ...prev };
+            delete next[itemId];
+            return next;
+        };
+        setCountMap(withoutRow);
+        setStockAtCount(withoutRow);
+        if (editingCountId === itemId) {
+            setEditingCountId(null);
+            setEditingCountValue('');
+        }
+    };
+
+    const handleResetCount = () => {
+        setCountMap({});
+        setStockAtCount({});
+        setEditingCountId(null);
+        setEditingCountValue('');
+        clearCountMapDraft();
     };
 
     const handleCheckout = () => {
@@ -1014,14 +1473,14 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     };
 
     const handleApplyCount = () => {
-        const adjustments = countRows.filter(r => r.variance !== 0).map(r => ({ inventoryItemId: r.item.id, countedQty: r.counted }));
+        const adjustments = countRows.filter(r => r.variance !== 0).map(r => ({ inventoryItemId: r.item.id, countedQty: r.counted, stockAtCount: stockAtCount[r.item.id] }));
         if (adjustments.length === 0) { addToast('No variances to apply', 'info'); return; }
         setCountConfirm({
             count: adjustments.length,
             onConfirm: () => {
-                performStockTake(adjustments);
-                setCountMap({});
-                addToast('Stock take applied', 'success');
+                void performStockTake(adjustments).then(ok => {
+                    if (ok) handleResetCount();
+                });
             },
         });
     };
@@ -1080,66 +1539,199 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
     };
 
+    const conflictQueueCount = offlineQueue.filter(item => item.status === 'conflict' || item.status === 'failed').length;
+    const hasAddDraft = Boolean(addProductId || addSerial.trim() || addBatch.trim() || addCost.trim() || addMrp.trim());
+
     return (
-        <div className="min-h-full bg-bg-primary md:hidden">
+        <div className="min-h-full bg-bg-primary">
             <header className="sticky top-0 z-20 bg-glass-bg backdrop-blur-md border-b border-glass-border px-4 py-3">
-                <div className="flex items-center justify-between mb-3">
-                    <div>
-                        <div className="flex items-center gap-2">
-                            <BrandMark className="h-6 w-6" />
-                            <h1 className="text-lg font-bold text-text-primary">Mobile Companion</h1>
-                            <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-green-500' : 'bg-red-500'}`} title={isOnline ? 'Online' : 'Offline'} />
+                <div className="max-w-3xl mx-auto">
+                    <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                        <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <BrandMark className="h-6 w-6" />
+                                <h1 className="text-lg font-bold text-text-primary">Mobile Companion</h1>
+                                <span
+                                    role="status"
+                                    className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full ${
+                                        isOnline
+                                            ? 'bg-status-green-bg text-status-green-text'
+                                            : 'bg-status-red-bg text-status-red-text'
+                                    }`}
+                                >
+                                    <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-green-500' : 'bg-red-500'}`} aria-hidden="true" />
+                                    {isOnline ? 'Online' : 'Offline'}
+                                </span>
+                            </div>
+                            <p className="text-xs text-text-muted">Bill as: {activeFirm?.shopDetails.name}</p>
+                            {config.firms.length > 1 && <SharedStockHint />}
                         </div>
-                        <p className="text-xs text-text-muted">Bill as: {activeFirm?.shopDetails.name}</p>
-                        {config.firms.length > 1 && <SharedStockHint />}
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <div
+                                role="group"
+                                aria-label="Companion view switcher"
+                                className="hidden md:inline-flex rounded-lg bg-bg-tertiary p-0.5 border border-border-color"
+                            >
+                                <button
+                                    type="button"
+                                    aria-pressed={desktopView === 'companion'}
+                                    onClick={() => setDesktopView('companion')}
+                                    className={`text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${
+                                        desktopView === 'companion'
+                                            ? 'bg-brand-red text-white'
+                                            : 'text-text-muted hover:text-text-primary'
+                                    }`}
+                                >
+                                    Companion
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-pressed={desktopView === 'pair'}
+                                    onClick={() => setDesktopView('pair')}
+                                    className={`text-xs font-semibold px-3 py-1.5 rounded-md transition-colors ${
+                                        desktopView === 'pair'
+                                            ? 'bg-brand-red text-white'
+                                            : 'text-text-muted hover:text-text-primary'
+                                    }`}
+                                >
+                                    Pair Phone
+                                </button>
+                            </div>
+                            {config.firms.length > 1 && (
+                                <select value={firmId} onChange={e => setFirmId(e.target.value)} className="form-input w-auto text-sm py-1.5" aria-label="Billing firm">
+                                    {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
+                                </select>
+                            )}
+                            <button type="button" onClick={() => setShowSettings(s => !s)} className="p-2 rounded-lg bg-bg-tertiary" aria-label="Settings">
+                                <IconSettings className="h-5 w-5" />
+                            </button>
+                        </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                        {config.firms.length > 1 && (
-                            <select value={firmId} onChange={e => setFirmId(e.target.value)} className="form-input w-auto text-sm py-1.5" aria-label="Billing firm">
-                                {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
-                            </select>
-                        )}
-                        <button onClick={() => setShowSettings(s => !s)} className="p-2 rounded-lg bg-bg-tertiary" aria-label="Settings">
-                            <IconSettings className="h-5 w-5" />
-                        </button>
-                    </div>
-                </div>
-                {showSettings && (
-                    <div className="mb-3 p-3 bg-bg-secondary rounded-lg border border-border-color space-y-2 text-sm">
-                        <label className="flex items-center justify-between">
-                            <span>Continuous scan (Sale/Count/Add/Vendor Bill)</span>
-                            <input type="checkbox" checked={prefs.continuousScan} onChange={e => updatePrefs({ continuousScan: e.target.checked })} />
-                        </label>
-                        <label className="flex items-center justify-between">
-                            <span>Scan beep sound</span>
-                            <input type="checkbox" checked={prefs.scanSound} onChange={e => updatePrefs({ scanSound: e.target.checked })} />
-                        </label>
-                        <label className="flex items-center justify-between">
-                            <span>Fullscreen scanner</span>
-                            <input type="checkbox" checked={prefs.fullscreenScanner} onChange={e => updatePrefs({ fullscreenScanner: e.target.checked })} />
-                        </label>
-                    </div>
-                )}
-                <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
-                    <ModeTab label="Scan" active={mode === 'scan'} onClick={() => switchMode('scan')} />
-                    <ModeTab label="Sale" active={mode === 'sale'} onClick={() => switchMode('sale')} badge={saleQueue.length} />
-                    <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
-                    <ModeTab label="Warranty" active={mode === 'warranty'} onClick={() => switchMode('warranty')} />
-                    <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={addSessionCount || undefined} />
-                    <ModeTab label="Count" active={mode === 'count'} onClick={() => switchMode('count')} badge={countRows.length} />
-                    <ModeTab label="Stock" active={mode === 'inventory'} onClick={() => switchMode('inventory')} badge={lowStockProducts.length || undefined} />
+                    {showSettings && (
+                        <div className="mb-3 p-3 bg-bg-secondary rounded-lg border border-border-color space-y-2 text-sm">
+                            <label className="flex items-center justify-between">
+                                <span>Continuous scan (Sale/Count/Add/Vendor Bill)</span>
+                                <input type="checkbox" checked={prefs.continuousScan} onChange={e => updatePrefs({ continuousScan: e.target.checked })} />
+                            </label>
+                            <label className="flex items-center justify-between">
+                                <span>Scan beep sound</span>
+                                <input type="checkbox" checked={prefs.scanSound} onChange={e => updatePrefs({ scanSound: e.target.checked })} />
+                            </label>
+                            <label className="flex items-center justify-between">
+                                <span>Fullscreen scanner</span>
+                                <input type="checkbox" checked={prefs.fullscreenScanner} onChange={e => updatePrefs({ fullscreenScanner: e.target.checked })} />
+                            </label>
+                        </div>
+                    )}
+                    {desktopView === 'companion' && (
+                        <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
+                            <ModeTab label="Scan" active={mode === 'scan'} onClick={() => switchMode('scan')} />
+                            <ModeTab label="Sale" active={mode === 'sale'} onClick={() => switchMode('sale')} badge={saleQueue.length} />
+                            {isAdmin && <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />}
+                            <ModeTab label="Warranty" active={mode === 'warranty'} onClick={() => switchMode('warranty')} />
+                            {isAdmin && <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={(addSessionCount + offlineQueue.length) || undefined} />}
+                            <ModeTab label="Count" active={mode === 'count'} onClick={() => switchMode('count')} badge={countRows.length} />
+                            <ModeTab label="Stock" active={mode === 'inventory'} onClick={() => switchMode('inventory')} badge={lowStockProducts.length || undefined} />
+                        </div>
+                    )}
                 </div>
             </header>
 
-            <div className="p-4 space-y-4 pb-28">
+            {desktopView === 'pair' ? (
+                <div className="hidden md:block">
+                    <MobileCompanionDesktopHint />
+                </div>
+            ) : null}
+
+            <div className={`p-4 space-y-4 pb-28 max-w-3xl mx-auto ${desktopView === 'pair' ? 'md:hidden' : ''}`}>
+                {(!isOnline || offlineQueue.length > 0) && (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        className={`rounded-xl border px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-sm ${
+                            !isOnline
+                                ? 'bg-amber-50 dark:bg-amber-900/20 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                                : conflictQueueCount > 0
+                                    ? 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
+                                    : 'bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200'
+                        }`}
+                    >
+                        <div className="space-y-0.5">
+                            {!isOnline ? (
+                                <>
+                                    <p className="font-semibold">You are offline — entries are saved locally</p>
+                                    <p className="text-xs opacity-90">
+                                        {offlineQueue.length > 0
+                                            ? `${offlineQueue.length} battery addition${offlineQueue.length === 1 ? '' : 's'} queued and ready to sync when Wi‑Fi returns.`
+                                            : 'New batteries added in Add mode will be queued locally until Wi‑Fi returns.'}
+                                    </p>
+                                </>
+                            ) : (
+                                <>
+                                    <p className="font-semibold">
+                                        {offlineQueue.length} queued offline batter{offlineQueue.length === 1 ? 'y' : 'ies'}
+                                        {conflictQueueCount > 0 ? ` (${conflictQueueCount} need review)` : ' ready to sync'}
+                                    </p>
+                                    <p className="text-xs opacity-90">
+                                        Serials are validated against live inventory before saving to prevent duplicates.
+                                    </p>
+                                </>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                            {isOnline && offlineQueue.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => syncOfflineQueue(true)}
+                                    disabled={isSyncingOffline}
+                                    className="btn-primary btn-sm text-xs"
+                                >
+                                    {isSyncingOffline ? 'Syncing…' : 'Sync now'}
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setShowSyncDrawer(open => !open)}
+                                className="btn-secondary btn-sm text-xs"
+                            >
+                                {showSyncDrawer ? 'Hide queue' : `View queue (${offlineQueue.length})`}
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {showSyncDrawer && (
+                    <OfflineSyncDrawer
+                        items={offlineQueue}
+                        isOnline={isOnline}
+                        isSyncing={isSyncingOffline}
+                        currencySymbol={currencySymbol}
+                        onSyncAll={() => syncOfflineQueue(true)}
+                        onRetryItem={retryOfflineItem}
+                        onRemoveItem={handleRemoveOfflineItem}
+                        onClearAll={() => setPendingDiscardAction('offlineQueue')}
+                        onClose={() => setShowSyncDrawer(false)}
+                    />
+                )}
+
                 <MobileInstallBanner />
                 {/* Sale queue */}
+                {mode === 'sale' && claimedCount > 0 && saleQueue.length === 0 && (
+                    <div className="bg-status-blue-bg border border-status-blue-text/25 rounded-xl px-3 py-2 text-xs text-status-blue-text">
+                        {claimedCount} item{claimedCount !== 1 ? 's' : ''} currently being billed on desktop.
+                    </div>
+                )}
                 {mode === 'sale' && saleQueue.length > 0 && (
                     <div className="bg-bg-secondary rounded-xl border border-border-color p-3 space-y-2">
                         <div className="flex justify-between items-center">
                             <h3 className="font-bold text-sm">Sale Queue ({saleQueue.length})</h3>
-                            <button onClick={() => { clearSaleQueue(); setSaleQueue([]); setLastSaleScan(null); }} className="text-xs text-text-muted">Clear</button>
+                            <button type="button" onClick={() => setPendingDiscardAction('saleQueue')} className="text-xs text-text-muted">Clear</button>
                         </div>
+                        {claimedCount > 0 && (
+                            <p className="text-xs text-text-muted">
+                                {claimedCount} other item{claimedCount !== 1 ? 's' : ''} currently claimed on desktop
+                            </p>
+                        )}
                         {lastSaleScan && (
                             <p className="text-xs text-status-green-text bg-status-green-bg/40 rounded-lg px-3 py-2 truncate">
                                 Last scan: {lastSaleScan.label} · <span className="font-mono">{lastSaleScan.serial}</span>
@@ -1153,7 +1745,15 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                                         <p className="text-xs font-mono text-text-muted truncate">{q.serialNumber}</p>
                                     )}
                                 </div>
-                                <button onClick={() => setSaleQueue(removeFromSaleQueue(q.inventoryItemId))} className="p-1 text-status-red-text flex-shrink-0" aria-label={`Remove ${q.label} from queue`}>
+                                <button
+                                    onClick={() => {
+                                        void api.removeSaleQueueItem(q.inventoryItemId)
+                                            .then(res => applyQueueSnapshot(res))
+                                            .catch(err => addToast(err instanceof Error ? err.message : 'Failed to remove item.', 'error'));
+                                    }}
+                                    className="p-1 text-status-red-text flex-shrink-0"
+                                    aria-label={`Remove ${q.label} from queue`}
+                                >
                                     <IconTrash className="h-4 w-4" />
                                 </button>
                             </div>
@@ -1170,6 +1770,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 {mode !== 'inventory' && showScanner && (
                     <BarcodeScanner
                         onScan={processCode}
+                        onClose={prefs.fullscreenScanner ? () => setShowScanner(false) : undefined}
                         pauseOnScan={pauseOnScan}
                         scanSound={prefs.scanSound}
                         fullscreen={prefs.fullscreenScanner}
@@ -1206,20 +1807,44 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     <>
                         <ResultCard
                             result={lookupResult} currencySymbol={currencySymbol}
-                            onAdjust={handleAdjust} onUpdateMrp={handleUpdateMrp}
-                            onAssignBarcode={handleAssignBarcode} onAddToSale={(item) => queueSaleItem(item, lastCode)}
+                            onAdjust={handleAdjust} onUpdateMrp={isAdmin ? handleUpdateMrp : undefined}
+                            onAssignBarcode={isAdmin ? handleAssignBarcode : undefined} onAddToSale={(item) => queueSaleItem(item, lastCode)}
                             scannedCode={lastCode}
                         />
                         {lookupResult.inventoryItem?.serialNumber && (() => {
                             const wLog = lookupWarrantyBySerial(lookupResult.inventoryItem!.serialNumber, warrantyLogs);
-                            return wLog ? <WarrantyCard log={wLog} onViewWarranty={() => { requestWarrantySearch(wLog.serialNumber); onNavigate?.('Warranty'); }} /> : null;
+                            if (!wLog) return null;
+                            const existingClaim = (wLog.activeClaimId ? warrantyClaims.find(c => c.id === wLog.activeClaimId) : undefined)
+                                ?? warrantyClaims.find(c => c.warrantyLogId === wLog.id && c.status !== 'Closed' && c.status !== 'OEM Rejected');
+                            return (
+                                <WarrantyCard
+                                    log={wLog}
+                                    activeClaim={existingClaim}
+                                    onStartClaim={() => setClaimModalState({ log: wLog })}
+                                    onViewClaim={existingClaim ? () => setClaimModalState({ log: wLog, claim: existingClaim }) : undefined}
+                                    onViewInvoice={() => { requestViewReceipt(wLog.transactionId); onNavigate?.('Sales'); }}
+                                    onViewWarranty={() => { requestWarrantySearch(wLog.serialNumber); onNavigate?.('Warranty'); }}
+                                />
+                            );
                         })()}
                     </>
                 )}
 
-                {warrantyLog && mode === 'warranty' && (
-                    <WarrantyCard log={warrantyLog} onViewWarranty={() => { requestWarrantySearch(warrantyLog.serialNumber); onNavigate?.('Warranty'); }} />
-                )}
+                {warrantyLog && mode === 'warranty' && (() => {
+                    const liveLog = warrantyLogs.find(w => w.id === warrantyLog.id) ?? warrantyLog;
+                    const existingClaim = (liveLog.activeClaimId ? warrantyClaims.find(c => c.id === liveLog.activeClaimId) : undefined)
+                        ?? warrantyClaims.find(c => c.warrantyLogId === liveLog.id && c.status !== 'Closed' && c.status !== 'OEM Rejected');
+                    return (
+                        <WarrantyCard
+                            log={liveLog}
+                            activeClaim={existingClaim}
+                            onStartClaim={() => setClaimModalState({ log: liveLog })}
+                            onViewClaim={existingClaim ? () => setClaimModalState({ log: liveLog, claim: existingClaim }) : undefined}
+                            onViewInvoice={() => { requestViewReceipt(liveLog.transactionId); onNavigate?.('Sales'); }}
+                            onViewWarranty={() => { requestWarrantySearch(liveLog.serialNumber); onNavigate?.('Warranty'); }}
+                        />
+                    );
+                })()}
 
                 {mode === 'purchase' && (
                     <div className="bg-bg-secondary rounded-xl border border-border-color p-4 space-y-4">
@@ -1233,7 +1858,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                             <div className="bg-bg-tertiary rounded-lg p-3 space-y-2">
                                 <div className="flex items-center justify-between">
                                     <h4 className="text-sm font-bold">Scanned Serials ({purchaseSerials.length})</h4>
-                                    <button type="button" onClick={() => setPurchaseSerials([])} className="text-xs text-text-muted">Clear</button>
+                                    <button type="button" onClick={() => setPendingDiscardAction('purchaseSerials')} className="text-xs text-text-muted">Clear</button>
                                 </div>
                                 <div className="max-h-32 overflow-y-auto space-y-1">
                                     {purchaseSerials.map((serial, idx) => (
@@ -1273,25 +1898,23 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                             </button>
                         )}
                         <div className="space-y-3">
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Invoice No. (optional)</label>
-                                <input
+                            <FormField label="Invoice No. (optional)" labelClassName="text-xs font-medium text-text-muted">
+                                <FormInput
                                     type="text"
                                     value={purchaseInvoiceNo}
                                     onChange={e => setPurchaseInvoiceNo(e.target.value)}
                                     className="form-input"
                                     placeholder="Supplier invoice number"
                                 />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted mb-1">Notes (optional)</label>
-                                <textarea
+                            </FormField>
+                            <FormField label="Notes (optional)" labelClassName="text-xs font-medium text-text-muted">
+                                <FormTextarea
                                     value={purchaseNotes}
                                     onChange={e => setPurchaseNotes(e.target.value)}
                                     className="form-input min-h-[72px]"
                                     placeholder="Supplier name, delivery details..."
                                 />
-                            </div>
+                            </FormField>
                         </div>
                         <div className="flex flex-col gap-2">
                             {purchasePreview && (
@@ -1308,12 +1931,23 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 )}
 
                 {mode === 'add' && (
-                    <form onSubmit={handleAddStock} className="bg-bg-secondary rounded-xl border border-border-color p-4 space-y-3">
+                    <form onSubmit={handleAddStock} noValidate className="bg-bg-secondary rounded-xl border border-border-color p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                             <h3 className="font-bold">Add Batteries</h3>
-                            {addSessionCount > 0 && (
-                                <span className="text-xs font-semibold text-status-green-text">{addSessionCount} added</span>
-                            )}
+                            <div className="flex items-center gap-2">
+                                {addSessionCount > 0 && (
+                                    <span className="text-xs font-semibold text-status-green-text">{addSessionCount} added</span>
+                                )}
+                                {hasAddDraft && (
+                                    <button
+                                        type="button"
+                                        onClick={clearAddDraftForm}
+                                        className="text-xs text-text-muted hover:text-text-primary underline"
+                                    >
+                                        Clear draft
+                                    </button>
+                                )}
+                            </div>
                         </div>
                         {addModelLocked && addProductId ? (
                             <div className="flex items-center justify-between gap-2 bg-status-green-bg/40 border border-status-green-text/20 rounded-lg px-3 py-2.5">
@@ -1348,56 +1982,189 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                                 ))}
                             </div>
                         )}
-                        {!addModelLocked && (
-                            <select value={addProductId} onChange={e => { setAddProductId(e.target.value); if (e.target.value) setAddModelLocked(true); }} className="form-input">
-                                <option value="">Or pick model manually...</option>
-                                {productTypes.map(pt => <option key={pt.id} value={pt.id}>{getProductName(pt)}</option>)}
-                            </select>
+                        {addErrors.form && (
+                            <p role="alert" className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
+                                {addErrors.form}
+                            </p>
                         )}
-                        <div className="grid grid-cols-2 gap-3">
-                            <input ref={serialInputRef} value={addSerial} onChange={e => setAddSerial(e.target.value)} className="form-input font-mono" placeholder="Serial *" />
-                            <input value={addBatch} onChange={e => setAddBatch(e.target.value)} className="form-input" placeholder="Batch (optional)" />
+                        {!addModelLocked && (
+                            <FormField label="Battery Model" required error={addErrors.productId}>
+                                <FormSelect
+                                    value={addProductId}
+                                    onChange={e => {
+                                        setAddProductId(e.target.value);
+                                        if (e.target.value) setAddModelLocked(true);
+                                        if (addErrors.productId) setAddErrors(prev => ({ ...prev, productId: undefined }));
+                                    }}
+                                    className="form-input"
+                                >
+                                    <option value="">Or pick model manually...</option>
+                                    {productTypes.map(pt => <option key={pt.id} value={pt.id}>{getProductName(pt)}</option>)}
+                                </FormSelect>
+                            </FormField>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <FormField label="Serial Number" required error={addErrors.serial}>
+                                <FormInput
+                                    ref={serialInputRef}
+                                    value={addSerial}
+                                    onChange={e => {
+                                        setAddSerial(e.target.value);
+                                        if (addErrors.serial) setAddErrors(prev => ({ ...prev, serial: undefined }));
+                                    }}
+                                    className="form-input font-mono"
+                                    placeholder="Enter battery serial"
+                                    autoComplete="off"
+                                />
+                            </FormField>
+                            <FormField label="Batch Number" hint="Optional" error={addErrors.batch}>
+                                <FormInput
+                                    value={addBatch}
+                                    onChange={e => {
+                                        setAddBatch(e.target.value);
+                                        if (addErrors.batch) setAddErrors(prev => ({ ...prev, batch: undefined }));
+                                    }}
+                                    className="form-input"
+                                    placeholder="Batch (optional)"
+                                />
+                            </FormField>
                         </div>
                         <div className="grid grid-cols-2 gap-3">
-                            <input type="number" value={addCost} onChange={e => setAddCost(e.target.value)} className="form-input" placeholder="Cost" required />
-                            <input type="number" value={addMrp} onChange={e => setAddMrp(e.target.value)} className="form-input" placeholder="MRP" required />
+                            <FormField label="Cost Price" required error={addErrors.cost}>
+                                <FormInput
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    value={addCost}
+                                    onChange={e => {
+                                        setAddCost(e.target.value);
+                                        if (addErrors.cost) setAddErrors(prev => ({ ...prev, cost: undefined }));
+                                    }}
+                                    className="form-input"
+                                    placeholder="Cost"
+                                />
+                            </FormField>
+                            <FormField label="MRP" required error={addErrors.mrp}>
+                                <FormInput
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    value={addMrp}
+                                    onChange={e => {
+                                        setAddMrp(e.target.value);
+                                        if (addErrors.mrp) setAddErrors(prev => ({ ...prev, mrp: undefined }));
+                                    }}
+                                    className="form-input"
+                                    placeholder="MRP"
+                                />
+                            </FormField>
                         </div>
-                        <button type="submit" className="w-full btn-primary py-3">Add Battery</button>
+                        <button type="submit" className="w-full btn-primary py-3">
+                            {isOnline ? 'Add Battery' : 'Queue Battery Offline'}
+                        </button>
                     </form>
                 )}
 
                 {mode === 'count' && (
                     <div className="space-y-3">
-                        <p className="text-sm text-text-muted">Scan each battery serial to confirm it is physically present.</p>
+                        <p className="text-sm text-text-muted">Scan each battery serial to confirm it is physically present. Progress is saved locally until applied or reset.</p>
                         {countRows.length > 0 && (
                             <div className="bg-bg-secondary rounded-xl border border-border-color overflow-hidden">
-                                <table className="w-full text-sm">
-                                    <thead className="bg-bg-tertiary text-text-muted text-xs">
-                                        <tr>
-                                            <th className="p-2 text-left">Serial</th>
-                                            <th className="p-2 text-center">Sys</th>
-                                            <th className="p-2 text-center">Cnt</th>
-                                            <th className="p-2 text-center">Var</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {countRows.map(r => (
-                                            <tr key={r.item.id} className="border-t border-border-color">
-                                                <td className="p-2 max-w-[140px]">
-                                                    <p className="font-mono text-xs truncate">{r.item.serialNumber || r.name}</p>
-                                                </td>
-                                                <td className="p-2 text-center">{r.system}</td>
-                                                <td className="p-2 text-center font-bold">{r.counted}</td>
-                                                <td className={`p-2 text-center font-bold ${r.variance !== 0 ? 'text-orange-600' : ''}`}>
-                                                    {r.variance > 0 ? '+' : ''}{r.variance || '—'}
-                                                </td>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-xs sm:text-sm">
+                                        <thead className="bg-bg-tertiary text-text-muted text-[10px] sm:text-xs">
+                                            <tr>
+                                                <th className="px-1.5 sm:px-2 py-2 text-left">Serial</th>
+                                                <th className="px-1 sm:px-1.5 py-2 text-center">System</th>
+                                                <th className="px-1 sm:px-1.5 py-2 text-center">Counted</th>
+                                                <th className="px-1 sm:px-1.5 py-2 text-center">Difference</th>
+                                                <th className="px-1.5 sm:px-2 py-2 text-right">Actions</th>
                                             </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                                        </thead>
+                                        <tbody>
+                                            {countRows.map(r => {
+                                                const isEditing = editingCountId === r.item.id;
+                                                const rowLabel = r.item.serialNumber || r.name;
+                                                return (
+                                                    <tr key={r.item.id} className="border-t border-border-color">
+                                                        <td className="px-1.5 sm:px-2 py-2 max-w-[82px] sm:max-w-[180px]">
+                                                            <p className="font-mono text-[11px] sm:text-xs truncate">{rowLabel}</p>
+                                                        </td>
+                                                        <td className="px-1 sm:px-1.5 py-2 text-center">{r.system}</td>
+                                                        <td className="px-1 sm:px-1.5 py-2 text-center font-bold">
+                                                            {isEditing ? (
+                                                                <input
+                                                                    type="number"
+                                                                    min={0}
+                                                                    max={isSerialTrackedItem(r.item) ? 1 : undefined}
+                                                                    value={editingCountValue}
+                                                                    onChange={e => setEditingCountValue(e.target.value)}
+                                                                    onKeyDown={e => {
+                                                                        if (e.key === 'Enter') handleSaveEditCount(r.item);
+                                                                        if (e.key === 'Escape') {
+                                                                            setEditingCountId(null);
+                                                                            setEditingCountValue('');
+                                                                        }
+                                                                    }}
+                                                                    aria-label={`Edit counted quantity for ${rowLabel}`}
+                                                                    className="form-input w-12 sm:w-14 text-center text-xs py-1 px-1 mx-auto"
+                                                                    autoFocus
+                                                                />
+                                                            ) : (
+                                                                r.counted
+                                                            )}
+                                                        </td>
+                                                        <td className={`px-1 sm:px-1.5 py-2 text-center font-bold ${r.variance !== 0 ? 'text-orange-600' : ''}`}>
+                                                            {r.variance > 0 ? '+' : ''}{r.variance || '—'}
+                                                        </td>
+                                                        <td className="px-1.5 sm:px-2 py-2 text-right whitespace-nowrap">
+                                                            {isEditing ? (
+                                                                <div className="inline-flex items-center gap-0.5 sm:gap-1">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleSaveEditCount(r.item)}
+                                                                        className="text-[11px] sm:text-xs font-semibold text-status-green-text px-1 py-0.5 sm:py-1 rounded hover:bg-bg-tertiary"
+                                                                    >
+                                                                        Save
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => { setEditingCountId(null); setEditingCountValue(''); }}
+                                                                        className="text-[11px] sm:text-xs text-text-muted px-1 py-0.5 sm:py-1 rounded hover:bg-bg-tertiary"
+                                                                    >
+                                                                        Cancel
+                                                                    </button>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="inline-flex items-center gap-0.5 sm:gap-1">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleStartEditCount(r.item.id, r.counted)}
+                                                                        aria-label={`Edit count for ${rowLabel}`}
+                                                                        className="text-[11px] sm:text-xs font-semibold text-brand-red px-1 py-0.5 sm:py-1 rounded hover:bg-bg-tertiary"
+                                                                    >
+                                                                        Edit
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleUndoCountRow(r.item.id)}
+                                                                        aria-label={`Undo count for ${rowLabel}`}
+                                                                        className="text-[11px] sm:text-xs text-text-muted hover:text-status-red-text px-1 py-0.5 sm:py-1 rounded hover:bg-bg-tertiary"
+                                                                    >
+                                                                        Undo
+                                                                    </button>
+                                                                </div>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
                                 <div className="p-3 flex gap-2">
-                                    <button onClick={() => setCountMap({})} className="flex-1 btn-secondary py-2 text-sm">Reset</button>
-                                    <button onClick={handleApplyCount} className="flex-1 btn-primary py-2 text-sm">Apply</button>
+                                    <button type="button" onClick={() => setPendingDiscardAction('stockCount')} className="flex-1 btn-secondary py-2 text-sm">Reset</button>
+                                    <button type="button" onClick={handleApplyCount} className="flex-1 btn-primary py-2 text-sm">Apply</button>
                                 </div>
                             </div>
                         )}
@@ -1433,8 +2200,8 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                         </div>
                         {lookupResult && (
                             <ResultCard result={lookupResult} currencySymbol={currencySymbol}
-                                onAdjust={handleAdjust} onUpdateMrp={handleUpdateMrp}
-                                onAssignBarcode={handleAssignBarcode} scannedCode={lastCode} />
+                                onAdjust={handleAdjust} onUpdateMrp={isAdmin ? handleUpdateMrp : undefined}
+                                onAssignBarcode={isAdmin ? handleAssignBarcode : undefined} scannedCode={lastCode} />
                         )}
                     </>
                 )}
@@ -1466,15 +2233,104 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 />
             )}
 
-            {quickSaleConfirm && (
+            {quickSaleConfirm && (() => {
+                const confirmGst = resolveGstMetadata({
+                    placeOfSupply: quickSaleConfirm.placeOfSupply,
+                    sellerGstin: activeFirm?.shopDetails.gstin,
+                });
+                const confirmSplit = splitTaxAmount(quickSaleConfirm.taxAmount, confirmGst.isInterstate);
+                return (
+                    <ConfirmationModal
+                        title="Confirm Quick Sale"
+                        message={`Sell ${quickSaleConfirm.count} battery(ies) to Walk-in for ${currencySymbol}${quickSaleConfirm.total.toLocaleString()} (cash)? Inventory will be deducted.`}
+                        confirmText="Complete Sale"
+                        cancelText="Cancel"
+                        variant="default"
+                        onConfirm={() => {
+                            const selectedPos = quickSaleConfirm.placeOfSupply;
+                            setQuickSaleConfirm(null);
+                            executeQuickSale(selectedPos);
+                        }}
+                        onCancel={() => setQuickSaleConfirm(null)}
+                    >
+                        <div className="space-y-2">
+                            <label htmlFor="quick-sale-place-of-supply" className="block text-xs font-semibold text-text-secondary">
+                                Place of Supply
+                            </label>
+                            <select
+                                id="quick-sale-place-of-supply"
+                                value={quickSaleConfirm.placeOfSupply}
+                                onChange={e => setQuickSaleConfirm(prev => prev ? { ...prev, placeOfSupply: e.target.value } : prev)}
+                                className="form-input text-sm"
+                            >
+                                <option value="">Firm State (Default)</option>
+                                {INDIAN_STATES.map(state => (
+                                    <option key={state.code} value={state.code}>{state.code} - {state.name}</option>
+                                ))}
+                            </select>
+                            {quickSaleConfirm.taxRegime === 'Regular' && quickSaleConfirm.taxAmount > 0 && (
+                                <p className="text-xs text-text-muted">
+                                    {confirmGst.isInterstate
+                                        ? `IGST: ${currencySymbol}${confirmSplit.igst.toFixed(2)}`
+                                        : `CGST: ${currencySymbol}${confirmSplit.cgst.toFixed(2)} + SGST: ${currencySymbol}${confirmSplit.sgst.toFixed(2)}`}
+                                </p>
+                            )}
+                        </div>
+                    </ConfirmationModal>
+                );
+            })()}
+
+            {pendingDiscardAction === 'saleQueue' && (
                 <ConfirmationModal
-                    title="Confirm Quick Sale"
-                    message={`Sell ${quickSaleConfirm.count} battery(ies) to Walk-in for ${currencySymbol}${quickSaleConfirm.total.toLocaleString()} (cash)? Inventory will be deducted.`}
-                    confirmText="Complete Sale"
-                    cancelText="Cancel"
-                    variant="default"
-                    onConfirm={() => { setQuickSaleConfirm(null); executeQuickSale(); }}
-                    onCancel={() => setQuickSaleConfirm(null)}
+                    title="Clear Sale Queue"
+                    message={`Remove all ${saleQueue.length} item(s) from the sale queue?`}
+                    confirmText="Clear Queue"
+                    onConfirm={() => {
+                        void api.clearSaleQueue()
+                            .then(res => { applyQueueSnapshot(res); setLastSaleScan(null); })
+                            .catch(err => addToast(err instanceof Error ? err.message : 'Failed to clear queue.', 'error'));
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
+                />
+            )}
+
+            {pendingDiscardAction === 'purchaseSerials' && (
+                <ConfirmationModal
+                    title="Clear Scanned Serials"
+                    message={`Discard all ${purchaseSerials.length} scanned serial number(s)?`}
+                    confirmText="Clear Serials"
+                    onConfirm={() => {
+                        setPurchaseSerials([]);
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
+                />
+            )}
+
+            {pendingDiscardAction === 'stockCount' && (
+                <ConfirmationModal
+                    title="Reset Stock Count"
+                    message={`Discard all ${countRows.length} counted item(s) and reset the current stock count?`}
+                    confirmText="Reset Count"
+                    onConfirm={() => {
+                        handleResetCount();
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
+                />
+            )}
+
+            {pendingDiscardAction === 'offlineQueue' && (
+                <ConfirmationModal
+                    title="Clear Offline Queue"
+                    message={`Discard all ${offlineQueue.length} queued batter${offlineQueue.length === 1 ? 'y' : 'ies'} that have not been added to stock yet?`}
+                    confirmText="Clear Queue"
+                    onConfirm={() => {
+                        handleClearOfflineQueue();
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
                 />
             )}
 
@@ -1492,15 +2348,31 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     }}
                 />
             )}
+
+            {claimModalState && (
+                <WarrantyClaimModal
+                    warrantyLog={claimModalState.log}
+                    existingClaim={claimModalState.claim}
+                    onClose={() => setClaimModalState(null)}
+                    onNavigate={onNavigate}
+                    onOpenExistingClaim={(claimId) => {
+                        const existing = warrantyClaims.find(c => c.id === claimId);
+                        if (existing) {
+                            const log = warrantyLogs.find(w => w.id === existing.warrantyLogId);
+                            if (log) setClaimModalState({ log, claim: existing });
+                        }
+                    }}
+                />
+            )}
         </div>
     );
 };
 
 export const MobileCompanionDesktopHint: React.FC = () => (
-        <div className="hidden md:flex flex-col items-center justify-center h-full p-8 text-center">
+        <div className="flex flex-col items-center justify-center p-6 md:p-8 text-center">
             <div className="max-w-xl w-full space-y-5">
                 <div className="text-6xl">📱</div>
-                <h2 className="text-2xl font-bold text-text-primary">Mobile Companion</h2>
+                <h2 className="text-2xl font-bold text-text-primary">Pair a Phone or Tablet</h2>
                 <p className="text-text-muted">
                     Scan with your phone for camera scanning, sales checkout, stock counts, inventory lookup, and vendor invoice photos.
                 </p>

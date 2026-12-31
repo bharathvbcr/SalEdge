@@ -79,6 +79,7 @@ export function resolveMobileConnectUrlFromOrigin(): string {
 
 export interface NetworkInfoResponse {
     lanHosts: string[];
+    loopbackOnly?: boolean;
     apiPort: number;
     frontendPort: number;
     protocol: 'http' | 'https';
@@ -87,7 +88,7 @@ export interface NetworkInfoResponse {
 
 export type LanMobileUrlsResult = {
     urls: string[];
-    error?: 'no_network' | 'api_unreachable' | 'unauthorized';
+    error?: 'no_network' | 'loopback_only' | 'api_unreachable' | 'unauthorized';
 };
 
 export async function fetchNetworkInfo(): Promise<NetworkInfoResponse | null> {
@@ -123,6 +124,7 @@ export async function fetchLanMobileUrls(): Promise<LanMobileUrlsResult> {
         return { urls: [], error: 'api_unreachable' };
     }
 
+    if (data.loopbackOnly) return { urls: [], error: 'loopback_only' };
     if (!data.lanHosts.length) return { urls: [], error: 'no_network' };
 
     const protocol: 'http:' | 'https:' =

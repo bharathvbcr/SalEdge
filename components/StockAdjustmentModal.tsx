@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useMemo } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { InventoryItem, ProductType } from '../types.ts';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-import { useToast } from '../context/ToastContext.tsx';
+import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
+import { createStockAdjustmentSchema, StockAdjustmentFormValues } from '../utils/formSchemas.ts';
 
 interface StockAdjustmentModalProps {
     item: InventoryItem;
@@ -13,30 +16,31 @@ interface StockAdjustmentModalProps {
 
 export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item, productType, onClose }) => {
     const { adjustStock } = useAppData();
-    const { addToast } = useToast();
     const serialTracked = isSerialTrackedItem(item);
-    const [newQuantity, setNewQuantity] = useState(item.stock.toString());
-    const [reason, setReason] = useState('');
+    const schema = useMemo(() => createStockAdjustmentSchema(serialTracked), [serialTracked]);
 
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!reason.trim()) {
-            addToast('A reason for the adjustment is required.', 'warning');
-            return;
-        }
-        const qty = parseInt(newQuantity, 10);
-        if (serialTracked && qty > 1) {
-            addToast('Serial-tracked batteries can only be in stock (1) or sold (0).', 'warning');
-            return;
-        }
-        adjustStock(item.id, qty, reason);
-        onClose();
+    const {
+        register,
+        handleSubmit,
+        formState: { errors },
+    } = useForm<StockAdjustmentFormValues>({
+        resolver: zodResolver(schema),
+        mode: 'onBlur',
+        defaultValues: {
+            newQuantity: item.stock.toString(),
+            reason: '',
+        },
+    });
+
+    const onValid = async (values: StockAdjustmentFormValues) => {
+        const qty = parseInt(values.newQuantity, 10);
+        if (await adjustStock(item.id, qty, values.reason.trim())) onClose();
     };
 
     return (
         <Modal onClose={onClose} size="md" ariaLabel="Adjust Stock">
             <ModalHeader title="Adjust Stock" onClose={onClose} />
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                 <div>
                     <p className="font-bold text-text-primary">{productType.brandName} {productType.name}</p>
                     {item.serialNumber && (
@@ -44,43 +48,29 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
                     )}
                     <p className="text-sm text-text-secondary">Current Stock: {item.stock}</p>
                 </div>
-                <div className="form-group">
-                    <label htmlFor="newQuantity">New Stock Quantity</label>
+                <FormField label="New Stock Quantity" required error={errors.newQuantity?.message}>
                     {serialTracked ? (
-                        <select
-                            id="newQuantity"
-                            value={newQuantity}
-                            onChange={(e) => setNewQuantity(e.target.value)}
-                            className="form-input"
-                            required
-                        >
+                        <FormSelect {...register('newQuantity')} className="form-input">
                             <option value="1">1 — In stock</option>
                             <option value="0">0 — Sold / missing</option>
-                        </select>
+                        </FormSelect>
                     ) : (
-                        <input
-                            id="newQuantity"
+                        <FormInput
                             type="number"
-                            value={newQuantity}
-                            onChange={(e) => setNewQuantity(e.target.value)}
+                            {...register('newQuantity')}
                             className="form-input"
-                            required
                             min="0"
                         />
                     )}
-                </div>
-                <div className="form-group">
-                    <label htmlFor="reason">Reason for Adjustment</label>
-                    <input
-                        id="reason"
+                </FormField>
+                <FormField label="Reason for Adjustment" required error={errors.reason?.message}>
+                    <FormInput
                         type="text"
-                        value={reason}
-                        onChange={(e) => setReason(e.target.value)}
+                        {...register('reason')}
                         className="form-input"
                         placeholder="e.g., Stock count correction, Damaged item"
-                        required
                     />
-                </div>
+                </FormField>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
                         <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>

@@ -9,6 +9,7 @@ export const STAFF_PAGES: readonly Page[] = [
     'Charging Services',
     'Customers',
     'Warranty',
+    'Support',
 ];
 
 export const ADMIN_ONLY_PAGES: readonly Page[] = [
@@ -19,9 +20,10 @@ export const ADMIN_ONLY_PAGES: readonly Page[] = [
     'Settings',
 ];
 
-export function isPageAllowed(role: UserRole | null, page: Page): boolean {
-    if (!role || role === 'admin') return true;
-    return STAFF_PAGES.includes(page);
+export function isPageAllowed(role: UserRole | null | undefined, page: Page): boolean {
+    if (role === 'admin') return true;
+    if (role === 'staff') return STAFF_PAGES.includes(page);
+    return false;
 }
 
 export interface DefaultPageOptions {

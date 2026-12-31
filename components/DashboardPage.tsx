@@ -11,15 +11,17 @@ import { IconDownload, IconAlertTriangle, IconTrendingUp, IconTrendingDown, Icon
 import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
 import { requestOpenServiceJob, requestWarrantySearch, requestInventorySearch, requestViewReceipt } from '../utils/pageActions.ts';
 import { Transaction, Expense, Purchase, Page } from '../types.ts';
-import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
+import { isExcludedFromTotals } from '../utils/transactionStatus.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useWorkspace } from '../context/WorkspaceContext.tsx';
 import { getUpcomingDues } from '../utils/reports.ts';
 import { computeBalances } from '../utils/bankingBalances.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { filterByDateRange, getPreviousPeriodDateRange, getReportDateRange, type ReportPeriod } from '../utils/reportPeriods.ts';
 import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { WeeklySummarySection, AnnualSummarySection } from './MonthlyYearlyCloseSection.tsx';
+import { getExpiringSoonWarranties } from '../utils/warrantyLookup.ts';
 
 type FilterPeriod = ReportPeriod;
 type ActiveTab = 'overview' | 'reports';
@@ -79,6 +81,7 @@ const TopProductsWidget: React.FC<{ transactions: Transaction[] }> = ({ transact
         const productStats: Record<string, { name: string; qty: number; revenue: number }> = {};
         
         transactions.forEach(t => {
+            if (isExcludedFromTotals(t)) return;
             t.items.forEach(item => {
                 if (!item.isBuyback && !item.isCustom) {
                     if (!productStats[item.id]) {
@@ -126,7 +129,7 @@ const RecentSalesWidget: React.FC<{
 
     const recentSales = useMemo(() =>
         transactions
-            .filter(t => t.type === 'Sale' && !isNonSaleTransaction(t))
+            .filter(t => t.type === 'Sale' && !isExcludedFromTotals(t))
             .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
             .slice(0, 5),
         [transactions]
@@ -186,14 +189,7 @@ const WarrantyExpiryWidget: React.FC = () => {
     const { warrantyLogs } = useAppData();
     
     const expiringSoon = useMemo(() => {
-        const now = new Date();
-        const next30Days = new Date();
-        next30Days.setDate(now.getDate() + 30);
-        
-        return warrantyLogs.filter(log => {
-            const endDate = new Date(log.warrantyEndDate);
-            return endDate >= now && endDate <= next30Days;
-        }).sort((a,b) => new Date(a.warrantyEndDate).getTime() - new Date(b.warrantyEndDate).getTime()).slice(0, 5);
+        return getExpiringSoonWarranties(warrantyLogs, new Date(), 30, 5);
     }, [warrantyLogs]);
 
     return (
@@ -205,16 +201,36 @@ const WarrantyExpiryWidget: React.FC = () => {
                 {expiringSoon.length === 0 && (
                     <p className="text-text-muted text-center text-sm py-4">No warranties expiring soon.</p>
                 )}
-                {expiringSoon.map((log, i) => (
-                    <div key={i} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
-                        <p className="font-medium text-text-primary text-sm">{log.customerName}</p>
-                        <p className="text-xs text-text-muted">{log.productName}</p>
-                        <div className="flex justify-between items-center mt-1">
-                            <span className="text-xs text-red-600 font-bold">Expires: {new Date(log.warrantyEndDate).toLocaleDateString()}</span>
-                            <button className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded hover:bg-bg-tertiary">Call</button>
+                {expiringSoon.map(log => {
+                    const phone = log.customerPhone?.replace(/\s+/g, '');
+                    return (
+                        <div key={log.id} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
+                            <p className="font-medium text-text-primary text-sm">{log.customerName}</p>
+                            <p className="text-xs text-text-muted">{log.productName}</p>
+                            <div className="flex justify-between items-center mt-1">
+                                <span className="text-xs text-red-600 font-bold">Expires: {new Date(log.warrantyEndDate).toLocaleDateString()}</span>
+                                {phone ? (
+                                    <a
+                                        href={`tel:${phone}`}
+                                        className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded hover:bg-bg-tertiary text-text-primary"
+                                        aria-label={`Call ${log.customerName}`}
+                                    >
+                                        Call
+                                    </a>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        disabled
+                                        className="text-[10px] bg-bg-secondary border border-border-color px-2 py-0.5 rounded opacity-50 cursor-not-allowed"
+                                        title="No phone number on record"
+                                    >
+                                        Call
+                                    </button>
+                                )}
+                            </div>
                         </div>
-                    </div>
-                ))}
+                    );
+                })}
             </div>
         </div>
     );
@@ -297,7 +313,7 @@ const OverduePaymentsSection: React.FC<{ transactions: Transaction[] }> = ({ tra
 };
 
 
-const UpcomingDuesSection: React.FC = () => {
+const UpcomingDuesSection: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
     const { transactions, purchases } = useAppData();
     const { suppliers } = useMasterData();
     const { config } = useConfig();
@@ -313,6 +329,7 @@ const UpcomingDuesSection: React.FC = () => {
     }, [transactions]);
 
     const upcomingPayables = useMemo(() => {
+        if (!isAdmin) return [];
         return getUpcomingDues<Purchase>(
             purchases.filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial'),
             p => p.totalAmount - p.paidAmount
@@ -320,7 +337,7 @@ const UpcomingDuesSection: React.FC = () => {
             ...p,
             supplierName: suppliers.find(s => s.id === p.supplierId)?.name || 'Unknown',
         }));
-    }, [purchases, suppliers]);
+    }, [isAdmin, purchases, suppliers]);
 
     if (upcomingReceivables.length === 0 && upcomingPayables.length === 0) return null;
 
@@ -645,22 +662,69 @@ const AlertsWidget: React.FC<{
 
 
 export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
-    const { transactions, serviceJobs, inventory, expenses, purchases } = useAppData();
-    const { productTypes } = useMasterData();
+    const { transactions, serviceJobs, inventory, expenses, purchases, paymentVouchers } = useAppData();
+    const { productTypes, suppliers } = useMasterData();
     const { config, defaultFirm } = useConfig();
     const { userRole } = useAuth();
+    const { status: workspaceStatus, isDemoMode, dismissSetupChecklist } = useWorkspace();
     const isAdmin = userRole === 'admin';
     const [filter, setFilter] = useState<FilterPeriod>(config.preferences.defaultDashboardView);
     const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+
+    const hasPlaceholderGstin = Boolean(
+        defaultFirm?.shopDetails.gstin && defaultFirm.shopDetails.gstin.toUpperCase().includes('YOUR_GSTIN')
+    );
+
+    const setupSteps = useMemo(() => [
+        {
+            id: 'company',
+            label: 'Complete company & GST details',
+            done: Boolean(defaultFirm?.shopDetails.name && !hasPlaceholderGstin),
+            actionLabel: 'Open Settings',
+            onAction: () => onNavigate?.('Settings'),
+        },
+        {
+            id: 'products',
+            label: 'Add your first product or battery stock',
+            done: productTypes.length > 0 || inventory.length > 0,
+            actionLabel: 'Add Products',
+            onAction: () => onNavigate?.('Products'),
+        },
+        {
+            id: 'purchases',
+            label: 'Add a supplier or record a purchase bill',
+            done: suppliers.length > 0 || purchases.length > 0,
+            actionLabel: 'Go to Purchases',
+            onAction: () => onNavigate?.('Purchases'),
+        },
+        {
+            id: 'sales',
+            label: 'Create your first customer invoice',
+            done: transactions.length > 0,
+            actionLabel: 'New Sale',
+            onAction: () => { requestOpenSale(); onNavigate?.('Sales'); },
+        },
+        {
+            id: 'banking',
+            label: 'Record a receipt or payment voucher',
+            done: paymentVouchers.length > 0,
+            actionLabel: 'Open Banking',
+            onAction: () => onNavigate?.('Banking'),
+        },
+    ], [defaultFirm, hasPlaceholderGstin, productTypes.length, inventory.length, suppliers.length, purchases.length, transactions.length, paymentVouchers.length, onNavigate]);
+
+    const completedSetupCount = setupSteps.filter(s => s.done).length;
+    const showSetupChecklist = isAdmin && !isDemoMode && !workspaceStatus?.setupChecklistDismissed && completedSetupCount < setupSteps.length;
 
 
     const { filteredTransactions, previousPeriodTransactions, filteredExpenses, previousPeriodExpenses } = useMemo(() => {
         const currentRange = getReportDateRange(filter);
         const previousRange = getPreviousPeriodDateRange(filter);
+        const activeTransactions = transactions.filter(t => !isExcludedFromTotals(t));
 
         return {
-            filteredTransactions: filterByDateRange(transactions, currentRange),
-            previousPeriodTransactions: filterByDateRange(transactions, previousRange),
+            filteredTransactions: filterByDateRange(activeTransactions, currentRange),
+            previousPeriodTransactions: filterByDateRange(activeTransactions, previousRange),
             filteredExpenses: filterByDateRange(expenses, currentRange),
             previousPeriodExpenses: filterByDateRange(expenses, previousRange),
         };
@@ -801,7 +865,28 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                 <PeriodFilterBar value={filter} onChange={setFilter} />
             </PageHeader>
 
-            {!isAdmin && onNavigate && (
+            {isAdmin && hasPlaceholderGstin && onNavigate && (
+                <div className="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <IconAlertTriangle className="h-5 w-5 text-amber-600 flex-shrink-0" />
+                        <div className="min-w-0">
+                            <p className="text-sm font-bold text-text-primary">Placeholder GSTIN Detected</p>
+                            <p className="text-xs text-text-muted">
+                                Update "{defaultFirm?.shopDetails.name}" with your official 15-character GSTIN before issuing GST tax invoices.
+                            </p>
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => onNavigate('Settings')}
+                        className="btn-secondary btn-sm flex-shrink-0"
+                    >
+                        Update in Settings
+                    </button>
+                </div>
+            )}
+
+            {onNavigate && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
                     <button
                         type="button"
@@ -811,14 +896,25 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                         <IconSales className="h-7 w-7 text-brand-red" />
                         <span className="text-sm font-bold text-text-primary">New Sale</span>
                     </button>
-                    <button
-                        type="button"
-                        onClick={() => onNavigate('Mobile')}
-                        className="flex flex-col items-center gap-2 p-4 rounded-xl bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/15 transition-colors min-h-[88px]"
-                    >
-                        <IconScan className="h-7 w-7 text-blue-600" />
-                        <span className="text-sm font-bold text-text-primary">Open Scanner</span>
-                    </button>
+                    {isAdmin ? (
+                        <button
+                            type="button"
+                            onClick={() => onNavigate('Products')}
+                            className="flex flex-col items-center gap-2 p-4 rounded-xl bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/15 transition-colors min-h-[88px]"
+                        >
+                            <IconBox className="h-7 w-7 text-blue-600" />
+                            <span className="text-sm font-bold text-text-primary">Add Stock</span>
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={() => onNavigate('Mobile')}
+                            className="flex flex-col items-center gap-2 p-4 rounded-xl bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/15 transition-colors min-h-[88px]"
+                        >
+                            <IconScan className="h-7 w-7 text-blue-600" />
+                            <span className="text-sm font-bold text-text-primary">Open Scanner</span>
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={() => { requestOpenServiceJob(); onNavigate('Charging Services'); }}
@@ -827,14 +923,88 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                         <IconCharging className="h-7 w-7 text-purple-600" />
                         <span className="text-sm font-bold text-text-primary">New Service Job</span>
                     </button>
-                    <button
-                        type="button"
-                        onClick={() => { requestWarrantySearch(''); onNavigate('Warranty'); }}
-                        className="flex flex-col items-center gap-2 p-4 rounded-xl bg-green-500/10 border border-green-500/20 hover:bg-green-500/15 transition-colors min-h-[88px]"
-                    >
-                        <IconShieldCheck className="h-7 w-7 text-green-600" />
-                        <span className="text-sm font-bold text-text-primary">Warranty Check</span>
-                    </button>
+                    {isAdmin ? (
+                        <button
+                            type="button"
+                            onClick={() => onNavigate('Banking')}
+                            className="flex flex-col items-center gap-2 p-4 rounded-xl bg-green-500/10 border border-green-500/20 hover:bg-green-500/15 transition-colors min-h-[88px]"
+                        >
+                            <IconBuildingBank className="h-7 w-7 text-green-600" />
+                            <span className="text-sm font-bold text-text-primary">Record Voucher</span>
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={() => { requestWarrantySearch(''); onNavigate('Warranty'); }}
+                            className="flex flex-col items-center gap-2 p-4 rounded-xl bg-green-500/10 border border-green-500/20 hover:bg-green-500/15 transition-colors min-h-[88px]"
+                        >
+                            <IconShieldCheck className="h-7 w-7 text-green-600" />
+                            <span className="text-sm font-bold text-text-primary">Warranty Check</span>
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {showSetupChecklist && onNavigate && (
+                <div className="card-section-padded mb-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div>
+                            <h3 className="text-base font-bold text-text-primary">Getting Started Checklist</h3>
+                            <p className="text-xs text-text-muted">
+                                {completedSetupCount} of {setupSteps.length} setup steps completed for your live books
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => void dismissSetupChecklist(true)}
+                            className="text-xs font-medium text-text-muted hover:text-text-primary transition"
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                    <div className="w-full h-2 bg-bg-tertiary rounded-full overflow-hidden mb-4">
+                        <div
+                            className="h-full bg-brand-red transition-all duration-300"
+                            style={{ width: `${Math.round((completedSetupCount / setupSteps.length) * 100)}%` }}
+                        />
+                    </div>
+                    <div className="space-y-2">
+                        {setupSteps.map(step => (
+                            <div
+                                key={step.id}
+                                className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border ${
+                                    step.done
+                                        ? 'bg-green-500/5 border-green-500/20 text-text-muted'
+                                        : 'bg-bg-primary/60 border-border-color text-text-primary'
+                                }`}
+                            >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <span
+                                        className={`h-5 w-5 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 ${
+                                            step.done
+                                                ? 'bg-green-500 text-white'
+                                                : 'border-2 border-border-color text-transparent'
+                                        }`}
+                                        aria-hidden="true"
+                                    >
+                                        ✓
+                                    </span>
+                                    <span className={`text-sm truncate ${step.done ? 'line-through' : 'font-medium'}`}>
+                                        {step.label}
+                                    </span>
+                                </div>
+                                {!step.done && (
+                                    <button
+                                        type="button"
+                                        onClick={step.onAction}
+                                        className="btn-secondary btn-sm flex-shrink-0"
+                                    >
+                                        {step.actionLabel}
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                    </div>
                 </div>
             )}
 
@@ -854,7 +1024,7 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     {isAdmin && <LiquidityWidget />}
                     
                     <AlertsWidget lowStockItems={lowStockItems} overdueTransactions={overdueTransactions} onNavigate={onNavigate} />
-                    <UpcomingDuesSection />
+                    <UpcomingDuesSection isAdmin={isAdmin} />
                     <OverduePaymentsSection transactions={transactions} />
                     
                     <div className="card-section-padded">
@@ -875,21 +1045,25 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
 
                     {isAdmin && <AiInsightsWidget period={filter} />}
 
-                    <WeeklySummarySection
-                        transactions={transactions}
-                        expenses={expenses}
-                        firmFilter="all"
-                        filter={filter}
-                        currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
-                    />
+                    {isAdmin && (
+                        <>
+                            <WeeklySummarySection
+                                transactions={transactions}
+                                expenses={expenses}
+                                firmFilter="all"
+                                filter={filter}
+                                currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
+                            />
 
-                    <AnnualSummarySection
-                        transactions={transactions}
-                        expenses={expenses}
-                        firmFilter="all"
-                        filter={filter}
-                        currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
-                    />
+                            <AnnualSummarySection
+                                transactions={transactions}
+                                expenses={expenses}
+                                firmFilter="all"
+                                filter={filter}
+                                currencySymbol={defaultFirm?.financials.currencySymbol || '₹'}
+                            />
+                        </>
+                    )}
 
                     {isAdmin && <SalesTrendChart data={chartData} />}
 

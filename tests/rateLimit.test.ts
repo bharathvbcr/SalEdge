@@ -73,4 +73,45 @@ describe('rateLimit', () => {
         middleware(r2 as unknown as Request, fakeRes() as unknown as Response, next);
         assert.equal(nextCalls, 2);
     });
+
+    it('isolates counters across distinct limiters with identical windowMs', () => {
+        const limiterA = rateLimit({ windowMs: 60_000, max: 1 });
+        const limiterB = rateLimit({ windowMs: 60_000, max: 1 });
+
+        limiterA(fakeReq('shared-ip'), fakeRes() as unknown as Response, next);
+        assert.equal(nextCalls, 1);
+
+        const blockedA = fakeRes();
+        limiterA(fakeReq('shared-ip'), blockedA as unknown as Response, next);
+        assert.equal(blockedA.statusCode, 429);
+        assert.equal(nextCalls, 1);
+
+        // Second limiter with the exact same windowMs must still have its own fresh budget.
+        const allowedB = fakeRes();
+        limiterB(fakeReq('shared-ip'), allowedB as unknown as Response, next);
+        assert.equal(allowedB.statusCode, 200);
+        assert.equal(nextCalls, 2);
+
+        const blockedB = fakeRes();
+        limiterB(fakeReq('shared-ip'), blockedB as unknown as Response, next);
+        assert.equal(blockedB.statusCode, 429);
+        assert.equal(nextCalls, 2);
+    });
+
+    it('resets counters after windowMs elapses', async () => {
+        const middleware = rateLimit({ windowMs: 30, max: 1 });
+        middleware(fakeReq('expiring-ip'), fakeRes() as unknown as Response, next);
+        assert.equal(nextCalls, 1);
+
+        const blocked = fakeRes();
+        middleware(fakeReq('expiring-ip'), blocked as unknown as Response, next);
+        assert.equal(blocked.statusCode, 429);
+
+        await new Promise(resolve => setTimeout(resolve, 50));
+
+        const afterReset = fakeRes();
+        middleware(fakeReq('expiring-ip'), afterReset as unknown as Response, next);
+        assert.equal(afterReset.statusCode, 200);
+        assert.equal(nextCalls, 2);
+    });
 });

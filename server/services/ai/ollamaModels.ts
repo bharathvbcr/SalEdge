@@ -2,10 +2,12 @@
  * Dynamic Ollama model discovery and task-aware selection.
  * Queries GET {baseUrl}/api/tags instead of relying on hardcoded model names.
  */
+import { validateOllamaBaseUrl } from '../../security/urlValidation.js';
 
 export interface OllamaModelEntry {
     name: string;
     sizeBillions: number;
+    capabilities?: string[];
 }
 
 export interface OllamaTagsResponse {
@@ -23,6 +25,7 @@ export interface OllamaTagsResponse {
 export interface ResolvedOllamaModels {
     available: string[];
     visionModel: string;
+    visionModelCapabilities?: string[];
     textModel: string;
     tierSmall: string;
     tierMedium: string;
@@ -53,10 +56,13 @@ function stripModelTag(name: string): string {
     return name.split(':')[0] ?? name;
 }
 
-/** Prefer models whose names suggest vision / multimodal capability. */
-export function isVisionCapableModel(name: string): boolean {
+/** Prefer models with explicit vision capability metadata, falling back to multimodal name matching. */
+export function isVisionCapableModel(name: string, capabilities?: string[]): boolean {
+    if (capabilities && capabilities.length > 0) {
+        return capabilities.some(c => c.toLowerCase() === 'vision');
+    }
     const lower = name.toLowerCase();
-    return /vision|vl\b|multimodal|\bmm\b|llava|bakllava|moondream|pixtral|gemma.*vision|qwen.*vl/.test(lower);
+    return /vision|vl\b|vlm\b|multimodal|\bmm\b|llava|bakllava|moondream|pixtral|gemma3|paligemma|gemma.*vision|qwen.*vl|minicpm-v|llama4|mistral-small3\.1|molmo|cogvlm|glm-?4v/.test(lower);
 }
 
 /** Estimate parameter size in billions for sorting (higher = larger). */
@@ -88,7 +94,7 @@ export function isCompletionCapableModel(name: string, capabilities?: string[]):
 }
 
 export async function fetchOllamaModels(baseUrl: string, timeoutMs = 8000): Promise<OllamaModelEntry[]> {
-    const normalized = normalizeBaseUrl(baseUrl);
+    const normalized = await validateOllamaBaseUrl(baseUrl);
     const cached = cache.get(normalized);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
         return cached.models;
@@ -96,6 +102,7 @@ export async function fetchOllamaModels(baseUrl: string, timeoutMs = 8000): Prom
 
     const effectiveTimeout = Math.max(1, Math.min(timeoutMs, 8000));
     const res = await fetch(`${normalized}/api/tags`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(effectiveTimeout),
     });
 
@@ -110,6 +117,7 @@ export async function fetchOllamaModels(baseUrl: string, timeoutMs = 8000): Prom
         .map(m => ({
             name: m.name.trim(),
             sizeBillions: parseModelSizeBillions(m.name, m.details?.parameter_size),
+            capabilities: Array.isArray(m.capabilities) ? m.capabilities.map(c => String(c).toLowerCase()) : undefined,
         }))
         .filter(m => m.name);
 
@@ -143,7 +151,7 @@ function pickPreferredOrAuto(
 }
 
 function selectVisionModel(entries: OllamaModelEntry[]): string {
-    const vision = entries.filter(m => isVisionCapableModel(m.name));
+    const vision = entries.filter(m => isVisionCapableModel(m.name, m.capabilities));
     if (vision.length > 0) {
         return sortBySize(vision)[0]!.name;
     }
@@ -151,7 +159,7 @@ function selectVisionModel(entries: OllamaModelEntry[]): string {
 }
 
 function selectTextModel(entries: OllamaModelEntry[]): string {
-    const textOnly = entries.filter(m => !isVisionCapableModel(m.name));
+    const textOnly = entries.filter(m => !isVisionCapableModel(m.name, m.capabilities));
     const pool = textOnly.length > 0 ? textOnly : entries;
     return sortBySize(pool)[0]!.name;
 }
@@ -196,10 +204,13 @@ export function resolveModelsFromList(
 
     const tiers = selectTierModels(entries);
     const available = entries.map(m => m.name);
+    const visionModel = pickPreferredOrAuto(entries, prefs.visionModel, selectVisionModel);
+    const visionEntry = entries.find(m => m.name === visionModel);
 
     return {
         available,
-        visionModel: pickPreferredOrAuto(entries, prefs.visionModel, selectVisionModel),
+        visionModel,
+        visionModelCapabilities: visionEntry?.capabilities,
         textModel: pickPreferredOrAuto(entries, prefs.textModel, selectTextModel),
         tierSmall: tiers.small,
         tierMedium: tiers.medium,

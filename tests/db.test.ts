@@ -23,10 +23,12 @@ for (const suffix of ['', '-wal', '-shm']) {
 const {
     initDb,
     putDataStrict,
+    setBulkDataStrict,
     getData,
     setData,
     appendAuditLog,
     listAuditLogs,
+    getAuditLogById,
     createDataSnapshot,
     getAllDataVersions,
 } = await import('../server/db.ts');
@@ -34,9 +36,25 @@ const {
 initDb();
 
 describe('db optimistic concurrency (strict writes)', () => {
-    it('a versionless write may CREATE a key', () => {
+    it('versionless write is rejected even for an absent key', () => {
         const result = putDataStrict('testKey', { a: 1 });
+        assert.equal(result.ok, false);
+        assert.equal((result as { error: string }).error, 'version_conflict');
+        assert.equal(result.version, 0);
+        assert.equal(getData('testKey'), null);
+    });
+
+    it('version 0 creates an absent key at version 1', () => {
+        const result = putDataStrict('testKey', { a: 1 }, 0);
         assert.deepEqual(result, { ok: true, version: 1 });
+        assert.deepEqual(getData<{ a: number }>('testKey')!.value, { a: 1 });
+    });
+
+    it('version 0 rejects an existing key as a conflict', () => {
+        const result = putDataStrict('testKey', { a: 99 }, 0);
+        assert.equal(result.ok, false);
+        assert.equal((result as { error: string }).error, 'version_conflict');
+        assert.equal(result.version, 1);
         assert.deepEqual(getData<{ a: number }>('testKey')!.value, { a: 1 });
     });
 
@@ -59,6 +77,37 @@ describe('db optimistic concurrency (strict writes)', () => {
         assert.equal(result.ok, false);
         assert.equal(result.version, 2);
     });
+
+    it('setBulkDataStrict succeeds when all expected versions match (including 0 for new keys)', () => {
+        const result = setBulkDataStrict(
+            { testKey: { a: 10 }, bulkNewKey: [1, 2] },
+            { testKey: 2, bulkNewKey: 0 },
+        );
+        assert.equal(result.ok, true);
+        if (result.ok) {
+            assert.equal(result.versions.testKey, 3);
+            assert.equal(result.versions.bulkNewKey, 1);
+        }
+        assert.deepEqual(getData<{ a: number }>('testKey')!.value, { a: 10 });
+        assert.deepEqual(getData<number[]>('bulkNewKey')!.value, [1, 2]);
+    });
+
+    it('setBulkDataStrict rejects conflicts atomically with zero partial writes', () => {
+        const result = setBulkDataStrict(
+            { testKey: { a: 20 }, bulkNewKey: [3, 4], bulkAbsentKey: ['x'] },
+            { testKey: 3, bulkNewKey: 0, bulkAbsentKey: 0 },
+        );
+        assert.equal(result.ok, false);
+        if (!result.ok) {
+            assert.equal(result.error, 'version_conflict');
+            assert.deepEqual(result.conflicts, [{ key: 'bulkNewKey', expected: 0, actual: 1 }]);
+        }
+        // None of the keys were modified or created
+        assert.deepEqual(getData<{ a: number }>('testKey')!.value, { a: 10 });
+        assert.equal(getData('testKey')!.version, 3);
+        assert.deepEqual(getData<number[]>('bulkNewKey')!.value, [1, 2]);
+        assert.equal(getData('bulkAbsentKey'), null);
+    });
 });
 
 describe('append-only audit trail', () => {
@@ -74,6 +123,42 @@ describe('append-only audit trail', () => {
         assert.ok(id > 0);
         const rows = listAuditLogs(10, 0);
         assert.ok(rows.some(r => r.id === id && r.action === 'DATA_RESET' && typeof r.ts === 'string'));
+    });
+
+    it('listAuditLogs exposes has_snapshot without returning raw snapshot, while getAuditLogById returns snapshot', () => {
+        const snap = JSON.stringify({ id: 'EXP-1', description: 'Diesel', amount: 500 });
+        const withSnapId = appendAuditLog({
+            username: 'admin',
+            role: 'admin',
+            action: 'DELETE',
+            entityType: 'Expense',
+            entityId: 'EXP-1',
+            details: 'Deleted expense',
+            snapshot: snap,
+        });
+        const withoutSnapId = appendAuditLog({
+            username: 'admin',
+            role: 'admin',
+            action: 'RESTORE',
+            entityType: 'Expense',
+            entityId: 'EXP-1',
+            details: 'Restored expense',
+        });
+
+        const rows = listAuditLogs(10, 0);
+        const withSnapRow = rows.find(r => r.id === withSnapId);
+        const withoutSnapRow = rows.find(r => r.id === withoutSnapId);
+
+        assert.ok(withSnapRow);
+        assert.equal(withSnapRow.has_snapshot, 1);
+        assert.equal('snapshot' in withSnapRow, false);
+
+        assert.ok(withoutSnapRow);
+        assert.equal(withoutSnapRow.has_snapshot, 0);
+
+        const full = getAuditLogById(withSnapId);
+        assert.ok(full);
+        assert.equal(full.snapshot, snap);
     });
 
     it('UPDATE on audit_log is aborted by trigger', () => {

@@ -1,7 +1,9 @@
-import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
-import { roundPaise } from '../indianGST.ts';
-import { resolveTransactionTaxLines } from './gstBackfill.ts';
-import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.ts';
+import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType, Firm, CustomerMaster, PaymentVoucher } from '../types.js';
+import { legacyCustomerKey } from './customerMigration.js';
+import { outstandingOpening } from './openingBalance.js';
+import { roundPaise } from '../indianGST.js';
+import { resolveTransactionTaxLines } from './gstBackfill.js';
+import { isExcludedFromTotals, isFinalizedSaleTransaction } from './transactionStatus.js';
 
 export type AgingBucket = {
     count: number;
@@ -23,11 +25,16 @@ export function getAgingBucket(daysPast: number): keyof Omit<AgingSummary, 'tota
     return 'over90';
 }
 
-export function computeReceivablesAging(transactions: Transaction[]): {
+export function computeReceivablesAging(
+    transactions: Transaction[],
+    customers: CustomerMaster[] = [],
+    paymentVouchers: PaymentVoucher[] = [],
+    referenceDate: Date = new Date(),
+): {
     aging: AgingSummary;
     topDebtors: { name: string; phone: string; amount: number; oldestDays: number }[];
 } {
-    const now = new Date();
+    const now = referenceDate;
     const aging: AgingSummary = {
         current: { count: 0, amount: 0 },
         days31_60: { count: 0, amount: 0 },
@@ -36,9 +43,10 @@ export function computeReceivablesAging(transactions: Transaction[]): {
         total: { count: 0, amount: 0 },
     };
     const customerDue: Record<string, { name: string; phone: string; amount: number; oldestDays: number }> = {};
+    const masterIdByKey = new Map(customers.map(c => [legacyCustomerKey(c.name, c.phone), c.id]));
 
     transactions
-        .filter(t => t.status === 'Due')
+        .filter(t => t.status === 'Due' && t.type !== 'Return')
         .forEach(t => {
             const dueDate = t.paymentDueDate ? new Date(t.paymentDueDate) : new Date(t.date);
             const daysPast = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
@@ -52,7 +60,8 @@ export function computeReceivablesAging(transactions: Transaction[]): {
             aging.total.count++;
             aging.total.amount += dueAmount;
 
-            const key = `${t.customerName}|${t.customerPhone}`;
+            const legacyKey = legacyCustomerKey(t.customerName, t.customerPhone);
+            const key = t.customerId || masterIdByKey.get(legacyKey) || legacyKey;
             if (!customerDue[key]) {
                 customerDue[key] = { name: t.customerName, phone: t.customerPhone || '', amount: 0, oldestDays: 0 };
             }
@@ -60,15 +69,39 @@ export function computeReceivablesAging(transactions: Transaction[]): {
             customerDue[key].oldestDays = Math.max(customerDue[key].oldestDays, daysPast);
         });
 
+    customers.forEach(profile => {
+        const opening = outstandingOpening(profile, 'Customer', paymentVouchers);
+        if (opening <= 0) return;
+        const asOfDate = profile.openingBalanceDate ? new Date(profile.openingBalanceDate) : now;
+        const daysPast = Math.max(0, Math.floor((now.getTime() - asOfDate.getTime()) / (1000 * 60 * 60 * 24)));
+        const bucket = getAgingBucket(daysPast);
+        aging[bucket].count++;
+        aging[bucket].amount += opening;
+        aging.total.count++;
+        aging.total.amount += opening;
+
+        const key = profile.id;
+        if (!customerDue[key]) {
+            customerDue[key] = { name: profile.name, phone: profile.phone || '', amount: 0, oldestDays: 0 };
+        }
+        customerDue[key].amount += opening;
+        customerDue[key].oldestDays = Math.max(customerDue[key].oldestDays, daysPast);
+    });
+
     const topDebtors = Object.values(customerDue).sort((a, b) => b.amount - a.amount).slice(0, 5);
     return { aging, topDebtors };
 }
 
-export function computePayablesAging(purchases: Purchase[], suppliers: { id: string; name: string }[]): {
+export function computePayablesAging(
+    purchases: Purchase[],
+    suppliers: { id: string; name: string; openingBalance?: number; openingBalanceDate?: string }[],
+    paymentVouchers: PaymentVoucher[] = [],
+    referenceDate: Date = new Date(),
+): {
     aging: AgingSummary;
     topCreditors: { name: string; amount: number; oldestDays: number }[];
 } {
-    const now = new Date();
+    const now = referenceDate;
     const aging: AgingSummary = {
         current: { count: 0, amount: 0 },
         days31_60: { count: 0, amount: 0 },
@@ -101,6 +134,24 @@ export function computePayablesAging(purchases: Purchase[], suppliers: { id: str
             supplierDue[p.supplierId].oldestDays = Math.max(supplierDue[p.supplierId].oldestDays, daysPast);
         });
 
+    suppliers.forEach(supplier => {
+        const opening = outstandingOpening(supplier, 'Supplier', paymentVouchers);
+        if (opening <= 0) return;
+        const asOfDate = supplier.openingBalanceDate ? new Date(supplier.openingBalanceDate) : now;
+        const daysPast = Math.max(0, Math.floor((now.getTime() - asOfDate.getTime()) / (1000 * 60 * 60 * 24)));
+        const bucket = getAgingBucket(daysPast);
+        aging[bucket].count++;
+        aging[bucket].amount += opening;
+        aging.total.count++;
+        aging.total.amount += opening;
+
+        if (!supplierDue[supplier.id]) {
+            supplierDue[supplier.id] = { name: supplier.name, amount: 0, oldestDays: 0 };
+        }
+        supplierDue[supplier.id].amount += opening;
+        supplierDue[supplier.id].oldestDays = Math.max(supplierDue[supplier.id].oldestDays, daysPast);
+    });
+
     const topCreditors = Object.values(supplierDue).sort((a, b) => b.amount - a.amount).slice(0, 5);
     return { aging, topCreditors };
 }
@@ -121,12 +172,23 @@ export type HsnSummaryRow = {
 export function computeHsnSummary(
     transactions: Transaction[],
     productTypes: ProductType[],
-    defaultGstRate: number
+    defaultGstRate: number,
+    firms?: Firm[]
 ): HsnSummaryRow[] {
     const hsnMap: Record<string, HsnSummaryRow & { _fromBuyback?: boolean }> = {};
+    const compositionFirmIds = new Set(
+        (firms ?? [])
+            .filter(f => f.financials?.taxRegime === 'Composition')
+            .map(f => f.id)
+    );
 
     transactions
-        .filter(t => isFinalizedSaleTransaction(t) && t.taxRegime !== 'Composition')
+        .filter(
+            t =>
+                isFinalizedSaleTransaction(t) &&
+                t.taxRegime !== 'Composition' &&
+                !compositionFirmIds.has(t.firmId)
+        )
         .forEach(t => {
             const direction = t.type === 'Return' ? -1 : 1;
             const { lines } = resolveTransactionTaxLines(t, productTypes, defaultGstRate);
@@ -187,7 +249,7 @@ export function computeProfitLoss(
     let cogs = 0;
 
     transactions.forEach(t => {
-        if (isNonSaleTransaction(t)) return;
+        if (isExcludedFromTotals(t)) return;
         if (t.type === 'Return') {
             // Track returns on the SAME ex-tax basis as revenue so
             // netRevenue reconciles; COGS reversal nets the original sale.
@@ -251,7 +313,7 @@ export function computeInventoryTurnover(
     const stockByProduct: Record<string, number> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -290,13 +352,14 @@ export type SlowMovingRow = {
 export function computeSlowMovingStock(
     transactions: Transaction[],
     inventory: InventoryItem[],
-    productTypes: ProductType[]
+    productTypes: ProductType[],
+    referenceDate: Date = new Date(),
 ): SlowMovingRow[] {
-    const now = new Date();
+    const now = referenceDate;
     const lastSaleByProduct: Record<string, string> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             t.items.forEach(item => {
                 if (item.isBuyback || item.isCustom) return;
@@ -338,9 +401,10 @@ export function computeSlowMovingStock(
 export function getUpcomingDues<T extends { paymentDueDate?: string; date: string }>(
     items: T[],
     getDueAmount: (item: T) => number,
-    withinDays = 7
+    withinDays = 7,
+    referenceDate: Date = new Date(),
 ): (T & { dueAmount: number; daysUntilDue: number })[] {
-    const now = new Date();
+    const now = new Date(referenceDate);
     now.setHours(0, 0, 0, 0);
     const cutoff = new Date(now);
     cutoff.setDate(cutoff.getDate() + withinDays);
@@ -370,7 +434,7 @@ export function computeSalesByCategory(transactions: Transaction[]): SalesCatego
     const map: Record<string, { count: number; revenue: number }> = {};
 
     transactions
-        .filter(t => t.type !== 'Return' && !isNonSaleTransaction(t))
+        .filter(t => t.type !== 'Return' && !isExcludedFromTotals(t))
         .forEach(t => {
             const cat = t.saleCategory || 'Uncategorized';
             if (!map[cat]) map[cat] = { count: 0, revenue: 0 };

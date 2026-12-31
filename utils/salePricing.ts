@@ -1,6 +1,6 @@
-import { CartItem, SaleTotals } from '../components/sales/types.ts';
-import { LineTaxBreakdown, TransactionTaxBucket } from '../types.ts';
-import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.ts';
+import { CartItem, SaleTotals } from '../components/sales/types.js';
+import { LineTaxBreakdown, TransactionTaxBucket } from '../types.js';
+import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.js';
 
 export type PricingMode = 'final-drives' | 'discount-drives';
 
@@ -252,6 +252,10 @@ function round2(n: number): number {
     return Math.round(n * 100) / 100;
 }
 
+export type GstRateBucketItem = Pick<CartItem, 'price' | 'quantity' | 'hsnCode' | 'gstRate'> & {
+    discount?: CartItem['discount'];
+};
+
 /**
  * Group cart lines by their effective GST rate. Line rates come from the
  * item's HSN code when stamped (per-line statutory rates differ: lead-acid
@@ -259,9 +263,10 @@ function round2(n: number): number {
  * rate. Additional charges form their own bucket at the charge's rate.
  */
 export function buildGstRateBuckets(
-    cart: CartItem[],
+    cart: GstRateBucketItem[],
     additionalChargesAmount: number,
     fallbackGstRate: number,
+    chargeGstRate: number = fallbackGstRate,
 ): { rate: number; net: number }[] {
     const buckets = new Map<number, number>();
 
@@ -272,9 +277,10 @@ export function buildGstRateBuckets(
 
     cart.forEach(item => {
         const itemGross = item.price * item.quantity;
-        const itemDiscount = item.discount.type === 'percentage'
-            ? itemGross * (item.discount.value / 100)
-            : item.discount.value * item.quantity;
+        const discount = item.discount ?? { type: 'fixed' as const, value: 0 };
+        const itemDiscount = discount.type === 'percentage'
+            ? itemGross * (discount.value / 100)
+            : discount.value * item.quantity;
         const itemNet = itemGross - itemDiscount;
 
         const rate = item.gstRate ?? getGstRateForHsn(item.hsnCode) ?? fallbackGstRate;
@@ -282,7 +288,7 @@ export function buildGstRateBuckets(
     });
 
     if (additionalChargesAmount) {
-        addToBucket(fallbackGstRate, Number(additionalChargesAmount) || 0);
+        addToBucket(chargeGstRate, Number(additionalChargesAmount) || 0);
     }
 
     return [...buckets.entries()]
@@ -309,13 +315,13 @@ export function extractGstFromFinalMulti(
     if (taxRegime !== 'Regular') {
         return { taxAmount: 0, taxableAmount: finalAmount, perRateTax: [] };
     }
-    const activeBuckets = buckets.filter(b => b.rate > 0 && b.net !== 0);
+    const activeBuckets = buckets.filter(b => Number.isFinite(b.rate) && b.rate >= 0 && b.net !== 0);
     const rates = new Set(activeBuckets.map(b => b.rate));
 
     // Uniform-rate fast path (also covers empty carts): identical to before.
     if (rates.size <= 1) {
         const rate = rates.size === 1 ? [...rates][0] : fallbackGstRate;
-        if (rate <= 0) return { taxAmount: 0, taxableAmount: finalAmount, perRateTax: [] };
+        if (!Number.isFinite(rate) || rate <= 0) return { taxAmount: 0, taxableAmount: finalAmount, perRateTax: [] };
         const legacy = extractGstFromFinal(finalAmount, rate, taxRegime);
         return { ...legacy, perRateTax: [{ rate, tax: legacy.taxAmount }] };
     }
@@ -328,9 +334,11 @@ export function extractGstFromFinalMulti(
     const perRateTax: { rate: number; tax: number }[] = [];
     if (Math.abs(baseTotal) < 1e-9) {
         // Degenerate cart (fully offset by buybacks): fall back to firm rate.
-        const shareTax = roundPaise(absTotal * fallbackGstRate / (100 + fallbackGstRate));
-        taxSum = shareTax;
-        perRateTax.push({ rate: fallbackGstRate, tax: sign * shareTax });
+        if (Number.isFinite(fallbackGstRate) && fallbackGstRate > 0) {
+            const shareTax = roundPaise(sign * absTotal * fallbackGstRate / (100 + fallbackGstRate));
+            taxSum = shareTax;
+            perRateTax.push({ rate: fallbackGstRate, tax: shareTax });
+        }
     } else {
         const allocationFactor = absTotal / Math.abs(baseTotal);
         activeBuckets.forEach(bucket => {
@@ -348,6 +356,123 @@ export function extractGstFromFinalMulti(
     const taxAmount = roundPaise(taxSum);
     const taxableAmount = round2(roundPaise(finalAmount) - taxAmount);
     return { taxAmount, taxableAmount, perRateTax };
+}
+
+export interface ReceiptGstRow {
+    label: string;
+    rate: number;
+    amount: number;
+}
+
+export interface BuildReceiptGstRowsParams {
+    items: GstRateBucketItem[];
+    additionalChargesAmount?: number;
+    total: number;
+    taxAmount: number;
+    taxRegime: 'Regular' | 'Composition';
+    fallbackGstRate: number;
+    isInterstate: boolean;
+    totalCgst?: number;
+    totalSgst?: number;
+    totalIgst?: number;
+    /** Per-rate buckets persisted at save time; authoritative when present. */
+    taxBuckets?: TransactionTaxBucket[];
+}
+
+function formatGstRateLabel(rate: number): string {
+    return String(Number(rate.toFixed(2)));
+}
+
+/**
+ * Build receipt GST summary rows for Regular-regime transactions.
+ * - Single effective rate: emits one IGST row (interstate) or one CGST/SGST pair
+ *   using the effective item rate while keeping stored totalCgst/totalSgst/totalIgst intact.
+ * - Multiple effective rates: emits per-rate IGST or CGST/SGST rows sorted by rate.
+ */
+export function buildReceiptGstRows(params: BuildReceiptGstRowsParams): ReceiptGstRow[] {
+    const {
+        items,
+        additionalChargesAmount = 0,
+        total,
+        taxAmount,
+        taxRegime,
+        fallbackGstRate,
+        isInterstate,
+        totalCgst,
+        totalSgst,
+        totalIgst,
+        taxBuckets,
+    } = params;
+
+    if (taxRegime !== 'Regular' || taxAmount === 0) {
+        return [];
+    }
+
+    const storedBuckets = (taxBuckets ?? []).filter(b => b.rate > 0 && b.taxAmount !== 0);
+    if (storedBuckets.length > 0) {
+        return [...storedBuckets].sort((a, b) => a.rate - b.rate).flatMap(b => isInterstate
+            ? [{ label: `IGST (${formatGstRateLabel(b.rate)}%)`, rate: b.rate, amount: b.igstAmount }]
+            : [
+                { label: `CGST (${formatGstRateLabel(b.rate / 2)}%)`, rate: b.rate / 2, amount: b.cgstAmount },
+                { label: `SGST (${formatGstRateLabel(b.rate / 2)}%)`, rate: b.rate / 2, amount: b.sgstAmount },
+            ]);
+    }
+
+    const buckets = buildGstRateBuckets(items, additionalChargesAmount, fallbackGstRate);
+    const { perRateTax, taxAmount: extractedTax } = extractGstFromFinalMulti(
+        total,
+        fallbackGstRate,
+        taxRegime,
+        buckets,
+    );
+    const activeBuckets = perRateTax.filter(b => b.rate > 0 && b.tax !== 0);
+
+    if (activeBuckets.length <= 1) {
+        const rate = activeBuckets.length === 1 ? activeBuckets[0].rate : fallbackGstRate;
+        const hasStoredSplit = totalCgst != null && totalSgst != null && (!isInterstate || totalIgst != null);
+        const { cgst, sgst, igst } = hasStoredSplit
+            ? { cgst: totalCgst, sgst: totalSgst, igst: totalIgst ?? 0 }
+            : splitTaxAmount(taxAmount, isInterstate);
+
+        if (isInterstate) {
+            return [{ label: `IGST (${formatGstRateLabel(rate)}%)`, rate, amount: igst }];
+        }
+        const halfRate = rate / 2;
+        return [
+            { label: `CGST (${formatGstRateLabel(halfRate)}%)`, rate: halfRate, amount: cgst },
+            { label: `SGST (${formatGstRateLabel(halfRate)}%)`, rate: halfRate, amount: sgst },
+        ];
+    }
+
+    const sorted = [...activeBuckets].sort((a, b) => a.rate - b.rate);
+
+    // If stored taxAmount differs from tax-inclusive extraction (e.g. legacy tax-exclusive bills),
+    // scale buckets proportionally so displayed rows still reconcile to taxAmount.
+    let bucketTaxes = sorted.map(b => ({ rate: b.rate, tax: b.tax }));
+    if (extractedTax !== 0 && Math.abs(extractedTax - taxAmount) > 0.01) {
+        const scale = taxAmount / extractedTax;
+        bucketTaxes = sorted.map(b => ({ rate: b.rate, tax: roundPaise(b.tax * scale) }));
+        const scaledSum = roundPaise(bucketTaxes.reduce((sum, b) => sum + b.tax, 0));
+        const diff = roundPaise(taxAmount - scaledSum);
+        if (diff !== 0 && bucketTaxes.length > 0) {
+            bucketTaxes[bucketTaxes.length - 1].tax = roundPaise(bucketTaxes[bucketTaxes.length - 1].tax + diff);
+        }
+    }
+
+    const rows: ReceiptGstRow[] = [];
+    for (const { rate, tax } of bucketTaxes) {
+        const split = splitTaxAmount(tax, isInterstate);
+        if (isInterstate) {
+            rows.push({ label: `IGST (${formatGstRateLabel(rate)}%)`, rate, amount: split.igst });
+        } else {
+            const halfRate = rate / 2;
+            rows.push(
+                { label: `CGST (${formatGstRateLabel(halfRate)}%)`, rate: halfRate, amount: split.cgst },
+                { label: `SGST (${formatGstRateLabel(halfRate)}%)`, rate: halfRate, amount: split.sgst },
+            );
+        }
+    }
+    return rows;
 }
 
 export function computeBaseBeforeOverallDiscount(
@@ -464,7 +589,7 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
     // Mixed-rate-aware GST extraction (see buildGstRateBuckets).
     const chargeAmount = Number(additionalCharges.amount) || 0;
     const chargeRate = additionalCharges.gstRate ?? getGstRateForHsn(additionalCharges.hsnCode) ?? gstRate;
-    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate);
+    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate, chargeRate);
     const { taxAmount, taxableAmount, perRateTax } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
 
     // Reconciled component split stored on the transaction so GSTR exports

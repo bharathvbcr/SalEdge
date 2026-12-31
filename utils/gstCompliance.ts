@@ -1,5 +1,6 @@
 import type { Firm, Transaction } from '../types.js';
-import { isNonSaleStatus } from './transactionStatus.js';
+import { getReceiptDocumentTitle, resolveGstMetadata } from '../indianGST.js';
+import { isExcludedFromTotals, isNonSaleStatus, isQuotationStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
@@ -44,19 +45,43 @@ export function extractStateCode(value?: string | null): string | null {
 /**
  * Resolves seller and buyer GST state codes from seller GSTIN, customer GSTIN,
  * and Place of Supply, and determines whether the supply is interstate.
+ * Delegates to `resolveGstMetadata` so POS, receipts and compliance checks agree:
+ * an explicit Place of Supply wins over the buyer GSTIN prefix.
  */
 export function resolveSupplyStateCodes(params: {
     sellerGstin?: string | null;
     customerGst?: string | null;
     placeOfSupply?: string | null;
 }): SupplyStateResolution {
-    const sellerStateCode = extractStateCode(params.sellerGstin);
-    const buyerStateCode =
-        extractStateCode(params.customerGst) ?? extractStateCode(params.placeOfSupply);
-    const isInterstate = Boolean(
-        sellerStateCode && buyerStateCode && sellerStateCode !== buyerStateCode
-    );
+    const { sellerStateCode = null, isInterstate } = resolveGstMetadata(params);
+    const buyerStateCode = resolveGstMetadata({
+        placeOfSupply: params.placeOfSupply,
+        customerGst: params.customerGst,
+    }).placeOfSupply ?? null;
     return { sellerStateCode, buyerStateCode, isInterstate };
+}
+
+/**
+ * Resolves the supplier state ("place of supply" on a purchase bill) and whether
+ * input tax on it is IGST. An explicit flag on the bill always wins; otherwise the
+ * supplier's GSTIN (or recorded state) is compared with the firm's GSTIN. Placeholder
+ * GSTINs never count as a state.
+ */
+export function resolvePurchaseSupply(params: {
+    isInterstate?: boolean;
+    placeOfSupply?: string | null;
+    supplierGstin?: string | null;
+    firmGstin?: string | null;
+}): { placeOfSupply?: string; isInterstate: boolean } {
+    const recordedState = extractStateCode(params.placeOfSupply);
+    const supplierState = extractStateCode(params.supplierGstin) ?? recordedState;
+    const firmState = extractStateCode(params.firmGstin);
+    return {
+        placeOfSupply: recordedState ?? supplierState ?? firmState ?? undefined,
+        isInterstate: typeof params.isInterstate === 'boolean'
+            ? params.isInterstate
+            : Boolean(supplierState && firmState && supplierState !== firmState),
+    };
 }
 
 /**
@@ -85,46 +110,34 @@ export function isInterstateCompositionSupply(params: {
 export function isBillOfSupply(
     transaction: Pick<Transaction, 'taxRegime' | 'status'>
 ): boolean {
-    return !isNonSaleStatus(transaction.status) && transaction.taxRegime === 'Composition';
+    return !isQuotationStatus(transaction.status) && transaction.taxRegime === 'Composition';
 }
 
-/**
- * Returns the compliant receipt document title for a transaction.
- */
-export function getReceiptDocumentTitle(
-    transaction: Pick<Transaction, 'taxRegime' | 'status'>
-): 'Quotation' | 'Bill of Supply' | 'Tax Invoice' {
-    if (isNonSaleStatus(transaction.status)) return 'Quotation';
-    if (transaction.taxRegime === 'Composition') return 'Bill of Supply';
-    return 'Tax Invoice';
-}
+export { getReceiptDocumentTitle };
 
 /**
- * Composition dealers are exempt from E-Invoicing (IRN) under CGST Rule 48(4).
+ * E-invoicing (IRN) applies only to non-quotation B2B Sale/Return documents
+ * under the Regular GST regime with a non-empty customer GSTIN.
+ * Composition dealers are exempt under CGST Rule 48(4).
  */
 export function isEInvoiceEligible(
-    transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status'>
+    transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status' | 'customerGst'>
 ): boolean {
-    return (
-        transaction.taxRegime !== 'Composition' &&
-        transaction.type === 'Sale' &&
-        !isNonSaleStatus(transaction.status)
-    );
+    if (isNonSaleStatus(transaction.status)) return false;
+    if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
+    if (transaction.taxRegime !== 'Regular') return false;
+    return Boolean(transaction.customerGst?.trim());
 }
 
 /**
- * E-Invoice (IRN) is required only for eligible Regular B2B sales when the
- * turnover mandate is enabled.
+ * E-Invoice (IRN) is required only for eligible Regular B2B sales/returns
+ * when the turnover mandate is enabled.
  */
 export function isEInvoiceRequired(
     transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status' | 'customerGst'>,
     mandateApplied = false
 ): boolean {
-    return Boolean(
-        mandateApplied &&
-        isEInvoiceEligible(transaction) &&
-        transaction.customerGst?.trim()
-    );
+    return Boolean(mandateApplied && isEInvoiceEligible(transaction));
 }
 
 /**

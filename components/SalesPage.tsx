@@ -12,14 +12,18 @@ import { HeldBillsDrawer } from './sales/HeldBillsDrawer.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { IconPlus, IconScan, IconClock } from './icons.tsx';
-import { consumeOpenSaleRequest, getSaleQueue } from '../utils/mobileSaleQueue.ts';
-import { consumeViewReceiptRequest } from '../utils/pageActions.ts';
+import { consumeOpenSaleRequest } from '../utils/mobileSaleQueue.ts';
+import { useSaleQueue } from '../hooks/useSaleQueue.ts';
+import { consumeViewReceiptRequest, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { clearSaleDraft } from '../utils/saleDraft.ts';
-import { getEffectiveQuotationStatus, isNonSaleTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
+import { getEffectiveQuotationStatus, isNonSaleTransaction, isQuotationTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { PageHeader } from './PageHeader.tsx';
+import { TabBar } from './TabBar.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
+import { useToast } from '../context/ToastContext.tsx';
 
 type ActiveTab = 'sales' | 'quotations' | 'returns';
 type QuotationFilter = 'all' | EffectiveQuotationStatus;
@@ -28,12 +32,13 @@ const DEFAULT_ITEMS_PER_PAGE = 25;
 export const SalesPage: React.FC = () => {
     const {
         inventory, transactions, addTransaction, convertQuotationToSale, updateTransaction,
-        deleteTransaction, getTransactionDeleteWarnings,
+        cancelTransaction, deleteTransaction, getTransactionDeleteWarnings, completeProRataClaimSale,
         heldBills, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
     } = useAppData();
     const { productTypes } = useMasterData();
-    const { userRole } = useAuth();
+    const { user, userRole } = useAuth();
     const { config, defaultFirm } = useConfig();
+    const { addToast } = useToast();
     const saleCategories = config.preferences.saleCategories ?? [];
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
     const [isFormOpen, setFormOpen] = useState(false);
@@ -50,7 +55,10 @@ export const SalesPage: React.FC = () => {
     const [isQuickPrint, setIsQuickPrint] = useState(false);
     const [transactionToDelete, setTransactionToDelete] = useState<Transaction | null>(null);
     const [stockDeleteWarnings, setStockDeleteWarnings] = useState<string[] | null>(null);
-    const [queueCount, setQueueCount] = useState(0);
+    const [transactionToCancel, setTransactionToCancel] = useState<Transaction | null>(null);
+    const [cancelReason, setCancelReason] = useState('');
+    const [cancelStockWarnings, setCancelStockWarnings] = useState<string[] | null>(null);
+    const { pendingCount: queueCount } = useSaleQueue();
 
     const [searchQuery, setSearchQuery] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('');
@@ -59,17 +67,6 @@ export const SalesPage: React.FC = () => {
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(DEFAULT_ITEMS_PER_PAGE);
     const [newSaleKey, setNewSaleKey] = useState(0);
-
-    const refreshQueueCount = useCallback(() => {
-        setQueueCount(getSaleQueue().length);
-    }, []);
-
-    useEffect(() => {
-        refreshQueueCount();
-        const onFocus = () => refreshQueueCount();
-        window.addEventListener('focus', onFocus);
-        return () => window.removeEventListener('focus', onFocus);
-    }, [refreshQueueCount]);
 
     const openNewSaleForm = useCallback(() => {
         setSelectedTransaction(null);
@@ -82,8 +79,7 @@ export const SalesPage: React.FC = () => {
         clearSaleDraft();
         setNewSaleKey(k => k + 1);
         setFormOpen(true);
-        refreshQueueCount();
-    }, [refreshQueueCount]);
+    }, []);
 
     const tryOpenNewSale = useCallback(() => {
         openNewSaleForm();
@@ -108,7 +104,7 @@ export const SalesPage: React.FC = () => {
     const quotationCounts = useMemo(() => {
         const counts = { all: 0, Open: 0, Converted: 0, Expired: 0 };
         transactions.forEach(t => {
-            if (!isNonSaleTransaction(t)) return;
+            if (!isQuotationTransaction(t)) return;
             counts.all += 1;
             const status = getEffectiveQuotationStatus(t);
             if (status) counts[status] += 1;
@@ -118,11 +114,11 @@ export const SalesPage: React.FC = () => {
 
     const filteredAndSortedTransactions = useMemo(() => {
         const sourceTransactions = activeTab === 'sales'
-            ? transactions.filter(t => !isNonSaleTransaction(t) && t.type !== 'Return')
+            ? transactions.filter(t => !isQuotationTransaction(t) && t.type !== 'Return')
             : activeTab === 'returns'
                 ? transactions.filter(t => t.type === 'Return')
                 : transactions.filter(t => {
-                    if (!isNonSaleTransaction(t)) return false;
+                    if (!isQuotationTransaction(t)) return false;
                     if (quotationStatusFilter === 'all') return true;
                     return getEffectiveQuotationStatus(t) === quotationStatusFilter;
                 });
@@ -179,15 +175,21 @@ export const SalesPage: React.FC = () => {
             setActiveTab('sales');
             openNewSaleForm();
         }
-        const receiptId = consumeViewReceiptRequest();
-        if (receiptId) {
-            const tx = transactions.find(t => t.id === receiptId);
+        const receiptRequest = consumeViewReceiptRequest();
+        if (receiptRequest) {
+            const needle = receiptRequest.transactionId.trim().toLowerCase();
+            const tx = transactions.find(
+                t => t.id.toLowerCase() === needle || (t.invoiceNumber?.trim().toLowerCase() === needle),
+            );
             if (tx) {
-                setActiveTab('sales');
+                setActiveTab(isQuotationTransaction(tx) ? 'quotations' : tx.type === 'Return' ? 'returns' : 'sales');
                 openReceiptForTransaction(tx);
+                setIsQuickPrint(false);
+            } else {
+                addToast(`Receipt "${receiptRequest.transactionId}" not found.`, 'error');
             }
         }
-    }, [openNewSaleForm, transactions, openReceiptForTransaction]);
+    }, [openNewSaleForm, transactions, openReceiptForTransaction, addToast]);
 
     usePageIntent(applySalesPageIntent);
 
@@ -198,42 +200,75 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
-        const created = addTransaction(saleData);
+    const handleAddSale = async (saleData: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null): Promise<boolean> => {
+        const created = await addTransaction(saleData);
+        if (!created) return false;
+        if (proRataContext?.claimId && saleData.status !== 'Quotation' && saleData.type !== 'Return') {
+            const stockLines = created.items.filter(i => !i.isCustom && !i.isBuyback);
+            const replacementLine = stockLines.find(i => i.id === proRataContext.replacementInventoryId)
+                ?? stockLines.find(i => i.serialNumbers?.trim())
+                ?? stockLines[0];
+            const firstSerial = replacementLine?.serialNumbers?.split(',').map(s => s.trim()).filter(Boolean)[0];
+            const link = {
+                claimId: proRataContext.claimId,
+                transactionId: created.id,
+                replacementInventoryId: replacementLine?.id ?? proRataContext.replacementInventoryId,
+                replacementSerialNumber: firstSerial ?? proRataContext.replacementSerialNumber,
+            };
+            const linkClaim = async () => {
+                if (await completeProRataClaimSale(link)) return;
+                addToast(
+                    `The bill is saved, but warranty claim ${link.claimId} was not updated.`,
+                    'error',
+                    { action: { label: 'Try again', onClick: () => void linkClaim() } },
+                );
+            };
+            await linkClaim();
+        }
         setFormOpen(false);
         setTransactionToReturn(null);
         setQuotationToRevise(null);
         setHeldBillToResume(null);
-        refreshQueueCount();
-        if (isNonSaleTransaction(saleData)) {
+        if (isQuotationTransaction(created)) {
             setActiveTab('quotations');
-        } else if (saleData.type === 'Return') {
+        } else if (created.type === 'Return') {
             setActiveTab('returns');
         } else {
             setActiveTab('sales');
             openReceiptForTransaction(created);
         }
+        return true;
     };
 
-    const handleConvertQuotationSubmit = (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => {
-        const createdInvoice = convertQuotationToSale(quotation, saleData);
+    const handleConvertQuotationSubmit = async (quotation: Transaction, saleData: Omit<Transaction, 'id'>): Promise<boolean> => {
+        const createdInvoice = await convertQuotationToSale(quotation, saleData);
+        if (!createdInvoice) return false;
         setQuotationToConvert(null);
         setFormOpen(false);
         setIsViewMode(false);
         setActiveTab('sales');
         openReceiptForTransaction(createdInvoice);
+        return true;
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>): Promise<boolean> => {
+        const updated = await updateTransaction(originalTransaction, updatedSaleData);
+        if (!updated) return false;
+        const wasQuotationConversion = isQuotationTransaction(originalTransaction) && !isQuotationTransaction(updated);
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
-        if (isNonSaleTransaction(updatedSaleData)) {
+        if (isQuotationTransaction(updated)) {
             setActiveTab('quotations');
+        } else if (updated.type === 'Return') {
+            setActiveTab('returns');
         } else {
             setActiveTab('sales');
+            if (wasQuotationConversion) {
+                openReceiptForTransaction(updated);
+            }
         }
+        return true;
     };
 
     const handleEditClick = (transaction: Transaction) => {
@@ -329,13 +364,31 @@ export const SalesPage: React.FC = () => {
         setTransactionToDelete(transaction);
     };
 
-    const confirmDeleteTransaction = () => {
+    const confirmDeleteTransaction = async () => {
         if (!transactionToDelete) return;
-        if (deleteTransaction(transactionToDelete.id, userRole!, true)) {
+        const deleted = await deleteTransaction(transactionToDelete.id, userRole!, true);
+        if (deleted) {
             setSelectedTransaction(null);
         }
         setTransactionToDelete(null);
         setStockDeleteWarnings(null);
+    };
+
+    const handleCancelTransaction = (transaction: Transaction) => {
+        const warnings = getTransactionDeleteWarnings(transaction.id);
+        setCancelStockWarnings(warnings && !warnings.ok ? warnings.warnings : null);
+        setCancelReason('');
+        setTransactionToCancel(transaction);
+    };
+
+    const confirmCancelTransaction = async () => {
+        if (!transactionToCancel || !cancelReason.trim()) return;
+        const ok = await cancelTransaction(transactionToCancel.id, cancelReason.trim());
+        if (ok) {
+            setTransactionToCancel(null);
+            setCancelReason('');
+            setCancelStockWarnings(null);
+        }
     };
 
     const closeForm = () => {
@@ -346,7 +399,6 @@ export const SalesPage: React.FC = () => {
         setQuotationToRevise(null);
         setHeldBillToResume(null);
         setIsViewMode(false);
-        refreshQueueCount();
     };
 
     const setTodayFilter = () => {
@@ -354,11 +406,11 @@ export const SalesPage: React.FC = () => {
         setDateRange({ start: today, end: today });
     };
 
-    const TabButton: React.FC<{ tab: ActiveTab; label: string }> = ({ tab, label }) => (
-        <button onClick={() => setActiveTab(tab)} className={`tab-btn ${activeTab === tab ? 'active' : ''}`}>
-            {label}
-        </button>
-    );
+    const salesTabs: { id: ActiveTab; label: string }[] = [
+        { id: 'sales', label: 'Sales Log' },
+        { id: 'returns', label: 'Returns' },
+        { id: 'quotations', label: `Quotations${quotationCounts.Open > 0 ? ` (${quotationCounts.Open})` : ''}` },
+    ];
 
     return (
         <div className="page-shell relative">
@@ -391,10 +443,10 @@ export const SalesPage: React.FC = () => {
             </PageHeader>
 
             {queueCount > 0 && !isFormOpen && activeTab === 'sales' && (
-                <div className="mb-4 p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="mb-4 p-4 bg-status-blue-bg border border-status-blue-text/25 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <IconScan className="h-6 w-6 text-brand-red flex-shrink-0" />
-                        <p className="text-sm font-medium text-text-primary">
+                        <p className="text-sm font-medium text-status-blue-text">
                             {queueCount} item{queueCount !== 1 ? 's' : ''} scanned on mobile — continue billing on desktop
                         </p>
                     </div>
@@ -404,11 +456,12 @@ export const SalesPage: React.FC = () => {
                 </div>
             )}
 
-            <div className="tab-bar">
-                <TabButton tab="sales" label="Sales Log" />
-                <TabButton tab="returns" label="Returns" />
-                <TabButton tab="quotations" label={`Quotations${quotationCounts.Open > 0 ? ` (${quotationCounts.Open})` : ''}`} />
-            </div>
+            <TabBar
+                tabs={salesTabs}
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                ariaLabel="Sales views"
+            />
 
             {activeTab === 'quotations' && (
                 <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Filter quotations by status">
@@ -434,6 +487,7 @@ export const SalesPage: React.FC = () => {
                 transactions={paginatedTransactions}
                 onViewDetails={handleViewDetails}
                 onViewReceipt={handleViewReceipt}
+                onCancel={handleCancelTransaction}
                 onDelete={handleDeleteTransaction}
                 onAddTransaction={tryOpenNewSale}
                 searchQuery={searchQuery}
@@ -507,7 +561,9 @@ export const SalesPage: React.FC = () => {
                         setSelectedTransaction(null);
                         setIsQuickPrint(false);
                     }}
-                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : handleEditClick}
+                    onReturn={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : undefined}
+                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? undefined : handleEditClick}
+                    onCancel={handleCancelTransaction}
                     onConvert={handleConvertQuotationClick}
                     onRevise={handleReviseQuotationClick}
                     onViewLinkedTransaction={handleViewLinkedInvoice}
@@ -529,12 +585,69 @@ export const SalesPage: React.FC = () => {
 
             {transactionToDelete && !stockDeleteWarnings && (
                 <ConfirmationModal
-                    title="Delete Transaction"
-                    message={`Delete transaction ${transactionToDelete.invoiceNumber || transactionToDelete.id}? This cannot be undone.`}
+                    title={isQuotationTransaction(transactionToDelete) ? 'Delete Quotation' : 'Delete Transaction'}
+                    message={`Delete ${isQuotationTransaction(transactionToDelete) ? 'quotation' : 'transaction'} ${transactionToDelete.invoiceNumber || transactionToDelete.id}?${isQuotationTransaction(transactionToDelete) ? ' You can undo this within 10 seconds.' : ''}`}
                     confirmText="Delete"
                     onConfirm={confirmDeleteTransaction}
                     onCancel={() => setTransactionToDelete(null)}
                 />
+            )}
+
+            {transactionToCancel && (
+                <Modal
+                    onClose={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                    size="sm"
+                    ariaLabel="Cancel Invoice"
+                >
+                    <ModalHeader
+                        title={`Cancel ${transactionToCancel.type === 'Return' ? 'Return' : 'Invoice'} ${transactionToCancel.invoiceNumber || transactionToCancel.id}`}
+                        onClose={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                    />
+                    <div className="p-5 space-y-4">
+                        <p className="text-sm text-text-secondary">
+                            This will mark <span className="font-mono font-semibold text-text-primary">{transactionToCancel.invoiceNumber || transactionToCancel.id}</span> as <span className="font-semibold text-red-600">Cancelled</span>, preserve the GST invoice sequence, reverse inventory stock, void warranty logs, and exclude it from all reports and balances.
+                        </p>
+                        {cancelStockWarnings && cancelStockWarnings.length > 0 && (
+                            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-700 text-xs text-amber-800 dark:text-amber-200">
+                                <p className="font-bold mb-1">Stock Warning:</p>
+                                <ul className="list-disc pl-4 space-y-0.5">
+                                    {cancelStockWarnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                                </ul>
+                            </div>
+                        )}
+                        <div>
+                            <label htmlFor="cancel-reason-input" className="block text-sm font-semibold text-text-primary mb-1">
+                                Cancellation Reason <span className="text-red-500">*</span>
+                            </label>
+                            <textarea
+                                id="cancel-reason-input"
+                                value={cancelReason}
+                                onChange={e => setCancelReason(e.target.value)}
+                                rows={3}
+                                placeholder="e.g., Incorrect customer GSTIN, duplicate billing, customer cancelled order"
+                                className="form-input w-full text-sm"
+                                autoFocus
+                            />
+                        </div>
+                    </div>
+                    <ModalFooter>
+                        <button
+                            type="button"
+                            onClick={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                            className="btn-secondary"
+                        >
+                            Keep Invoice
+                        </button>
+                        <button
+                            type="button"
+                            onClick={confirmCancelTransaction}
+                            disabled={!cancelReason.trim()}
+                            className="btn-danger disabled:opacity-50"
+                        >
+                            Confirm Cancellation
+                        </button>
+                    </ModalFooter>
+                </Modal>
             )}
         </div>
     );
