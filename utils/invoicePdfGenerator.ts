@@ -1013,8 +1013,11 @@ export function generateInvoicePdf(...args: Parameters<typeof drawInvoicePdf>): 
         pdf.setGState(pdf.GState({ opacity: 0.2 }));
         pdf.text('CANCELLED', w / 2, h / 2, { align: 'center' });
         pdf.restoreGraphicsState();
-        pdf.setFontSize(Math.max(6, w * 0.04));
-        pdf.text(pdf.splitTextToSize(note, w * 0.8), w / 2, h / 2 + w * 0.05, { align: 'center' });
+        const noteSize = Math.max(6, w * 0.04);
+        pdf.setFontSize(noteSize);
+        const lines: string[] = pdf.splitTextToSize(note, w * 0.7);
+        // Grows upwards from the bottom-left margin, clear of totals and the page number.
+        pdf.text(lines, w * 0.06, h - 3 - (lines.length - 1) * noteSize * 0.41);
     }
     return pdf;
 }
