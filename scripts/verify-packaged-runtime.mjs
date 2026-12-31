@@ -120,7 +120,8 @@ try {
             DATABASE_PATH: path.join(dataDir, 'bsms.sqlite'),
             SEMANTIC_LAYER_AUTO_START: 'false',
         },
-        stdio: ['ignore', logFd, logFd],
+        // The desktop-managed server shuts down when stdin closes, so hold it open.
+        stdio: ['pipe', logFd, logFd],
     });
 
     const health = await waitForHealth(baseUrl, child, logPath);

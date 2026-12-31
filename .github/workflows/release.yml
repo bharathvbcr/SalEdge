@@ -151,13 +151,8 @@ jobs:
       - name: Download Node Sidecar
         run: node scripts/fetch-node-sidecar.mjs ${{ matrix.target }}
 
-      - name: Build Web Client, Bundle Server & Stage Native Runtime
-        run: bun run build:desktop
-
-      - name: Verify Packaged Server Runtime with Node Sidecar
-        run: node scripts/verify-packaged-runtime.mjs --target ${{ matrix.target }}
-
-      # tauri.conf.json's beforeBuildCommand rebuilds the same web client and server.
+      # src-tauri/tauri.conf.json's beforeBuildCommand builds the web client and server
+      # bundle and stages the native runtime once, so there is no separate build step.
       # Running without tagName/releaseId keeps tauri-action strictly in build-only mode.
       - name: Build Tauri Desktop Installers
         id: tauri-build
@@ -167,6 +162,10 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
           args: --target ${{ matrix.target }}
+
+      # Boots the server bundle and staged runtime that went into the installers.
+      - name: Verify Packaged Server Runtime with Node Sidecar
+        run: node scripts/verify-packaged-runtime.mjs --target ${{ matrix.target }}
 
       - name: Stage Installers & Generate SHA-256 Checksums
         env:
