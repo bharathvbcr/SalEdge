@@ -31,9 +31,30 @@ export interface CreateAppOptions {
     aiDeps?: Omit<AiRouteDeps, 'getSecret'>;
 }
 
+/** Parse TRUST_PROXY: true/false, a hop count, or an Express proxy expression. */
+export function parseTrustProxy(raw: string | undefined): boolean | number | string | undefined {
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    return trimmed;
+}
+
+/** Key authenticated route limiters by userId with client IP fallback. */
+const userOrIpKey = (req: express.Request): string =>
+    req.user?.userId !== undefined ? `user:${req.user.userId}` : `ip:${req.ip ?? 'unknown'}`;
+
 export function createApp(options: CreateAppOptions = {}): express.Express {
     const db = options.db ?? getDefaultDb();
     const app = express();
+
+    // Disabled by default so direct LAN clients cannot spoof X-Forwarded-For.
+    const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+    if (trustProxy !== undefined) {
+        app.set('trust proxy', trustProxy);
+    }
 
     const distPath = options.distPath ?? path.resolve(process.cwd(), 'dist');
     const isDevMode = options.isDevMode ?? (process.env.BSMS_DEV === 'true');
@@ -133,6 +154,20 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const authRateLimiter = rateLimit(options.authRateLimit ?? { windowMs: 15 * 60 * 1000, max: 20 });
     const registerRateLimiter = rateLimit(options.registerRateLimit ?? { windowMs: 60 * 60 * 1000, max: 10 });
 
+    // Every limiter owns its store; authenticated routes are budgeted per user.
+    const perUser = (windowMs: number, max: number) => rateLimit({ windowMs, max, keyExtractor: userOrIpKey });
+    const changePasswordRateLimiter = perUser(15 * 60 * 1000, 10);
+    const auditReadRateLimiter = perUser(60 * 1000, 60);
+    const auditWriteRateLimiter = perUser(60 * 1000, 200);
+    const backupCreateRateLimiter = perUser(15 * 60 * 1000, 10);
+    const backupListRateLimiter = perUser(60 * 1000, 30);
+    const aiExtractRateLimiter = perUser(60 * 1000, 20);
+    const aiInsightsRateLimiter = perUser(60 * 1000, 20);
+    const aiTestConnectionRateLimiter = perUser(60 * 1000, 20);
+    const aiOllamaModelsRateLimiter = perUser(60 * 1000, 30);
+    const aiSemanticStatusRateLimiter = perUser(60 * 1000, 60);
+    const aiChatRateLimiter = perUser(60 * 1000, 30);
+
     // ---------------------------------------------------------------------------
     // Routes
     // ---------------------------------------------------------------------------
@@ -156,7 +191,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
     app.post('/api/auth/login', authRateLimiter, auth.loginHandler);
     app.post('/api/auth/register', registerRateLimiter, auth.registerHandler);
-    app.post('/api/auth/change-password', auth.authMiddleware, auth.changePasswordHandler);
+    app.post('/api/auth/change-password', auth.authMiddleware, changePasswordRateLimiter, auth.changePasswordHandler);
     app.get('/api/auth/me', auth.authMiddleware, auth.meHandler);
 
     app.get('/api/users', auth.authMiddleware, auth.adminMiddleware, usersRoutes.listUsersHandler);
@@ -169,8 +204,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.post('/api/data/import', auth.authMiddleware, auth.adminMiddleware, dataRoutes.bulkImportHandler);
     app.post('/api/data/reset', auth.authMiddleware, auth.adminMiddleware, dataRoutes.resetDataHandler);
 
-    app.get('/api/audit', auth.authMiddleware, auth.adminMiddleware, auditRoutes.listAuditHandler);
-    app.post('/api/audit', auth.authMiddleware, auditRoutes.createAuditHandler);
+    app.get('/api/audit', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.listAuditHandler);
+    app.post('/api/audit', auth.authMiddleware, auditWriteRateLimiter, auditRoutes.createAuditHandler);
 
     app.get('/api/secrets', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.listSecretsHandler);
     app.put('/api/secrets/:name', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.putSecretHandler);
@@ -178,15 +213,15 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.post('/api/einvoice/generate', auth.authMiddleware, einvoiceRoutes.generateEInvoiceHandler);
     app.post('/api/einvoice/ewaybill', auth.authMiddleware, einvoiceRoutes.generateEWayBillHandler);
 
-    app.post('/api/backup', auth.authMiddleware, auth.adminMiddleware, dataRoutes.createBackupHandler);
-    app.get('/api/backup', auth.authMiddleware, auth.adminMiddleware, dataRoutes.listBackupsHandler);
+    app.post('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupCreateRateLimiter, dataRoutes.createBackupHandler);
+    app.get('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupListRateLimiter, dataRoutes.listBackupsHandler);
 
-    app.post('/api/ai/extract-purchase-invoice', auth.authMiddleware, auth.adminMiddleware, aiRoutes.extractPurchaseInvoiceHandler);
-    app.post('/api/ai/insights', auth.authMiddleware, auth.adminMiddleware, aiRoutes.insightsHandler);
-    app.post('/api/ai/test-connection', auth.authMiddleware, auth.adminMiddleware, aiRoutes.testConnectionHandler);
-    app.post('/api/ai/ollama-models', auth.authMiddleware, auth.adminMiddleware, aiRoutes.ollamaModelsHandler);
-    app.post('/api/ai/semantic-status', auth.authMiddleware, auth.adminMiddleware, aiRoutes.semanticStatusHandler);
-    app.post('/api/ai/chat', auth.authMiddleware, auth.adminMiddleware, aiRoutes.chatHandler);
+    app.post('/api/ai/extract-purchase-invoice', auth.authMiddleware, auth.adminMiddleware, aiExtractRateLimiter, aiRoutes.extractPurchaseInvoiceHandler);
+    app.post('/api/ai/insights', auth.authMiddleware, auth.adminMiddleware, aiInsightsRateLimiter, aiRoutes.insightsHandler);
+    app.post('/api/ai/test-connection', auth.authMiddleware, auth.adminMiddleware, aiTestConnectionRateLimiter, aiRoutes.testConnectionHandler);
+    app.post('/api/ai/ollama-models', auth.authMiddleware, auth.adminMiddleware, aiOllamaModelsRateLimiter, aiRoutes.ollamaModelsHandler);
+    app.post('/api/ai/semantic-status', auth.authMiddleware, auth.adminMiddleware, aiSemanticStatusRateLimiter, aiRoutes.semanticStatusHandler);
+    app.post('/api/ai/chat', auth.authMiddleware, auth.adminMiddleware, aiChatRateLimiter, aiRoutes.chatHandler);
 
     if (serveFrontend && fs.existsSync(distPath)) {
         app.use(express.static(distPath));

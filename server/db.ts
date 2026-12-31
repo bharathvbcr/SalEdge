@@ -22,6 +22,17 @@ export interface DbUser {
     must_change_password?: number;
 }
 
+export type UserUpdateErrorCode = 'INVALID_PASSWORD' | 'LAST_ACTIVE_ADMIN';
+
+export class UserUpdateError extends Error {
+    readonly code: UserUpdateErrorCode;
+    constructor(code: UserUpdateErrorCode, message: string) {
+        super(message);
+        this.name = 'UserUpdateError';
+        this.code = code;
+    }
+}
+
 interface LegacyStoreFile {
     users: DbUser[];
     data: Record<string, unknown>;
@@ -299,25 +310,52 @@ export function createDb(options: DbOptions = {}): DbStore {
             id: number,
             updates: { displayName?: string; role?: 'admin' | 'staff'; isActive?: boolean; password?: string }
         ): DbUser | undefined {
-            const user = storeApi.getUserById(id);
-            if (!user) return undefined;
-
-            const displayName = updates.displayName ?? user.display_name;
-            const role = updates.role ?? user.role;
-            const isActive = updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : user.is_active;
-
-            if (updates.password) {
-                // Admin-set passwords force a change on next login.
-                requireDb().prepare(`
-                    UPDATE users SET display_name = ?, role = ?, is_active = ?, password_hash = ?, must_change_password = 1 WHERE id = ?
-                `).run(displayName, role, isActive, hashPassword(updates.password), id);
-            } else {
-                requireDb().prepare(`
-                    UPDATE users SET display_name = ?, role = ?, is_active = ? WHERE id = ?
-                `).run(displayName, role, isActive, id);
+            let passwordHash: string | undefined;
+            if (updates.password !== undefined) {
+                if (typeof updates.password !== 'string' || updates.password.length < 6) {
+                    throw new UserUpdateError('INVALID_PASSWORD', 'Password must be at least 6 characters');
+                }
+                passwordHash = hashPassword(updates.password);
             }
 
-            return storeApi.getUserById(id);
+            const handle = requireDb();
+            const applyUpdate = handle.transaction((): DbUser | undefined => {
+                const user = storeApi.getUserById(id);
+                if (!user) return undefined;
+
+                const displayName = updates.displayName ?? user.display_name;
+                const role = updates.role ?? user.role;
+                const isActive = updates.isActive !== undefined ? (updates.isActive ? 1 : 0) : user.is_active;
+
+                const removesActiveAdmin =
+                    user.role === 'admin' && user.is_active === 1 && (role !== 'admin' || isActive !== 1);
+                if (removesActiveAdmin) {
+                    const row = handle
+                        .prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND is_active = 1`)
+                        .get() as { c: number };
+                    if (row.c <= 1) {
+                        throw new UserUpdateError(
+                            'LAST_ACTIVE_ADMIN',
+                            'Cannot demote or deactivate the last active admin'
+                        );
+                    }
+                }
+
+                if (passwordHash !== undefined) {
+                    // Admin-set passwords force a change on next login.
+                    handle.prepare(`
+                        UPDATE users SET display_name = ?, role = ?, is_active = ?, password_hash = ?, must_change_password = 1 WHERE id = ?
+                    `).run(displayName, role, isActive, passwordHash, id);
+                } else {
+                    handle.prepare(`
+                        UPDATE users SET display_name = ?, role = ?, is_active = ? WHERE id = ?
+                    `).run(displayName, role, isActive, id);
+                }
+
+                return storeApi.getUserById(id);
+            });
+
+            return applyUpdate.immediate();
         },
 
         getData<T = unknown>(key: string): DataEnvelope<T> | null {

@@ -5,10 +5,6 @@ interface RateLimitEntry {
     resetAt: number;
 }
 
-interface RateLimitStore {
-    [key: string]: RateLimitEntry;
-}
-
 export interface RateLimitOptions {
     /** Sliding window length in milliseconds. */
     windowMs: number;
@@ -20,29 +16,27 @@ export interface RateLimitOptions {
 
 /**
  * Minimal fixed-window rate limiter (no external dependency).
- * Each call creates its own isolated in-memory store so separate Express apps
- * and tests never share bucket state.
- * Emits 429 with a Retry-After header once `max` requests are exceeded.
+ * Each call maintains its own isolated store and cleanup timer, emitting 429
+ * with a Retry-After header once `max` requests are exceeded.
  */
 export function rateLimit(options: RateLimitOptions) {
     const { windowMs, max, keyExtractor } = options;
-    const store: RateLimitStore = {};
-
-    const timer = setInterval(() => {
+    const store = new Map<string, RateLimitEntry>();
+    const cleanupTimer = setInterval(() => {
         const now = Date.now();
-        for (const key of Object.keys(store)) {
-            if (store[key].resetAt <= now) delete store[key];
+        for (const [key, entry] of store.entries()) {
+            if (entry.resetAt <= now) store.delete(key);
         }
-    }, Math.min(windowMs, 60_000));
-    timer.unref();
+    }, Math.max(1, Math.min(windowMs, 60_000)));
+    cleanupTimer.unref();
 
     return (req: Request, res: Response, next: NextFunction): void => {
         const key = `${keyExtractor ? keyExtractor(req) : req.ip ?? 'unknown'}`;
         const now = Date.now();
-        const entry = store[key];
+        const entry = store.get(key);
 
         if (!entry || entry.resetAt <= now) {
-            store[key] = { count: 1, resetAt: now + windowMs };
+            store.set(key, { count: 1, resetAt: now + windowMs });
             next();
             return;
         }
