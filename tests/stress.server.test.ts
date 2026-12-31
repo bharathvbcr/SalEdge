@@ -10,16 +10,28 @@
  * Run order matters: the single admin login happens BEFORE the rate-limit
  * scenario, which deliberately saturates the limiter LAST.
  */
-process.env.STRESS_PORT = String(3950 + Math.floor(Math.random() * 40));
-const PORT = process.env.STRESS_PORT;
-const BASE = `http://127.0.0.1:${PORT}`;
-
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'child_process';
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
+
+let PORT = '';
+let BASE = '';
+
+function reserveEphemeralPort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+            srv.close(err => (err ? reject(err) : resolve(port)));
+        });
+    });
+}
 
 // Unique per-run scratch dir under the OS temp root. A hardcoded absolute
 // macOS path here made CI fail on Linux runners with EACCES.
@@ -68,6 +80,8 @@ before(async () => {
     if (!fs.existsSync('dist-server/index.mjs')) {
         throw new Error('dist-server/index.mjs not found — run `bun run build:server` before tests');
     }
+    PORT = String(await reserveEphemeralPort());
+    BASE = `http://127.0.0.1:${PORT}`;
     const logFd = fs.openSync(SERVER_LOG, 'a');
     serverLogFd = logFd;
     child = spawn(process.execPath, ['dist-server/index.mjs'], {
