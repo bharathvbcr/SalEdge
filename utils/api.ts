@@ -37,6 +37,8 @@ export function clearToken(): void {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
+// Exceeds Ollama's 180s VISION_TIMEOUT_MS so the client never aborts early.
+export const EXTRACTION_TIMEOUT_MS = 195_000;
 
 /** Fired when the server rejects our token; AuthContext locks the app. */
 export const UNAUTHORIZED_EVENT = 'bsms:unauthorized';
@@ -280,11 +282,11 @@ export interface AuditLogEntry {
 // AI + e-invoice helpers
 // ---------------------------------------------------------------------------
 
-function aiRequest<T>(path: string, body: unknown): Promise<T> {
+function aiRequest<T>(path: string, body: unknown, timeoutMs = UPLOAD_TIMEOUT_MS): Promise<T> {
     return request<T>(path, {
         method: 'POST',
         body: JSON.stringify(body),
-        timeoutMs: UPLOAD_TIMEOUT_MS,
+        timeoutMs,
     });
 }
 
@@ -292,8 +294,9 @@ export async function aiExtractPurchaseInvoice(body: {
     image: string;
     aiSettings: AiSettings;
     catalog?: { suppliers?: { id?: string; name: string; gstin?: string }[]; productTypes?: { id?: string; brandName: string; name: string; hsnCode?: string }[] };
+    bypassCache?: boolean;
 }): Promise<PurchaseExtractionResult> {
-    return aiRequest('/api/ai/extract-purchase-invoice', body);
+    return aiRequest('/api/ai/extract-purchase-invoice', body, EXTRACTION_TIMEOUT_MS);
 }
 
 export async function aiGetInsights(body: {

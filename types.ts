@@ -509,6 +509,8 @@ export interface PurchaseExtractionResult {
         unitPrice: number;
         mrp?: number;
         taxRate?: number;
+        /** True when no rate or HSN was printed and `taxRate` came from the matched product or the default. */
+        taxRateEstimated?: boolean;
         cgstRate?: number;
         sgstRate?: number;
         igstRate?: number;

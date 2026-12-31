@@ -45,7 +45,7 @@ const SHORTLIST_LIMIT = 5;
 const TOTAL_EXTRACTION_BUDGET_MS = 180_000;
 const MIN_SECOND_PASS_MS = 15_000;
 
-function formatProductSpecs(p: ProductType): string {
+function formatProductSpecs(p: Pick<Partial<ProductType>, 'specifications'>): string {
     const specs = p.specifications;
     if (!specs || typeof specs !== 'object') return '';
     return [specs.capacity, specs.voltage, specs.technology, specs.cRating]
@@ -58,11 +58,11 @@ function formatProductSpecs(p: ProductType): string {
  * so extraction cache keys automatically invalidate after catalog edits.
  * Excludes contact PII (phone/email/address) — only grounding fields are hashed.
  */
-export function computeCatalogFingerprint(catalog: PurchaseOcrServerCatalog): string {
+export function computeCatalogFingerprint(catalog: { suppliers?: Partial<Supplier>[]; productTypes?: Partial<ProductType>[] }): string {
     const suppliers = [...(catalog.suppliers ?? [])]
         .map(s => ({
             id: s.id ?? '',
-            name: (s.name ?? '').trim(),
+            name: (s.name ?? '').trim().toLowerCase(),
             gstin: normalizeGstin(s.gstin),
         }))
         .sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
@@ -70,8 +70,8 @@ export function computeCatalogFingerprint(catalog: PurchaseOcrServerCatalog): st
     const productTypes = [...(catalog.productTypes ?? [])]
         .map(p => ({
             id: p.id ?? '',
-            brandName: (p.brandName ?? '').trim(),
-            name: (p.name ?? '').trim(),
+            brandName: (p.brandName ?? '').trim().toLowerCase(),
+            name: (p.name ?? '').trim().toLowerCase(),
             hsnCode: (p.hsnCode ?? '').replace(/\s+/g, ''),
             specs: formatProductSpecs(p),
         }))
@@ -120,27 +120,27 @@ export function computeItemsTotals(
 function resolveLineTaxRate(
     item: PurchaseExtractionResult['items'][0],
     matchedProduct?: ProductType,
-): number {
+): { rate: number; estimated: boolean } {
     const cgst = item.cgstRate;
     const sgst = item.sgstRate;
     if (cgst !== undefined && sgst !== undefined && cgst > 0 && sgst > 0) {
         if (item.taxRate === undefined || Math.abs(item.taxRate - cgst) < 0.01) {
-            return roundPaise(cgst + sgst);
+            return { rate: roundPaise(cgst + sgst), estimated: false };
         }
     }
     if (Number.isFinite(item.taxRate)) {
-        return item.taxRate as number;
+        return { rate: item.taxRate as number, estimated: false };
     }
     if (Number.isFinite(item.igstRate)) {
-        return item.igstRate as number;
+        return { rate: item.igstRate as number, estimated: false };
     }
     const fromRowHsn = getGstRateForHsn(item.hsnCode);
-    if (fromRowHsn !== undefined) return fromRowHsn;
+    if (fromRowHsn !== undefined) return { rate: fromRowHsn, estimated: false };
 
     const fromProductHsn = getGstRateForHsn(matchedProduct?.hsnCode);
-    if (fromProductHsn !== undefined) return fromProductHsn;
+    if (fromProductHsn !== undefined) return { rate: fromProductHsn, estimated: true };
 
-    return 18;
+    return { rate: 18, estimated: true };
 }
 
 function downgradeConfidence(
@@ -190,7 +190,7 @@ export function groundAndNormalizeExtraction(
         );
         const matchedProduct = productRank.match;
         const hsnCode = item.hsnCode || matchedProduct?.hsnCode;
-        const taxRate = resolveLineTaxRate({ ...item, hsnCode }, matchedProduct);
+        const tax = resolveLineTaxRate(item, matchedProduct);
         const unitPrice = roundPaise(item.unitPrice);
 
         if (!matchedProduct && productRank.candidates.length > 0) {
@@ -210,7 +210,9 @@ export function groundAndNormalizeExtraction(
         return {
             ...item,
             unitPrice,
-            taxRate,
+            taxRate: tax.rate,
+            // Nothing printed on the bill supports this rate: re-derive it if the operator picks another product.
+            ...(tax.estimated ? { taxRateEstimated: true } : {}),
             ...(hsnCode ? { hsnCode } : {}),
             ...(matchedProduct ? { matchedProductTypeId: matchedProduct.id } : {}),
         };

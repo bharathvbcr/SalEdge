@@ -128,7 +128,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
 
             // Sending an invoice to a TEXT-only model yields hallucinated
             // bills that look legitimate — hard-fail instead.
-            if (!isVisionCapableModel(models.visionModel)) {
+            if (!isVisionCapableModel(models.visionModel, models.visionModelCapabilities)) {
                 throw new OllamaNoVisionModelError(models.visionModel);
             }
 

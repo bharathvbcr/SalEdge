@@ -1,6 +1,6 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseJsonFromText, validatePurchaseExtraction } from '../server/services/ai/jsonUtils.ts';
+import { normalizeInvoiceDate, parseJsonFromText, validatePurchaseExtraction } from '../server/services/ai/jsonUtils.ts';
 
 describe('parseJsonFromText robustness', () => {
     it('parses fenced JSON', () => {
@@ -31,20 +31,72 @@ describe('parseJsonFromText robustness', () => {
 describe('validatePurchaseExtraction numeric bounds', () => {
     const base = { confidence: 'high', items: [{ description: 'Battery 150Ah', quantity: 2, unitPrice: 5000 }] };
 
-    it('REJECTS empty-string prices (previously became ₹0 free line items)', () => {
-        assert.throws(
-            () => validatePurchaseExtraction({ ...base, items: [{ description: 'x', quantity: 1, unitPrice: '' }] }),
-            /invalid unit price/i,
-        );
+    it('preserves empty-string and zero unit prices with a row-level warning for staging review', () => {
+        for (const price of ['', 0, null, undefined]) {
+            const result = validatePurchaseExtraction({
+                ...base,
+                items: [{ description: 'Bonus Acid Bottle', quantity: 1, unitPrice: price }],
+            });
+            assert.equal(result.items[0]!.unitPrice, 0);
+            assert.ok(result.warnings.some(w => /missing or zero unit price/i.test(w)));
+        }
     });
 
-    it('rejects zero and negative unit prices', () => {
-        for (const price of [0, -100]) {
+    it('rejects negative and absurdly large unit prices', () => {
+        for (const price of [-100, 1e9]) {
             assert.throws(
                 () => validatePurchaseExtraction({ ...base, items: [{ description: 'x', quantity: 1, unitPrice: price }] }),
                 /invalid unit price/i,
             );
         }
+    });
+
+    it('normalizes capitalized confidence and falls back to low when missing or unrecognized', () => {
+        const cap = validatePurchaseExtraction({
+            ...base,
+            confidence: 'HIGH',
+            supplierName: 'Exide',
+            supplierInvoiceNumber: 'INV-1',
+            date: '2026-08-01',
+        });
+        assert.equal(cap.confidence, 'high');
+
+        const missing = validatePurchaseExtraction({
+            ...base,
+            confidence: undefined,
+            supplierName: 'Exide',
+            supplierInvoiceNumber: 'INV-1',
+            date: '2026-08-01',
+        });
+        assert.equal(missing.confidence, 'low');
+    });
+
+    it('keeps blank or null mrp and taxRate as undefined instead of coercing to 0', () => {
+        const result = validatePurchaseExtraction({
+            ...base,
+            items: [{ description: 'Exide 150Ah', quantity: 1, unitPrice: 5000, mrp: '', taxRate: null }],
+        });
+        assert.equal(result.items[0]!.mrp, undefined);
+        assert.equal(result.items[0]!.taxRate, undefined);
+    });
+
+    it('normalizes regional date formats into YYYY-MM-DD', () => {
+        assert.equal(normalizeInvoiceDate('15/08/2026'), '2026-08-15');
+        assert.equal(normalizeInvoiceDate('05-08-26'), '2026-08-05');
+        assert.equal(normalizeInvoiceDate('15 Aug 2026'), '2026-08-15');
+        assert.equal(normalizeInvoiceDate('Aug 15, 2026'), '2026-08-15');
+        assert.equal(normalizeInvoiceDate('2026-08-15T10:30:00Z'), '2026-08-15');
+        assert.equal(normalizeInvoiceDate('31/02/2026'), undefined);
+
+        const extracted = validatePurchaseExtraction({
+            ...base,
+            confidence: 'High',
+            supplierName: 'Exide',
+            supplierInvoiceNumber: 'INV-99',
+            date: '15/08/2026',
+        });
+        assert.equal(extracted.date, '2026-08-15');
+        assert.equal(extracted.confidence, 'high');
     });
 
     it('rejects absurd quantities (LLM hallucination guard)', () => {

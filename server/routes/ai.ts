@@ -27,6 +27,97 @@ import { getSecret } from './secrets.js';
 const EXTRACTION_CACHE_MAX = 20;
 const extractionCache = new Map<string, { result: PurchaseExtractionResult; at: number }>();
 
+type ExtractionCatalogHint = { suppliers?: Partial<Supplier>[]; productTypes?: Partial<ProductType>[] };
+
+export function buildCatalogFingerprint(catalog?: ExtractionCatalogHint): string {
+    return catalog ? computeCatalogFingerprint(catalog) : 'none';
+}
+
+export function buildExtractionCacheKey(params: {
+    imageBase64: string;
+    provider: string;
+    model: string;
+    catalog?: ExtractionCatalogHint;
+}): string {
+    return computeExtractionCacheKey(
+        params.imageBase64,
+        `${INVOICE_EXTRACTION_PROMPT_VERSION}:${params.provider}:${params.model}`,
+        buildCatalogFingerprint(params.catalog),
+    );
+}
+
+export function classifyExtractionError(err: unknown): { status: number; error: string } {
+    const name = err instanceof Error ? err.name : '';
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    const lower = message.toLowerCase();
+
+    // 504: Upstream model or network timeout
+    if (
+        name === 'TimeoutError' ||
+        name === 'AbortError' ||
+        lower.includes('timed out') ||
+        lower.includes('timeout') ||
+        lower.includes('aborted')
+    ) {
+        return {
+            status: 504,
+            error: 'Invoice extraction timed out while waiting for the AI model. Try again or use a faster vision model.',
+        };
+    }
+
+    // 400: Invalid request / AI configuration / missing vision model
+    if (
+        lower.includes('ai settings are required') ||
+        lower.includes('disabled in settings') ||
+        lower.includes('api key is not configured') ||
+        lower.includes('no vision-capable ollama model') ||
+        lower.includes('no ollama models found') ||
+        lower.includes('no ollama models installed')
+    ) {
+        return {
+            status: 400,
+            error: message || 'Invalid AI configuration for invoice extraction.',
+        };
+    }
+
+    // 422: Model returned unparseable or invalid extraction payload
+    if (
+        lower.includes('did not contain valid json') ||
+        lower.includes('invalid extraction response') ||
+        lower.includes('empty response from ollama') ||
+        lower.includes('empty response from gemini') ||
+        /\bitem \d+:/i.test(message) ||
+        lower.includes('invalid item at index')
+    ) {
+        return {
+            status: 422,
+            error: message || 'AI returned an unreadable invoice extraction. Try re-extracting or enter items manually.',
+        };
+    }
+
+    // 502: Upstream AI provider HTTP or connectivity failure
+    if (
+        lower.includes('ollama error') ||
+        lower.includes('ollama tags error') ||
+        lower.includes('fetch failed') ||
+        lower.includes('econnrefused') ||
+        lower.includes('enotfound') ||
+        lower.includes('econnreset') ||
+        lower.includes('googlegenerativeai') ||
+        lower.includes('gemini')
+    ) {
+        return {
+            status: 502,
+            error: message || 'Upstream AI provider failed to process the invoice.',
+        };
+    }
+
+    return {
+        status: 500,
+        error: 'Invoice extraction failed. Check AI settings and connectivity.',
+    };
+}
+
 function getCachedExtraction(key: string): PurchaseExtractionResult | undefined {
     const hit = extractionCache.get(key);
     if (!hit) return undefined;
@@ -49,7 +140,7 @@ export function clearExtractionCache(): void {
 }
 
 function loadAuthoritativeCatalog(
-    fallback?: { suppliers?: Partial<Supplier>[]; productTypes?: Partial<ProductType>[] },
+    fallback?: ExtractionCatalogHint,
 ): PurchaseOcrServerCatalog {
     let suppliers: Supplier[] = [];
     let productTypes: ProductType[] = [];
@@ -122,10 +213,11 @@ function assertAiEnabled(resolved: ReturnType<typeof resolveAiSettings>, res: Re
 
 export async function extractPurchaseInvoiceHandler(req: Request, res: Response): Promise<void> {
     try {
-        const { image, catalog } = req.body as {
+        const { image, catalog, bypassCache } = req.body as {
             image?: string;
             aiSettings?: AiSettings;
-            catalog?: { suppliers?: Partial<Supplier>[]; productTypes?: Partial<ProductType>[] };
+            catalog?: ExtractionCatalogHint;
+            bypassCache?: boolean;
         };
 
         if (!image || typeof image !== 'string') {
@@ -137,19 +229,44 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         if (!assertAiEnabled(resolved, res)) return;
 
         const authoritativeCatalog = loadAuthoritativeCatalog(catalog);
-        const fingerprint = computeCatalogFingerprint(authoritativeCatalog);
-        const key = computeExtractionCacheKey(image, INVOICE_EXTRACTION_PROMPT_VERSION, fingerprint);
-        const cached = getCachedExtraction(key);
-        if (cached) {
-            res.json({
-                ...cached,
-                warnings: [...cached.warnings, 'Served from extraction cache (identical image).'],
-                meta: {
-                    ...(cached.meta ?? { provider: resolved.provider, fallback: false }),
-                    cacheHit: true,
-                },
-            });
-            return;
+        let resolvedModel = resolved.geminiModel;
+        if (resolved.provider === 'ollama') {
+            if (bypassCache) {
+                clearOllamaModelCache(resolved.ollamaBaseUrl);
+            }
+            try {
+                const ollamaModels = await resolveOllamaModels({
+                    baseUrl: resolved.ollamaBaseUrl,
+                    visionModel: resolved.ollamaVisionModel,
+                    textModel: resolved.ollamaTextModel,
+                });
+                resolvedModel = ollamaModels.visionModel;
+            } catch {
+                // Defer discovery failures to the AI router so circuit breakers
+                // and optional Gemini cloud failover can handle Ollama outages.
+                resolvedModel = resolved.ollamaVisionModel;
+            }
+        }
+
+        const key = buildExtractionCacheKey({
+            imageBase64: image,
+            provider: resolved.provider,
+            model: resolvedModel,
+            catalog: authoritativeCatalog,
+        });
+        if (!bypassCache) {
+            const cached = getCachedExtraction(key);
+            if (cached) {
+                res.json({
+                    ...cached,
+                    warnings: [...cached.warnings, 'Served from extraction cache (identical image).'],
+                    meta: {
+                        ...(cached.meta ?? { provider: resolved.provider, fallback: false }),
+                        cacheHit: true,
+                    },
+                });
+                return;
+            }
         }
 
         const provider = createAiProvider(resolved);
@@ -159,7 +276,8 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         res.json(result);
     } catch (err) {
         console.error('AI extract-purchase-invoice error:', err);
-        res.status(500).json({ error: 'Invoice extraction failed. Check AI settings and connectivity.' });
+        const { status, error } = classifyExtractionError(err);
+        res.status(status).json({ error });
     }
 }
 
