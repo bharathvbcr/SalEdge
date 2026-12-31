@@ -4,8 +4,8 @@ import {
     UserRole,
     WarrantyClaim,
     WarrantyLog,
-} from '../types.ts';
-import { clampSerialStock, isSerialTrackedItem, normalizeSerial } from './serialNumbers.ts';
+} from '../types.js';
+import { clampSerialStock, isSerialTrackedItem, normalizeSerial } from './serialNumbers.js';
 
 export interface DuplicateClaimCheck {
     allowed: boolean;

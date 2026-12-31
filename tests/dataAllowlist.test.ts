@@ -29,9 +29,9 @@ function extractUseApiStorageKeys(filePath: string): string[] {
 }
 
 describe('server data ALLOWED_KEYS parity with client useApiStorage hooks', () => {
-    it('includes dailyCloses, monthlyCloses, and yearlyCloses', () => {
+    it('leaves period closes to /api/closes', () => {
         for (const key of ['dailyCloses', 'monthlyCloses', 'yearlyCloses']) {
-            assert.ok(ALLOWED_KEYS.has(key), `ALLOWED_KEYS must include ${key}`);
+            assert.ok(!ALLOWED_KEYS.has(key), `ALLOWED_KEYS must not include ${key}`);
         }
     });
 

@@ -13,13 +13,15 @@ import { buildCustomerIndex, searchCustomers } from '../utils/customerLookup.ts'
 import { serviceJobFormSchema, ServiceJobFormValues } from '../utils/formSchemas.ts';
 import { formatWarrantyVehicleDetails, getWarrantyStatus, WarrantyStatus } from '../utils/warrantyLookup.ts';
 import { getAvailableStandbyBatteries } from '../utils/standbyPool.ts';
+import { useAsyncAction } from '../hooks/useAsyncAction.ts';
 
 interface AddServiceJobModalProps {
     onClose: () => void;
-    onAdd: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>, standbyCheckout?: StandbyCheckoutInput) => ServiceJob | null;
+    onAdd: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>, standbyCheckout?: StandbyCheckoutInput) => Promise<ServiceJob | null>;
 }
 
 export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose, onAdd }) => {
+    const { busy, run } = useAsyncAction();
     const { transactions, warrantyLogs, standbyBatteries, serviceJobs } = useAppData();
     const { defaultFirm } = useConfig();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
@@ -179,7 +181,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         if (linked?.phone) setValue('customerId', '');
     };
 
-    const onValid = (values: ServiceJobFormValues) => {
+    const onValid = (values: ServiceJobFormValues) => run(async () => {
         const trimmedCompany = values.warrantyCompany.trim();
         const warrantyLogId = values.warrantyLogId || '';
         const linkedLog = warrantyLogs.find(w => w.id === warrantyLogId);
@@ -217,11 +219,11 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             }
             : undefined;
 
-        const created = onAdd(jobData, standbyCheckout);
+        const created = await onAdd(jobData, standbyCheckout);
         if (created) {
             onClose();
         }
-    };
+    });
 
     return (
         <Modal
@@ -354,7 +356,7 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
                         <ModalCloseButton onFallbackClose={onClose} />
-                        <button type="submit" className="btn-primary">Add Job</button>
+                        <button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Adding...' : 'Add Job'}</button>
                     </div>
                 </ModalFooter>
             </form>

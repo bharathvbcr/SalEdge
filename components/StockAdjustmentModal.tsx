@@ -32,10 +32,9 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
         },
     });
 
-    const onValid = (values: StockAdjustmentFormValues) => {
+    const onValid = async (values: StockAdjustmentFormValues) => {
         const qty = parseInt(values.newQuantity, 10);
-        adjustStock(item.id, qty, values.reason.trim());
-        onClose();
+        if (await adjustStock(item.id, qty, values.reason.trim())) onClose();
     };
 
     return (

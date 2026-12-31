@@ -98,14 +98,6 @@ function serializeUser(user: DbUser) {
     };
 }
 
-export function adminMiddleware(req: Request, res: Response, next: NextFunction): void {
-    if (!req.user || req.user.role !== 'admin') {
-        res.status(403).json({ error: 'Admin access required' });
-        return;
-    }
-    next();
-}
-
 export function createAuth(options: AuthOptions = {}) {
     const db = options.db ?? getDefaultDb();
     const allowRegistration = options.allowRegistration ?? (process.env.ALLOW_REGISTRATION === 'true');
@@ -452,6 +444,27 @@ export function createAuth(options: AuthOptions = {}) {
         const revokedCount = db.revokeAllUserSessions(req.user.userId);
         clearSessionCookie(req, res);
         res.json({ ok: true, revokedCount });
+    }
+
+    function adminMiddleware(req: Request, res: Response, next: NextFunction): void {
+        if (!req.user || req.user.role !== 'admin') {
+            if (req.user) {
+                try {
+                    db.appendAuditLog({
+                        userId: req.user.userId,
+                        username: req.user.username,
+                        role: req.user.role,
+                        action: 'ADMIN_ROUTE_FORBIDDEN',
+                        entityType: 'Route',
+                        entityId: `${req.method} ${req.originalUrl}`,
+                        details: `Blocked non-admin access to ${req.method} ${req.originalUrl}`,
+                    });
+                } catch { /* non-blocking */ }
+            }
+            res.status(403).json({ error: 'Admin access required' });
+            return;
+        }
+        next();
     }
 
     return {

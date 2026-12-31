@@ -3,6 +3,8 @@ import React, { createContext, useContext, ReactNode, useCallback, useMemo } fro
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { ProductType, Supplier, CustomerProfile, CustomerMaster } from '../types.ts';
 import { useToast } from './ToastContext.tsx';
+import { useAuth } from './AuthContext.tsx';
+import { api } from '../utils/api.ts';
 import { findMatchingCustomer, generateCustomerId, isWalkInName, normalizeCustomerPhone } from '../utils/customerMigration.ts';
 
 export type NewCustomerInput = Omit<CustomerMaster, 'id' | 'createdAt' | 'updatedAt'>;
@@ -28,7 +30,6 @@ interface MasterDataContextType {
     customerRecords: CustomerMaster[];
     replaceCustomers: (nextCustomers: CustomerMaster[]) => void;
     customerProfiles: CustomerProfile[];
-    upsertCustomerProfile: (profile: CustomerProfile) => void;
     getCustomerProfile: (id: string) => CustomerProfile | undefined;
 }
 
@@ -36,13 +37,36 @@ const MasterDataContext = createContext<MasterDataContextType | undefined>(undef
 
 export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
-    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', []);
-    const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>('suppliers', []);
-    const [customerRecords, setCustomers, custLoading] = useApiStorage<CustomerMaster[]>('customers', []);
+    const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const autoSaveForAdmin = useMemo(() => ({ disableAutoPut: !isAdmin }), [isAdmin]);
+    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', [], autoSaveForAdmin);
+    const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>(
+        'suppliers',
+        [],
+        { disableAutoPut: !isAdmin, skipRemote: !isAdmin },
+    );
+    const [customerRecords, setCustomers, custLoading, customersHandle] = useApiStorage<CustomerMaster[]>('customers', [], autoSaveForAdmin);
     const customers = useMemo(() => customerRecords.filter(c => !c.deletedAt), [customerRecords]);
-    const [customerProfiles, setCustomerProfiles, cpLoading] = useApiStorage<CustomerProfile[]>('customerProfiles', []);
+    // Pricing profiles of buyers who have no directory entry yet; new terms are saved on the entry itself.
+    const [customerProfiles, , cpLoading] = useApiStorage<CustomerProfile[]>('customerProfiles', [], autoSaveForAdmin);
 
     const isLoading = ptLoading || supLoading || custLoading || cpLoading;
+
+    /** Staff may not overwrite whole collections, so their change is sent as a single operation. */
+    const sendStaffCustomerChange = useCallback((send: () => ReturnType<typeof api.opsCreateCustomer>) => {
+        if (isAdmin) return;
+        send()
+            .then(({ collections, versions }) => {
+                if (collections.customers && versions.customers !== undefined) {
+                    customersHandle.adoptServerValue(collections.customers, versions.customers, { broadcast: true });
+                }
+            })
+            .catch(err => {
+                addToast(err instanceof Error ? err.message : 'Failed to save customer.', 'error');
+                void customersHandle.reload();
+            });
+    }, [isAdmin, customersHandle, addToast]);
 
     const addCustomer = useCallback((newCustomer: NewCustomerInput): CustomerMaster => {
         const now = new Date().toISOString();
@@ -61,9 +85,10 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
             updatedAt: now,
         };
         setCustomers(prev => [customer, ...prev]);
+        sendStaffCustomerChange(() => api.opsCreateCustomer(customer));
         addToast(`Customer "${customer.name}" added!`, 'success');
         return customer;
-    }, [setCustomers, addToast]);
+    }, [setCustomers, sendStaffCustomerChange, addToast]);
 
     const ensureCustomer = useCallback((input: NewCustomerInput): string | undefined => {
         if (isWalkInName(input.name)) return undefined;
@@ -84,8 +109,9 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
             updatedAt: new Date().toISOString(),
         };
         setCustomers(prev => prev.map(c => c.id === normalized.id ? normalized : c));
+        sendStaffCustomerChange(() => api.opsUpdateCustomer(normalized));
         addToast('Customer details updated!', 'success');
-    }, [setCustomers, addToast]);
+    }, [setCustomers, sendStaffCustomerChange, addToast]);
 
     const deleteCustomer = useCallback((customerId: string) => {
         // Leave a minimal tombstone: linked history still carries this id, and the
@@ -94,8 +120,9 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
         setCustomers(prev => prev.map(c => c.id === customerId
             ? { id: c.id, name: c.name, phone: c.phone, createdAt: c.createdAt, updatedAt: now, deletedAt: now }
             : c));
+        sendStaffCustomerChange(() => api.opsDeleteCustomer(customerId));
         addToast('Customer deleted!', 'warning');
-    }, [setCustomers, addToast]);
+    }, [setCustomers, sendStaffCustomerChange, addToast]);
 
     const getCustomerById = useCallback(
         (id: string) => customers.find(c => c.id === id),
@@ -105,30 +132,6 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
     const replaceCustomers = useCallback((nextCustomers: CustomerMaster[]) => {
         setCustomers(nextCustomers);
     }, [setCustomers]);
-
-    const upsertCustomerProfile = useCallback((profile: CustomerProfile) => {
-        const existingMaster = customers.find(c => c.id === profile.id);
-        if (existingMaster) {
-            setCustomers(prev => prev.map(c => c.id === profile.id ? {
-                ...c,
-                creditLimit: profile.creditLimit,
-                customPrices: profile.customPrices,
-                notes: profile.notes ?? c.notes,
-                updatedAt: new Date().toISOString(),
-            } : c));
-        } else {
-            setCustomerProfiles(prev => {
-                const idx = prev.findIndex(p => p.id === profile.id);
-                if (idx >= 0) {
-                    const updated = [...prev];
-                    updated[idx] = profile;
-                    return updated;
-                }
-                return [...prev, profile];
-            });
-        }
-        addToast('Customer profile saved!', 'success');
-    }, [customers, setCustomers, setCustomerProfiles, addToast]);
 
     const getCustomerProfile = useCallback((id: string): CustomerProfile | undefined => {
         const master = customers.find(c => c.id === id);
@@ -192,13 +195,13 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
         productTypes, addProductType, updateProductType, deleteProductType,
         suppliers, addSupplier, updateSupplier, deleteSupplier,
         customers, addCustomer, ensureCustomer, updateCustomer, deleteCustomer, getCustomerById, customerRecords, replaceCustomers,
-        customerProfiles, upsertCustomerProfile, getCustomerProfile,
+        customerProfiles, getCustomerProfile,
     }), [
         isLoading,
         productTypes, addProductType, updateProductType, deleteProductType,
         suppliers, addSupplier, updateSupplier, deleteSupplier,
         customers, addCustomer, ensureCustomer, updateCustomer, deleteCustomer, getCustomerById, customerRecords, replaceCustomers,
-        customerProfiles, upsertCustomerProfile, getCustomerProfile,
+        customerProfiles, getCustomerProfile,
     ]);
 
     return (

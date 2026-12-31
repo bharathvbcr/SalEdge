@@ -229,7 +229,7 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
         });
     };
 
-    const handleImport = () => {
+    const handleImport = async () => {
         if (importable.length === 0) {
             addToast(
                 skipDuplicates && duplicates.length > 0
@@ -239,8 +239,10 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
             );
             return;
         }
-        importPurchases(importable);
-        onClose();
+        const count = await importPurchases(importable);
+        if (count > 0) {
+            onClose();
+        }
     };
 
     const handleDownloadFailedRows = () => {

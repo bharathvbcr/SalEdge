@@ -1,4 +1,4 @@
-import { ServiceJob } from '../types.ts';
+import { ServiceJob } from '../types.js';
 
 export type DeliveryGuardResult =
     | { allowed: true; reason: 'ready' }

@@ -23,6 +23,7 @@ import {
 import { generateRmaClaimPdf } from '../../utils/warrantyClaimPdf.ts';
 import { requestProRataSalePrefill, requestViewReceipt } from '../../utils/pageActions.ts';
 import { requestOpenSale } from '../../utils/mobileSaleQueue.ts';
+import { useAsyncAction } from '../../hooks/useAsyncAction.ts';
 
 interface WarrantyClaimModalProps {
     warrantyLog: WarrantyLog;
@@ -39,6 +40,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
     onNavigate,
     onOpenExistingClaim,
 }) => {
+    const { busy, run } = useAsyncAction();
     const {
         inventory,
         transactions,
@@ -184,7 +186,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
               }
             : undefined;
 
-    const ensureClaimSaved = (): WarrantyClaim | null => {
+    const ensureClaimSaved = async (): Promise<WarrantyClaim | null> => {
         if (activeClaim) {
             const updated: WarrantyClaim = {
                 ...activeClaim,
@@ -201,12 +203,13 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
                 proRata: buildProRataPayload(),
                 notes: notes.trim() || undefined,
             };
-            updateWarrantyClaim(updated);
-            setActiveClaim(updated);
-            return updated;
+            const result = await updateWarrantyClaim(updated);
+            if (!result.ok) return null;
+            setActiveClaim(result.claim);
+            return result.claim;
         }
 
-        const created = createWarrantyClaim({
+        const created = await createWarrantyClaim({
             warrantyLogId: warrantyLog.id,
             claimType,
             status,
@@ -226,18 +229,18 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         return created.claim;
     };
 
-    const handleSave = () => {
-        const saved = ensureClaimSaved();
+    const handleSave = () => run(async () => {
+        const saved = await ensureClaimSaved();
         if (saved) onClose();
-    };
+    });
 
-    const handleCounterSwap = () => {
+    const handleCounterSwap = () => run(async () => {
         if (!selectedReplacementId) return;
-        const saved = ensureClaimSaved();
+        const saved = await ensureClaimSaved();
         if (!saved) return;
 
-        const result = executeCounterSwap({
-            claim: saved,
+        const result = await executeCounterSwap({
+            claimId: saved.id,
             replacementInventoryId: selectedReplacementId,
             overrideExpiry: isAdmin && overrideExpiryEnabled
                 ? {
@@ -250,10 +253,10 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
             setActiveClaim(result.claim);
             setStatus(result.claim.status);
         }
-    };
+    });
 
-    const handleLaunchProRataSale = () => {
-        const saved = ensureClaimSaved();
+    const handleLaunchProRataSale = () => run(async () => {
+        const saved = await ensureClaimSaved();
         if (!saved) return;
 
         const chosenInv = inventory.find(i => i.id === selectedReplacementId && i.stock > 0);
@@ -274,10 +277,10 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         requestOpenSale();
         onClose();
         onNavigate?.('Sales');
-    };
+    });
 
-    const handleCreateBenchTestJob = () => {
-        const job = addServiceJob({
+    const handleCreateBenchTestJob = () => run(async () => {
+        const job = await addServiceJob({
             customerName: warrantyLog.customerName,
             customerPhone: warrantyLog.customerPhone,
             vehicleDetails: [warrantyLog.vehicleModel, warrantyLog.vehicleNumber].filter(Boolean).join(' ') || warrantyLog.productName,
@@ -296,19 +299,19 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         if (!job) return;
         setLinkedServiceJobId(job.id);
         if (!activeClaim) setStatus('Testing');
-    };
+    });
 
-    const handleDownloadPdf = () => {
-        const saved = activeClaim ?? ensureClaimSaved();
+    const handleDownloadPdf = () => run(async () => {
+        const saved = activeClaim ?? await ensureClaimSaved();
         if (!saved || !activeFirm) return;
         const linkedJob = saved.linkedServiceJobId
             ? serviceJobs.find(j => j.id === saved.linkedServiceJobId)
             : undefined;
         generateRmaClaimPdf(saved, warrantyLog, activeFirm, linkedJob);
         const stamped = { ...saved, claimDocumentGeneratedAt: new Date().toISOString() };
-        updateWarrantyClaim(stamped);
-        setActiveClaim(stamped);
-    };
+        const result = await updateWarrantyClaim(stamped);
+        if (result.ok) setActiveClaim(result.claim);
+    });
 
     const isSwapped = Boolean(activeClaim?.replacementSerialNumber || activeClaim?.proRata?.transactionId);
 
@@ -495,7 +498,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
                                 )}
                                 <button
                                     type="button"
-                                    disabled={!selectedReplacementId || !duplicateCheck.allowed}
+                                    disabled={busy || (!selectedReplacementId || !duplicateCheck.allowed)}
                                     onClick={handleCounterSwap}
                                     className="btn-primary w-full md:w-auto disabled:opacity-50"
                                 >
@@ -636,7 +639,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
                                     </select>
                                     <button
                                         type="button"
-                                        disabled={!duplicateCheck.allowed || !onNavigate}
+                                        disabled={busy || (!duplicateCheck.allowed || !onNavigate)}
                                         onClick={handleLaunchProRataSale}
                                         className="btn-primary disabled:opacity-50"
                                     >
@@ -654,6 +657,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
                         <h3 className="text-sm font-bold text-text-primary">Bench Testing / Loaner Service Job (Optional)</h3>
                         <button
                             type="button"
+                            disabled={busy}
                             onClick={handleCreateBenchTestJob}
                             className="btn-secondary btn-sm"
                         >
@@ -769,7 +773,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
             <ModalFooter>
                 <button
                     type="button"
-                    disabled={!duplicateCheck.allowed && !activeClaim}
+                    disabled={busy || (!duplicateCheck.allowed && !activeClaim)}
                     onClick={handleDownloadPdf}
                     className="btn-secondary disabled:opacity-50"
                 >
@@ -779,7 +783,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
                     <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
                     <button
                         type="button"
-                        disabled={!duplicateCheck.allowed && !activeClaim}
+                        disabled={busy || (!duplicateCheck.allowed && !activeClaim)}
                         onClick={handleSave}
                         className="btn-primary disabled:opacity-50"
                     >

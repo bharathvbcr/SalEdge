@@ -2,11 +2,17 @@ import fs from 'fs';
 import path from 'path';
 import { Request, Response } from 'express';
 import { getDefaultDb, type DbStore } from '../db.js';
+import { CLOSE_COLLECTION_TYPES } from '../ledgerStore.js';
+import { STAFF_READABLE_KEYS, sanitizeConfigForStaff } from '../staffAccess.js';
+import { PeriodLockedError, assertPeriodOpen, periodLockedBody } from '../services/periodLocks.js';
+import { broadcastDataReset, broadcastDataVersions, broadcastPeriodCloses } from './events.js';
 import { stripConfigSecrets } from '../security/configSecrets.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import { mapDataKeysToCacheDomains } from '../services/ai/ragChunks.js';
 import { semanticLayerInvalidate, type SemanticInvalidateRequest } from '../services/ai/semanticLayerClient.js';
 import { getActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
+import { resolveFirmNumbering, validateInvoiceNumberingSettings } from '../../utils/invoiceNumbering.js';
+import type { EntityPatchOp, PatchDataOptions } from '../../utils/dataPatchTypes.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 
 type SemanticInvalidateHook = (req: SemanticInvalidateRequest) => Promise<unknown>;
@@ -39,6 +45,13 @@ export function triggerSemanticCacheInvalidation(keys: string[] | 'ALL'): void {
     });
 }
 
+/** Tells connected devices and the AI cache about a committed write. Every route that changes books calls it. */
+export function announceWrite(versions: Record<string, number>): void {
+    broadcastDataVersions(versions);
+    triggerSemanticCacheInvalidation(Object.keys(versions));
+}
+
+/** Collections of the active books. Period closes live in their own table, behind /api/closes. */
 export const ALLOWED_KEYS = new Set([
     'inventory',
     'scrapInventory',
@@ -52,9 +65,6 @@ export const ALLOWED_KEYS = new Set([
     'purchases',
     'purchaseInvoiceQueue',
     'paymentVouchers',
-    'dailyCloses',
-    'monthlyCloses',
-    'yearlyCloses',
     'heldBills',
     'productTypes',
     'suppliers',
@@ -65,6 +75,42 @@ export const ALLOWED_KEYS = new Set([
     'notificationSyncKey',
     'reminderLogs',
 ]);
+
+/** What a backup, import or snapshot may contain. */
+const IMPORTABLE_KEYS = new Set([...ALLOWED_KEYS, ...Object.keys(CLOSE_COLLECTION_TYPES)]);
+
+const NON_PATCHABLE_KEYS = new Set(['config', 'notificationSyncKey']);
+
+/** Bills are recorded by /api/checkout; patching may only attach e-invoice / e-way bill results. */
+const PATCHABLE_TRANSACTION_FIELDS = new Set([
+    'id', 'eInvoiceIrn', 'eInvoiceAckNo', 'eInvoiceAckDate', 'eInvoiceStatus',
+    'eInvoiceCancelReason', 'eInvoiceCancelRemarks', 'eInvoiceCancelledAt',
+    'eWayBillNo', 'eWayBillDate', 'eWayBillStatus',
+    'eWayBillCancelReason', 'eWayBillCancelRemarks', 'eWayBillCancelledAt',
+]);
+
+function isAllowedTransactionPatch(op: EntityPatchOp): boolean {
+    return op.op === 'upsert'
+        && op.merge === true
+        && op.precondition?.exists === true
+        && Object.keys(op.value).every(field => PATCHABLE_TRANSACTION_FIELDS.has(field));
+}
+
+function isValidPatchOp(op: unknown): op is EntityPatchOp {
+    if (!op || typeof op !== 'object' || Array.isArray(op)) return false;
+    const rec = op as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id.trim()) return false;
+    if (rec.op === 'upsert') {
+        return rec.value !== null && typeof rec.value === 'object' && !Array.isArray(rec.value);
+    }
+    if (rec.op === 'delete') {
+        return true;
+    }
+    if (rec.op === 'delta') {
+        return typeof rec.field === 'string' && rec.field.length > 0 && typeof rec.delta === 'number' && Number.isFinite(rec.delta);
+    }
+    return false;
+}
 
 function sanitizeDataValue(key: string, value: unknown): unknown {
     return key === 'config' ? stripConfigSecrets(value) : value;
@@ -84,14 +130,24 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         }
     }
 
-    function getAllDataHandler(_req: Request, res: Response): void {
+    function getAllDataHandler(req: Request, res: Response): void {
         // Bulk boot payload: collections plus their OCC versions and workspace under
-        // reserved keys (imports whitelist ALLOWED_KEYS, so neither is ever persisted).
+        // reserved keys (imports whitelist their keys, so neither is ever persisted).
         const allData = db.getAllData();
+        const allVersions = db.getAllDataVersions();
         if ('config' in allData) {
             allData.config = stripConfigSecrets(allData.config);
         }
-        res.json({ ...allData, __versions: db.getAllDataVersions(), __workspace: db.getActiveWorkspace() });
+        if (req.user?.role === 'admin') {
+            res.json({ ...allData, __versions: allVersions, __workspace: db.getActiveWorkspace() });
+            return;
+        }
+
+        const readable = Object.entries(allData)
+            .filter(([key]) => STAFF_READABLE_KEYS.has(key))
+            .map(([key, value]) => [key, key === 'config' ? sanitizeConfigForStaff(value) : value]);
+        const versions = Object.fromEntries(Object.entries(allVersions).filter(([key]) => STAFF_READABLE_KEYS.has(key)));
+        res.json({ ...Object.fromEntries(readable), __versions: versions, __workspace: db.getActiveWorkspace() });
     }
 
     function getDataHandler(req: Request, res: Response): void {
@@ -100,12 +156,19 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             res.status(400).json({ error: 'Invalid data key' });
             return;
         }
+        const isAdmin = req.user?.role === 'admin';
+        if (!isAdmin && !STAFF_READABLE_KEYS.has(key)) {
+            res.status(403).json({ error: 'Admin access required' });
+            return;
+        }
         const envelope = db.getData(key);
         if (!envelope) {
             res.status(404).json({ error: 'Key not found' });
             return;
         }
-        res.json({ data: sanitizeDataValue(key, envelope.value), version: envelope.version, workspace: db.getActiveWorkspace() });
+        const value = sanitizeDataValue(key, envelope.value);
+        const data = key === 'config' && !isAdmin ? sanitizeConfigForStaff(value) : value;
+        res.json({ data, version: envelope.version, workspace: db.getActiveWorkspace() });
     }
 
     function putDataHandler(req: Request, res: Response): void {
@@ -118,6 +181,47 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         const body = req.body as { value?: unknown; version?: number; data?: unknown };
         const rawValue = body.value !== undefined ? body.value : body;
         const value = sanitizeDataValue(key, rawValue);
+
+        // Validate GST Rule 46 invoice numbering whenever config is persisted, and
+        // record an immutable audit trail entry for any firm numbering changes.
+        const changedNumberingFirms: Array<{ firmId: string; firmName: string; summary: string }> = [];
+        if (key === 'config' && value && typeof value === 'object') {
+            const nextConfig = value as Partial<AppConfig>;
+            const prevConfig = db.getData<AppConfig>('config')?.value;
+            const nextFirms: Firm[] = Array.isArray(nextConfig.firms) ? nextConfig.firms : [];
+
+            for (const firm of nextFirms) {
+                if (!firm?.financials?.invoiceNumbering) continue;
+                const validation = validateInvoiceNumberingSettings(firm.financials.invoiceNumbering);
+                if (!validation.valid) {
+                    res.status(400).json({
+                        error: `Invalid invoice numbering for ${firm.shopDetails?.name || firm.id}: ${validation.errors[0]}`,
+                        details: validation.errors,
+                    });
+                    return;
+                }
+
+                const prevFirm = prevConfig?.firms?.find(f => f.id === firm.id);
+                const prevMerged = resolveFirmNumbering(prevFirm, firm.id);
+                const nextMerged = resolveFirmNumbering(firm);
+                if (JSON.stringify(prevMerged) !== JSON.stringify(nextMerged)) {
+                    changedNumberingFirms.push({
+                        firmId: firm.id,
+                        firmName: firm.shopDetails?.name || firm.id,
+                        summary: `FY=${nextMerged.fyFormat}, sep="${nextMerged.separator}", TI=${validation.previews.taxInvoice}, BOS=${validation.previews.billOfSupply}, CN=${validation.previews.creditNote}, QTN=${validation.previews.quotation}`,
+                    });
+                }
+            }
+        }
+
+        try {
+            assertPeriodOpen(db, key, db.getData(key)?.value, value);
+        } catch (err) {
+            if (!(err instanceof PeriodLockedError)) throw err;
+            const current = db.getData(key);
+            res.status(423).json({ ...periodLockedBody(err), version: current?.version, data: current?.value });
+            return;
+        }
 
         if (key === 'transactions' && Array.isArray(value)) {
             const existingEnvelope = db.getData('transactions');
@@ -203,8 +307,72 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             details: `${result.version === 1 ? 'Created' : 'Updated'} collection ${key} (v${result.version})`,
         });
 
-        triggerSemanticCacheInvalidation([key]);
+        for (const change of changedNumberingFirms) {
+            db.appendAuditLog({
+                userId: req.user?.userId,
+                username: req.user?.username ?? 'unknown',
+                role: req.user?.role ?? 'admin',
+                action: 'UPDATE',
+                entityType: 'Config',
+                entityId: change.firmId,
+                details: `Updated invoice numbering for ${change.firmName}: ${change.summary}`,
+            });
+        }
+
+        announceWrite({ [key]: result.version });
         res.json({ ok: true, version: result.version });
+    }
+
+    function patchDataHandler(req: Request, res: Response): void {
+        const { key } = req.params;
+        if (!ALLOWED_KEYS.has(key)) {
+            res.status(400).json({ error: 'Invalid data key' });
+            return;
+        }
+        if (NON_PATCHABLE_KEYS.has(key)) {
+            res.status(400).json({ error: `Key "${key}" does not support entity-level patching` });
+            return;
+        }
+
+        const body = req.body as { operations?: unknown; options?: PatchDataOptions };
+        if (!body || typeof body !== 'object' || !Array.isArray(body.operations) || body.operations.length === 0) {
+            res.status(400).json({ error: 'Patch request requires a non-empty operations array' });
+            return;
+        }
+
+        for (const op of body.operations) {
+            if (!isValidPatchOp(op)) {
+                res.status(400).json({ error: 'Invalid patch operation in operations array' });
+                return;
+            }
+            if (key === 'transactions' && !isAllowedTransactionPatch(op)) {
+                res.status(400).json({ error: 'Only e-invoice and e-way bill details can be patched on a transaction. Use /api/checkout to edit a bill.' });
+                return;
+            }
+        }
+
+        try {
+            const result = db.patchDataCollection(
+                key,
+                body.operations as EntityPatchOp[],
+                body.options,
+                (previous, next) => assertPeriodOpen(db, key, previous, next),
+            );
+            if (!result.ok) {
+                res.status(409).json(result);
+                return;
+            }
+            announceWrite({ [key]: result.version });
+            res.json(result);
+        } catch (err) {
+            if (err instanceof PeriodLockedError) {
+                const current = db.getData(key);
+                res.status(423).json({ ...periodLockedBody(err), version: current?.version, data: current?.value });
+                return;
+            }
+            console.error(`[patch:${key}] failed:`, err instanceof Error ? err.message : err);
+            res.status(400).json({ error: err instanceof Error ? err.message : 'Patch failed' });
+        }
     }
 
     function bulkImportHandler(req: Request, res: Response): void {
@@ -220,13 +388,17 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         }
 
         const filtered: Record<string, unknown> = {};
+        const closes: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(data)) {
             if (ALLOWED_KEYS.has(key)) {
                 filtered[key] = sanitizeDataValue(key, value);
+            } else if (key in CLOSE_COLLECTION_TYPES && Array.isArray(value)) {
+                closes[key] = value;
             }
         }
+        const importedKeys = [...Object.keys(filtered), ...Object.keys(closes)];
 
-        if (Object.keys(filtered).length === 0) {
+        if (importedKeys.length === 0) {
             res.status(400).json({ error: 'No valid data keys in import' });
             return;
         }
@@ -274,7 +446,11 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         // Safety net: snapshot current books before overwriting anything.
         const snapshotKey = db.createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
-        const result = db.setBulkDataStrict(filtered, expectedVersions);
+        const result = db.runImmediateTransaction(() => {
+            const written = db.setBulkDataStrict(filtered, expectedVersions);
+            if (written.ok && Object.keys(closes).length > 0) db.replacePeriodCloseCollections(closes);
+            return written;
+        });
         if (result.ok === false) {
             res.status(409).json({
                 error: 'Data was modified by another user. Please refresh and retry the import.',
@@ -284,7 +460,8 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             return;
         }
 
-        triggerSemanticCacheInvalidation(Object.keys(filtered));
+        announceWrite(result.versions);
+        broadcastPeriodCloses();
         markProvisionedIfConfigured();
         const workspace = db.getActiveWorkspace();
 
@@ -294,11 +471,11 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             role: req.user?.role ?? 'system',
             action: 'DATA_IMPORT',
             entityType: 'AppData',
-            entityId: Object.keys(filtered).join(','),
-            details: `Imported ${Object.keys(filtered).length} collection(s) into ${workspace}; prior state saved to ${snapshotKey}`,
+            entityId: importedKeys.join(','),
+            details: `Imported ${importedKeys.length} collection(s) into ${workspace}; prior state saved to ${snapshotKey}`,
         });
 
-        res.json({ ok: true, workspace, imported: Object.keys(filtered), versions: result.versions, snapshotKey });
+        res.json({ ok: true, workspace, imported: importedKeys, versions: result.versions, snapshotKey });
     }
 
     function resetDataHandler(req: Request, res: Response): void {
@@ -325,8 +502,9 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             action: 'DATA_RESET',
             entityType: 'AppData',
             entityId: workspace,
-            details: `All ${workspace} collections cleared; prior state saved to ${snapshotKey}`,
+            details: `All ${workspace} collections and period closes cleared; prior state saved to ${snapshotKey}`,
         });
+        broadcastDataReset(workspace);
 
         res.json({ ok: true, workspace, snapshotKey, status: db.getWorkspaceMeta() });
     }
@@ -342,7 +520,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
     function restoreSnapshotHandler(req: Request, res: Response): void {
         const key = req.params.key;
         const actor = req.user?.username ?? 'unknown';
-        const result = db.restoreDataSnapshot(key, ALLOWED_KEYS, actor);
+        const result = db.restoreDataSnapshot(key, IMPORTABLE_KEYS, actor);
         if (result.ok === false) {
             res.status(result.status).json({ error: result.error });
             return;
@@ -361,6 +539,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             entityId: key,
             details: `Restored ${result.restoredCollections.length} collection(s) from ${key}; prior state saved to ${result.safetySnapshotKey}`,
         });
+        broadcastDataReset(db.getActiveWorkspace());
 
         res.json(result);
     }
@@ -464,6 +643,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         getAllDataHandler,
         getDataHandler,
         putDataHandler,
+        patchDataHandler,
         bulkImportHandler,
         resetDataHandler,
         createBackupHandler,

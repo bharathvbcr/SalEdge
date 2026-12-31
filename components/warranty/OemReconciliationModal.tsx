@@ -4,6 +4,7 @@ import { useAppData } from '../../context/AppDataContext.tsx';
 import { useMasterData } from '../../context/MasterDataContext.tsx';
 import { useConfig } from '../../context/ConfigContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from '../Modal.tsx';
+import { useAsyncAction } from '../../hooks/useAsyncAction.ts';
 
 interface OemReconciliationModalProps {
     claim: WarrantyClaim;
@@ -13,6 +14,7 @@ interface OemReconciliationModalProps {
 type SettlementTab = 'stock' | 'credit' | 'reject';
 
 export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ claim, onClose }) => {
+    const { busy, run } = useAsyncAction();
     const { inventory, reconcileOemReplacementStock, reconcileOemCreditNote, updateWarrantyClaim } = useAppData();
     const { productTypes, suppliers } = useMasterData();
     const { config, defaultFirm } = useConfig();
@@ -50,10 +52,10 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
     const [creditAmount, setCreditAmount] = useState<number>(originalInv?.purchasePrice ?? 0);
     const [creditMethod, setCreditMethod] = useState<PaymentVoucher['method']>('Bank Transfer');
 
-    const handleSubmit = () => {
+    const handleSubmit = () => run(async () => {
         const isoReceived = (receivedDate ? new Date(receivedDate) : new Date()).toISOString();
         if (tab === 'stock') {
-            const res = reconcileOemReplacementStock({
+            const res = await reconcileOemReplacementStock({
                 claimId: claim.id,
                 incomingSerialNumber: incomingSerial,
                 productTypeId,
@@ -66,7 +68,7 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
             });
             if (res.ok) onClose();
         } else if (tab === 'credit') {
-            const res = reconcileOemCreditNote({
+            const res = await reconcileOemCreditNote({
                 claimId: claim.id,
                 amount: creditAmount,
                 creditNoteNumber,
@@ -79,16 +81,16 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
             });
             if (res.ok) onClose();
         } else {
-            updateWarrantyClaim({
+            const res = await updateWarrantyClaim({
                 ...claim,
                 status: 'OEM Rejected',
                 approvalOutcome: 'Rejected',
                 receivedDate: isoReceived,
                 oemRemarks: oemRemarks.trim() || 'Rejected by OEM',
             });
-            onClose();
+            if (res.ok) onClose();
         }
-    };
+    });
 
     return (
         <Modal onClose={onClose} size="lg" ariaLabel={`Reconcile OEM Claim ${claim.id}`}>
@@ -245,6 +247,7 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
                 <button
                     type="button"
                     disabled={
+                        busy ||
                         (tab === 'stock' && (!incomingSerial.trim() || !productTypeId)) ||
                         (tab === 'credit' && (!(creditAmount > 0) || !supplierName.trim()))
                     }

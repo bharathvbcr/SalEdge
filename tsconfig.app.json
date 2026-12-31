@@ -67,7 +67,22 @@
     "utils/customerMigration.ts",
     "utils/openingBalance.ts",
     "utils/partyLedger.ts",
-    "utils/accountingExports.ts"
+    "utils/accountingExports.ts",
+    "utils/dataPatchTypes.ts",
+    "utils/invoiceNumbering.ts",
+    "utils/sharedInventory.ts",
+    "utils/warrantyDates.ts",
+    "utils/domainCommands.ts",
+    "utils/inventoryMutations.ts",
+    "utils/quotationLifecycle.ts",
+    "utils/serviceDelivery.ts",
+    "utils/warrantyClaims.ts",
+    "utils/warrantyLookup.ts",
+    "utils/reminderLogs.ts",
+    "utils/serviceJobGuards.ts",
+    "utils/periodLocks.ts",
+    "utils/saleDraft.ts",
+    "utils/auditRestore.ts"
   ],
   "references": [
     { "path": "./tsconfig.shared.json" }

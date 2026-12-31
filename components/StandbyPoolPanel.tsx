@@ -12,6 +12,7 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { isStandbyLoanerOverdue } from '../utils/standbyPool.ts';
+import { useAsyncAction } from '../hooks/useAsyncAction.ts';
 
 interface StandbyPoolPanelProps {
     onOpenJob?: (job: ServiceJob) => void;
@@ -54,6 +55,7 @@ const EMPTY_FORM: UnitFormState = {
 };
 
 export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob }) => {
+    const { busy, run } = useAsyncAction();
     const {
         standbyBatteries,
         serviceJobs,
@@ -125,12 +127,15 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
         setIsFormOpen(true);
     };
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!form.serialNumber.trim() || !form.label.trim()) return;
+        await run(saveUnit);
+    };
 
+    const saveUnit = async () => {
         if (editingUnit) {
-            const ok = updateStandbyBattery(editingUnit.id, {
+            const ok = await updateStandbyBattery(editingUnit.id, {
                 serialNumber: form.serialNumber,
                 label: form.label,
                 capacity: form.capacity,
@@ -142,7 +147,7 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
             });
             if (ok) setIsFormOpen(false);
         } else {
-            const ok = addStandbyBattery({
+            const ok = await addStandbyBattery({
                 serialNumber: form.serialNumber,
                 label: form.label,
                 capacity: form.capacity,
@@ -442,7 +447,7 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
                         <ModalFooter>
                             <div className="flex gap-3 ml-auto">
                                 <button type="button" onClick={() => setIsFormOpen(false)} className="btn-secondary">Cancel</button>
-                                <button type="submit" className="btn-primary">
+                                <button type="submit" className="btn-primary" disabled={busy}>
                                     {editingUnit ? 'Save Changes' : 'Add to Pool'}
                                 </button>
                             </div>

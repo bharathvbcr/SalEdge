@@ -147,8 +147,8 @@ describe('executeAiAction disambiguation and navigation metadata', () => {
                 makeTransaction({ id: 'tx-1', customerName: 'Vikram Singh', customerPhone: '9111111111' }),
                 makeTransaction({ id: 'tx-2', customerName: 'Vikram Patel', customerPhone: '9222222222' }),
             ],
-            addExpense: e => writtenExpenses.push(e),
-            addPaymentVoucher: v => writtenVouchers.push(v),
+            addExpense: e => { writtenExpenses.push(e); },
+            addPaymentVoucher: v => { writtenVouchers.push(v); },
         };
 
         const blocked = executeAiAction(

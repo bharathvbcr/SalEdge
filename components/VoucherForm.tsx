@@ -15,7 +15,8 @@ import type { VoucherFormPrefill } from '../utils/pageActions.ts';
 export const VoucherForm: React.FC<{
     type: 'Receipt' | 'Payment';
     initialData?: VoucherFormPrefill;
-    onSave: (voucher: Omit<PaymentVoucher, 'id'>) => void;
+    /** Returns false when the voucher was rejected, which keeps the form open. */
+    onSave: (voucher: Omit<PaymentVoucher, 'id'>) => boolean;
     onClose: () => void;
 }> = ({ type, initialData, onSave, onClose }) => {
     const { suppliers, customers } = useMasterData();
@@ -117,7 +118,7 @@ export const VoucherForm: React.FC<{
     }, []);
 
     const onValid = (values: VoucherFormValues) => {
-        onSave({
+        const saved = onSave({
             date: values.date,
             firmId: values.firmId,
             partyType: values.partyType as NonNullable<PaymentVoucher['partyType']>,
@@ -129,7 +130,7 @@ export const VoucherForm: React.FC<{
             referenceNumber: values.referenceNumber.trim(),
             notes: values.notes.trim(),
         });
-        onClose();
+        if (saved) onClose();
     };
 
     const onInvalid = (fieldErrors: typeof errors) => {

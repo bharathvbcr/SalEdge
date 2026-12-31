@@ -9,9 +9,10 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { inferSaleCategoryFromProduct, getCategorySectionLabels } from '../utils/saleCategory.ts';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, wouldExceedCreditLimit, makeCustomerId } from '../utils/customerPricing.ts';
-import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
+import { api } from '../utils/api.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
-import { isSerialTrackedItem, validateUniqueCartSerials } from '../utils/serialNumbers.ts';
+import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
+import { validateInvoiceNumber } from '../utils/invoiceNumbering.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { clearSaleDraft, findHeldBillSerialConflicts, isValidHeldBill } from '../utils/saleDraft.ts';
 import { defaultValidUntilDate, isNonSaleTransaction } from '../utils/transactionStatus.ts';
@@ -63,9 +64,9 @@ interface SalesFormProps {
     heldBillToResume?: HeldBill | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => boolean;
-    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => boolean;
-    onConvertQuotation?: (quotation: Transaction, sale: Omit<Transaction, 'id'>) => boolean;
+    onAddSale: (sale: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => Promise<boolean>;
+    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => Promise<boolean>;
+    onConvertQuotation?: (quotation: Transaction, sale: Omit<Transaction, 'id'>) => Promise<boolean>;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
     onStepChange?: (step: WizardStep) => void;
@@ -181,6 +182,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         if (!customerName || !customerPhone) return undefined;
         return getCustomerProfile(makeCustomerId(customerName, customerPhone));
     }, [selectedCustomerId, customerName, customerPhone, getCustomerById, getCustomerProfile]);
+    const [isSaving, setIsSaving] = useState(false);
     const taxRegime: 'Regular' | 'Composition' = activeFirm?.financials.taxRegime ?? 'Regular';
     const [overallDiscount, setOverallDiscount] = useState({ type: 'percentage' as 'percentage' | 'fixed', value: 0 });
     const [finalPriceOverride, setFinalPriceOverride] = useState<number | null>(null);
@@ -697,22 +699,27 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         }
         const serialUnit = isSerialTrackedItem(itemToAdd);
         const price = getCustomPriceForProduct(customerProfile, itemToAdd.productTypeId) ?? itemToAdd.mrp;
-        setCart(prev => [...prev, {
-            itemId: itemToAdd.id, name: itemToAdd.fullName, quantity: 1, price,
-            purchasePrice: itemToAdd.purchasePrice, maxStock: serialUnit ? 1 : itemToAdd.stock,
-            serialNumbers: [matchedSerial || ''], isSerialUnit: serialUnit,
-            hsnCode: itemToAdd.productType?.hsnCode,
-            gstRate: getGstRateForHsn(itemToAdd.productType?.hsnCode),
-            guaranteePeriodMonths: itemToAdd.productType?.defaultGuaranteeMonths || 0,
-            warrantyPeriodMonths: itemToAdd.productType?.defaultWarrantyMonths || 0,
-            discount: { type: 'fixed', value: 0 },
-            specifications: {
-                capacity: itemToAdd.productType?.specifications?.capacity,
-                voltage: itemToAdd.productType?.specifications?.voltage,
-                technology: itemToAdd.productType?.specifications?.technology,
-                cRating: itemToAdd.productType?.specifications?.cRating,
-            }, notes: '',
-        }]);
+        setCart(prev => {
+            if (prev.some(c => c.itemId === itemToAdd.id && !c.isCustom && !c.isBuyback)) {
+                return prev;
+            }
+            return [...prev, {
+                itemId: itemToAdd.id, name: itemToAdd.fullName, quantity: 1, price,
+                purchasePrice: itemToAdd.purchasePrice, maxStock: serialUnit ? 1 : itemToAdd.stock,
+                serialNumbers: [matchedSerial || ''], isSerialUnit: serialUnit,
+                hsnCode: itemToAdd.productType?.hsnCode,
+                gstRate: getGstRateForHsn(itemToAdd.productType?.hsnCode),
+                guaranteePeriodMonths: itemToAdd.productType?.defaultGuaranteeMonths || 0,
+                warrantyPeriodMonths: itemToAdd.productType?.defaultWarrantyMonths || 0,
+                discount: { type: 'fixed', value: 0 },
+                specifications: {
+                    capacity: itemToAdd.productType?.specifications?.capacity,
+                    voltage: itemToAdd.productType?.specifications?.voltage,
+                    technology: itemToAdd.productType?.specifications?.technology,
+                    cRating: itemToAdd.productType?.specifications?.cRating,
+                }, notes: '',
+            }];
+        });
         const inferred = inferSaleCategoryFromProduct(itemToAdd.productType, config.preferences.saleCategories ?? []);
         if (inferred && !getValues('saleCategory')) setSaleCategory(inferred);
         setItemSearchQuery('');
@@ -726,24 +733,71 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [productTypes, cart, customerProfile, itemSearchQuery, config.preferences.saleCategories]);
 
+    const claimedQueueTokenRef = useRef<string | null>(null);
+    const claimFinalizedRef = useRef(false);
+
     useEffect(() => {
-        if (mobileQueueLoaded.current || transactionToEdit || transactionToReturn) return;
-        const queue = getSaleQueue();
-        if (queue.length === 0) return;
+        if (
+            mobileQueueLoaded.current ||
+            transactionToEdit ||
+            transactionToReturn ||
+            quotationToConvert ||
+            quotationToRevise ||
+            heldBillToResume ||
+            initialViewMode
+        ) return;
         mobileQueueLoaded.current = true;
-        // Queue items stamp the SHARED-inventory firm id, which matches no
-        // real firm — only honour ids that exist, else keep the default firm.
-        const queueFirmId = queue[0]?.firmId;
-        if (queueFirmId && config.firms.some(f => f.id === queueFirmId)) {
-            setSelectedFirmId(queueFirmId);
-        }
-        queue.forEach(q => {
-            const inv = inventory.find(i => i.id === q.inventoryItemId);
-            if (inv && inv.stock > 0) addInventoryToCart(inv, q.serialNumber ?? q.scannedCode);
-        });
-        clearSaleQueue();
-        setWizardStep(0);
-    }, [inventory, productTypes, transactionToEdit, transactionToReturn, addInventoryToCart]);
+        let cancelled = false;
+
+        // Deferred so that an immediately discarded mount never takes the claim.
+        const claimTimer = setTimeout(() => {
+            api.claimSaleQueue().then(result => {
+                if (!result.claimToken || result.items.length === 0) return;
+                if (cancelled) {
+                    void api.releaseSaleQueue(result.claimToken, { keepalive: true }).catch(() => {});
+                    return;
+                }
+                claimedQueueTokenRef.current = result.claimToken;
+                // Queue items stamp the SHARED-inventory firm id, which matches no
+                // real firm — only honour ids that exist, else keep the default firm.
+                const queueFirmId = result.items[0]?.firmId;
+                if (queueFirmId && config.firms.some(f => f.id === queueFirmId)) {
+                    setSelectedFirmId(queueFirmId);
+                }
+                result.items.forEach(q => {
+                    const inv = inventory.find(i => i.id === q.inventoryItemId);
+                    if (inv && inv.stock > 0) addInventoryToCart(inv, q.serialNumber ?? q.scannedCode);
+                });
+                setWizardStep(0);
+            }).catch(() => {
+                // Non-blocking: cashier can still add items manually if offline.
+            });
+        }, 0);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(claimTimer);
+            mobileQueueLoaded.current = false;
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transactionToEdit, transactionToReturn, initialViewMode]);
+
+    // Release claimed server queue items back to pending if the form closes
+    // or the tab unloads without saving the invoice.
+    useEffect(() => {
+        const releaseClaim = () => {
+            if (claimFinalizedRef.current) return;
+            const token = claimedQueueTokenRef.current;
+            if (!token) return;
+            claimedQueueTokenRef.current = null;
+            void api.releaseSaleQueue(token, { keepalive: true }).catch(() => {});
+        };
+        window.addEventListener('pagehide', releaseClaim);
+        return () => {
+            window.removeEventListener('pagehide', releaseClaim);
+            releaseClaim();
+        };
+    }, []);
 
     const handleBarcodeScan = useCallback((code: string) => {
         setShowScanModal(false);
@@ -959,6 +1013,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     };
 
     const handleSave = (saveAs: 'sale' | 'quotation') => {
+        if (isSaving) return;
         setShowValidation(true);
         if (cart.length === 0) {
             if (useWizard && wizardStep !== 0) setWizardStep(0);
@@ -968,6 +1023,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         if (!gstCompliance.valid) {
             addToast(gstCompliance.error || 'Transaction violates GST compliance rules.', 'error');
             return;
+        }
+
+        const trimmedInvoiceNo = invoiceNumber.trim();
+        const isQuotationConversion = transactionToEdit?.status === 'Quotation' && saveAs !== 'quotation';
+        if (trimmedInvoiceNo && !(isQuotationConversion && trimmedInvoiceNo === transactionToEdit?.invoiceNumber)) {
+            const invErr = validateInvoiceNumber(trimmedInvoiceNo);
+            if (invErr) {
+                addToast(invErr, 'warning');
+                return;
+            }
         }
 
         void rhfHandleSubmit(
@@ -1019,17 +1084,28 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         )();
     };
 
-    const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: Transaction['payments'], finalDue: number) => {
+    const executeSave = async (saveAs: 'sale' | 'quotation', finalPayments: Transaction['payments'], finalDue: number) => {
+        if (isSaving) return;
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
         const flipReturnSign = isReturn && total < 0;
         const chargeBreakdown = totals.additionalChargeBreakdown
             ? normalizeBreakdownForReturn(totals.additionalChargeBreakdown, flipReturnSign)
             : undefined;
+        const isQuotationConversion = Boolean(quotationToConvert) || (transactionToEdit?.status === 'Quotation' && finalStatus !== 'Quotation');
+        const trimmedManual = invoiceNumber.trim();
+        const conversionSourceInvoice = quotationToConvert?.invoiceNumber ?? transactionToEdit?.invoiceNumber;
+        const effectiveInvoiceNumber =
+            isQuotationConversion && trimmedManual === conversionSourceInvoice
+                ? undefined
+                : (trimmedManual || undefined);
+
         const saleData = {
-            firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
+            firmId: selectedFirmId,
+            invoiceNumber: effectiveInvoiceNumber,
             type: isReturn ? 'Return' as const : 'Sale' as const,
             originalTransactionId: transactionToReturn?.id ?? transactionToEdit?.originalTransactionId,
+            originalInvoiceNumber: transactionToReturn?.invoiceNumber ?? transactionToEdit?.originalInvoiceNumber,
             // A returned or edited invoice keeps whatever link it had.
             customerId: selectedCustomerId ?? (isReturnMode || transactionToEdit ? undefined : ensureCustomer({
                 name: customerName,
@@ -1101,18 +1177,34 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxBuckets: totals.taxBuckets ? normalizeTaxBucketsForReturn(totals.taxBuckets, flipReturnSign) : undefined,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
-        const saved = (quotationToConvert && onConvertQuotation)
-            ? onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>)
-            : transactionToEdit
-                ? onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
-                : onAddSale(saleData as Omit<Transaction, 'id'>, proRataClaimContext);
-        if (!saved) return;
-        clearSaleDraft();
-        if (activeHeldBillId) {
-            removeHeldBill(activeHeldBillId);
-        }
-        if (finalPayments.length > 0) {
-            saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+        setIsSaving(true);
+        // The parent unmounts this form on success, before this function resumes:
+        // hold on to the queue claim until the outcome is known.
+        claimFinalizedRef.current = true;
+        let saved = false;
+        try {
+            saved = (quotationToConvert && onConvertQuotation)
+                ? await onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>)
+                : transactionToEdit
+                    ? await onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
+                    : await onAddSale(saleData as Omit<Transaction, 'id'>, proRataClaimContext);
+            if (saved) {
+                clearSaleDraft();
+                if (activeHeldBillId) {
+                    removeHeldBill(activeHeldBillId);
+                }
+                if (finalPayments.length > 0) {
+                    saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
+                }
+            }
+        } finally {
+            const claimToken = claimedQueueTokenRef.current;
+            if (saved && claimToken) {
+                claimedQueueTokenRef.current = null;
+                void api.completeSaleQueue(claimToken).catch(() => {});
+            }
+            claimFinalizedRef.current = saved;
+            setIsSaving(false);
         }
     };
 
@@ -1394,16 +1486,17 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                                 <button type="button" onClick={() => goToStep((wizardStep + 1) as WizardStep)} className="btn-primary">Next</button>
                             ) : (
                                 <>
-                                    {!isReturnMode && <button type="button" onClick={() => handleSave('quotation')} className="btn-secondary border-brand-red text-brand-red">Save as Quotation</button>}
-                                    <button type="button" onClick={() => handleSave('sale')} className="btn-primary">Record Sale</button>
+                                    {!isReturnMode && <button type="button" disabled={isSaving} onClick={() => handleSave('quotation')} className="btn-secondary border-brand-red text-brand-red">Save as Quotation</button>}
+                                    <button type="button" disabled={isSaving} onClick={() => handleSave('sale')} className="btn-primary">Record Sale</button>
                                 </>
                             )}
                         </div>
                     ) : (
                         <div className="flex gap-3">
-                            {!isReturnMode && !isConvertMode && (
+                            {!isReturnMode && !isConvertMode && !(transactionToEdit && !isNonSaleTransaction(transactionToEdit)) && (
                                 <button
                                     type="button"
+                                    disabled={isSaving}
                                     onClick={() => handleSave('quotation')}
                                     className={isReviseMode ? 'btn-primary' : 'btn-secondary border-brand-red text-brand-red'}
                                 >
@@ -1411,7 +1504,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                                 </button>
                             )}
                             {!isReviseMode && (
-                                <button type="button" onClick={() => handleSave('sale')} className={isReturnMode ? 'btn-danger' : 'btn-primary'}>
+                                <button type="button" disabled={isSaving} onClick={() => handleSave('sale')} className={isReturnMode ? 'btn-danger' : 'btn-primary'}>
                                     {isReturnMode ? 'Process Return' : (isConvertMode ? 'Convert & Record Sale' : (transactionToEdit ? 'Update Sale' : 'Record Sale'))}
                                 </button>
                             )}

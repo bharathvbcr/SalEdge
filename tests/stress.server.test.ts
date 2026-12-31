@@ -275,11 +275,11 @@ describe('stress: adversarial payloads', () => {
     });
 });
 
-describe('stress: period-close persistence & allowlist', () => {
-    const periodCloseKeys = ['dailyCloses', 'monthlyCloses', 'yearlyCloses'] as const;
+describe('stress: collection persistence & allowlist', () => {
+    const freshKeys = ['standbyBatteries', 'warrantyClaims', 'reminderLogs'] as const;
 
     it('supports first-time 404, PUT/GET persistence, optimistic concurrency, and GET /api/data versions', async () => {
-        for (const key of periodCloseKeys) {
+        for (const key of freshKeys) {
             const initialGet = await req(`/api/data/${key}`);
             assert.equal(initialGet.status, 404, `${key} should return 404 before first write`);
 
@@ -325,38 +325,38 @@ describe('stress: period-close persistence & allowlist', () => {
         const allRes = await req('/api/data');
         assert.equal(allRes.status, 200);
         const allData = (await allRes.json()) as Record<string, unknown> & { __versions: Record<string, number> };
-        for (const key of periodCloseKeys) {
+        for (const key of freshKeys) {
             assert.ok(Array.isArray(allData[key]), `GET /api/data must include ${key}`);
             assert.equal((allData[key] as unknown[]).length, 2);
             assert.equal(allData.__versions[key], 2, `GET /api/data __versions must include ${key}`);
         }
     });
 
-    it('imports period-close keys via POST /api/data/import and still rejects unknown keys with 400', async () => {
+    it('imports collections via POST /api/data/import and still rejects unknown keys with 400', async () => {
         const importPayload = {
-            dailyCloses: [{ id: 'DC-import-1', date: '2026-03-31' }],
-            monthlyCloses: [{ id: 'MC-import-1', year: 2026, month: 3 }],
-            yearlyCloses: [{ id: 'YC-import-1', year: 2026 }],
+            standbyBatteries: [{ id: 'SBY-import-1' }],
+            warrantyClaims: [{ id: 'RMA-import-1' }],
+            reminderLogs: [{ id: 'REM-import-1' }],
             notARealKey: [{ evil: true }],
         };
 
         const importRes = await req('/api/data/import', {
             method: 'POST',
-            body: JSON.stringify({ ...importPayload, expectedVersions: { dailyCloses: 2, monthlyCloses: 2, yearlyCloses: 2 } }),
+            body: JSON.stringify({ ...importPayload, expectedVersions: { standbyBatteries: 2, warrantyClaims: 2, reminderLogs: 2 } }),
         });
         assert.equal(importRes.status, 200);
         const importJson = (await importRes.json()) as { ok: boolean; imported: string[] };
         assert.equal(importJson.ok, true);
-        assert.deepEqual([...importJson.imported].sort(), ['dailyCloses', 'monthlyCloses', 'yearlyCloses']);
+        assert.deepEqual([...importJson.imported].sort(), ['reminderLogs', 'standbyBatteries', 'warrantyClaims']);
 
         const allRes = await req('/api/data');
         assert.equal(allRes.status, 200);
         const allData = (await allRes.json()) as Record<string, unknown> & { __versions: Record<string, number> };
-        assert.deepEqual(allData.dailyCloses, importPayload.dailyCloses);
-        assert.deepEqual(allData.monthlyCloses, importPayload.monthlyCloses);
-        assert.deepEqual(allData.yearlyCloses, importPayload.yearlyCloses);
+        assert.deepEqual(allData.standbyBatteries, importPayload.standbyBatteries);
+        assert.deepEqual(allData.warrantyClaims, importPayload.warrantyClaims);
+        assert.deepEqual(allData.reminderLogs, importPayload.reminderLogs);
         assert.equal(allData.notARealKey, undefined);
-        for (const key of periodCloseKeys) {
+        for (const key of freshKeys) {
             assert.equal(allData.__versions[key], 3, `${key} version should increment after import`);
         }
 
@@ -549,11 +549,11 @@ describe('stress: durability under concurrent load', () => {
 
         // Staff reads of GET /api/data/config and GET /api/data must never contain geminiApiKey.
         const staffConfig = await fetch(`${BASE}/api/data/config`, { headers: staffHeaders }).then(r => r.json());
-        assert.equal(staffConfig.data.preferences.aiSettings.geminiApiKey, undefined);
+        assert.equal(staffConfig.data.preferences.aiSettings, undefined);
         assert.ok(!JSON.stringify(staffConfig).includes('leaked-put-key-999'));
 
         const staffAll = await fetch(`${BASE}/api/data`, { headers: staffHeaders }).then(r => r.json());
-        assert.equal(staffAll.config.preferences.aiSettings.geminiApiKey, undefined);
+        assert.equal(staffAll.config.preferences.aiSettings, undefined);
         assert.ok(!JSON.stringify(staffAll).includes('leaked-put-key-999'));
 
         // Bulk import also strips geminiApiKey from config.
@@ -575,11 +575,11 @@ describe('stress: durability under concurrent load', () => {
         assert.equal(importRes.status, 200);
 
         const staffConfigAfterImport = await fetch(`${BASE}/api/data/config`, { headers: staffHeaders }).then(r => r.json());
-        assert.equal(staffConfigAfterImport.data.preferences.aiSettings.geminiApiKey, undefined);
+        assert.equal(staffConfigAfterImport.data.preferences.aiSettings, undefined);
         assert.ok(!JSON.stringify(staffConfigAfterImport).includes('leaked-import-key-888'));
 
         const staffAllAfterImport = await fetch(`${BASE}/api/data`, { headers: staffHeaders }).then(r => r.json());
-        assert.equal(staffAllAfterImport.config.preferences.aiSettings.geminiApiKey, undefined);
+        assert.equal(staffAllAfterImport.config.preferences.aiSettings, undefined);
         assert.ok(!JSON.stringify(staffAllAfterImport).includes('leaked-import-key-888'));
     });
 

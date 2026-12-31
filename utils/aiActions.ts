@@ -41,8 +41,8 @@ export interface AiActionDeps {
     suppliers: Supplier[];
     customers?: CustomerMaster[];
     transactions: Transaction[];
-    addExpense: (expense: Omit<Expense, 'id'>) => void;
-    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => void;
+    addExpense: (expense: Omit<Expense, 'id'>) => boolean | void;
+    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => boolean | void;
 }
 
 function normalizeName(name: string): string {
@@ -235,13 +235,13 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
             return { ok: true, navigated: true };
 
         case 'add_expense':
-            addExpense({
+            if (addExpense({
                 date: toIsoDate(action.date),
                 category: action.category,
                 description: action.description,
                 amount: action.amount,
                 method: action.method || 'Cash',
-            });
+            }) === false) return { ok: false, message: 'The expense was not saved.' };
             return { ok: true, navigated: false };
 
         case 'add_payment_voucher': {
@@ -261,7 +261,7 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
                     message: `Could not find ${action.partyType.toLowerCase()} "${action.partyName}".`,
                 };
             }
-            addPaymentVoucher({
+            if (addPaymentVoucher({
                 date: toIsoDate(action.date),
                 type: action.voucherType,
                 firmId: defaultFirmId,
@@ -272,7 +272,7 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
                 method: action.method || 'Cash',
                 referenceNumber: action.referenceNumber,
                 notes: action.notes,
-            });
+            }) === false) return { ok: false, message: 'The voucher was not saved.' };
             return { ok: true, navigated: false };
         }
 

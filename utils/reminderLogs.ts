@@ -1,5 +1,5 @@
-import { Customer, ReminderLog, Transaction } from '../types.ts';
-import { computeTransactionBalanceDue } from './transactionStatus.ts';
+import { Customer, ReminderLog, Transaction } from '../types.js';
+import { computeTransactionBalanceDue } from './transactionStatus.js';
 
 export const MAX_REMINDER_LOGS = 2000;
 export const REMINDER_LOG_MAX_AGE_DAYS = 180;

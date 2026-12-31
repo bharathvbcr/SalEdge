@@ -15,15 +15,18 @@ import {
 } from '../utils/standbyPool.ts';
 import { FormField } from './FormField.tsx';
 import { ServiceJobValidationErrors, validateServiceJobEdit } from '../utils/serviceJobValidation.ts';
+import { useAsyncAction } from '../hooks/useAsyncAction.ts';
 
 interface ServiceJobDetailModalProps {
     job: ServiceJob;
     onClose: () => void;
-    onUpdate: (updatedJob: ServiceJob) => void;
+    /** Resolves to false when the server rejected the change. */
+    onUpdate: (updatedJob: ServiceJob) => Promise<boolean>;
     onPrintReceipt?: (job: ServiceJob) => void;
 }
 
 export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ job, onClose, onUpdate, onPrintReceipt }) => {
+    const { busy, run } = useAsyncAction();
     const { defaultFirm, config } = useConfig();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
     const { transactions, warrantyLogs, warrantyClaims, standbyBatteries, serviceJobs, assignStandbyToJob, settleStandbyReturn } = useAppData();
@@ -100,7 +103,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
         }));
     };
 
-    const handleSave = () => {
+    const handleSave = () => run(async () => {
         const validation = validateServiceJobEdit({
             customerName: formData.customerName,
             customerPhone: formData.customerPhone,
@@ -128,9 +131,9 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                 ? String(updatedJob.chargeAmount)
                 : ''
         );
-        onUpdate(updatedJob);
+        if (!(await onUpdate(updatedJob))) return;
         if (!updatedJob.standbyLoaner && assignStandbyId && updatedJob.status !== ServiceJobStatus.DELIVERED) {
-            const assigned = assignStandbyToJob(updatedJob, {
+            const assigned = await assignStandbyToJob(updatedJob.id, {
                 standbyBatteryId: assignStandbyId,
                 expectedReturnDate: assignExpectedReturn,
                 depositAmount: Math.max(0, Number(assignDeposit) || 0),
@@ -143,15 +146,15 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
             }
         }
         setIsEditing(false);
-    };
+    });
 
-    const handleStandbyReturnConfirm = (input: StandbyReturnInput) => {
-        const updated = settleStandbyReturn(input);
+    const handleStandbyReturnConfirm = (input: StandbyReturnInput) => run(async () => {
+        const updated = await settleStandbyReturn(input);
         if (updated) {
             setFormData(prev => ({ ...prev, loanerStatus: updated.loanerStatus, standbyLoaner: updated.standbyLoaner }));
             setIsReturnModalOpen(false);
         }
-    };
+    });
 
     const handleGenerateClaimPdf = () => {
         const firm = config.firms.find(f => f.id === config.preferences.defaultFirmId) || config.firms[0];
@@ -165,7 +168,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
             },
         };
         setFormData(stamped);
-        onUpdate(stamped);
+        void onUpdate(stamped);
     };
 
     const customerWarrantyLogs = warrantyLogs.filter(
@@ -643,7 +646,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                     <div className="flex gap-3 ml-auto">
                         <button type="button" onClick={onClose} className="btn-secondary">Close</button>
                         {isEditing ? (
-                            <button type="button" onClick={handleSave} className="btn-primary">Save Changes</button>
+                            <button type="button" onClick={() => void handleSave()} disabled={busy} className="btn-primary">Save Changes</button>
                         ) : (
                             <button type="button" onClick={() => setIsEditing(true)} className="btn-primary">Edit</button>
                         )}

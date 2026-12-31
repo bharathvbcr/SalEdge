@@ -1,5 +1,5 @@
-import { Transaction, WarrantyLog } from '../types.ts';
-import { calendarDaysUntil, computeWarrantyEnds, isOnOrBeforeDay } from './warrantyDates.ts';
+import { Transaction, WarrantyLog } from '../types.js';
+import { calendarDaysUntil, computeWarrantyEnds, isOnOrBeforeDay } from './warrantyDates.js';
 
 export interface WarrantyStatus {
     text: 'In Guarantee' | 'In Warranty' | 'Expired' | 'Not Sold' | 'Replaced' | 'Voided';

@@ -95,7 +95,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
         customers,
         transactions,
         addExpense,
-        addPaymentVoucher,
+        addPaymentVoucher: voucher => Boolean(addPaymentVoucher(voucher)),
     }), [onNavigate, config.preferences.defaultFirmId, suppliers, customers, transactions, addExpense, addPaymentVoucher]);
 
     const getActionWarning = useCallback((action: AiChatAction): string | undefined => {

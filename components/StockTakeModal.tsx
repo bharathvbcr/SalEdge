@@ -131,10 +131,12 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose, restore
             title: 'Apply Adjustments',
             message: `Apply ${adjustments.length} stock adjustment(s)?`,
             onConfirm: () => {
-                submittedRef.current = true;
-                clearStockTakeDraft();
-                performStockTake(adjustments);
-                onClose();
+                void performStockTake(adjustments).then(ok => {
+                    if (!ok) return;
+                    submittedRef.current = true;
+                    clearStockTakeDraft();
+                    onClose();
+                });
             },
         });
     };

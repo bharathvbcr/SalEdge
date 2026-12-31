@@ -171,7 +171,7 @@ export const AuditLogViewer: React.FC = () => {
                 await handleInspect(log);
                 return;
             }
-            const result = restoreFromAuditSnapshot(log, raw);
+            const result = await restoreFromAuditSnapshot(log);
             if (!result.ok) {
                 const parsed = parseAuditSnapshot(raw);
                 setInspected({
@@ -199,9 +199,9 @@ export const AuditLogViewer: React.FC = () => {
         }
     };
 
-    const handleModalRestore = () => {
+    const handleModalRestore = async () => {
         if (!inspected || !inspected.rawSnapshot || inspected.parseError) return;
-        const result = restoreFromAuditSnapshot(inspected.log, inspected.rawSnapshot);
+        const result = await restoreFromAuditSnapshot(inspected.log);
         if (result.ok) {
             setInspected(null);
         } else {

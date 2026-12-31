@@ -4,6 +4,8 @@ import { AppConfig, Firm, AppPreferences, AiSettings } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { hasBankDetails, resolveInvoiceTemplate } from '../utils/invoiceTemplate.ts';
 import { DEFAULT_WHATSAPP_TEMPLATES, mergeWhatsAppTemplates } from '../utils/whatsappShare.ts';
+import { mergeInvoiceNumbering } from '../utils/invoiceNumbering.ts';
+import { useAuth } from './AuthContext.tsx';
 
 const DEFAULT_TIER_DISCOUNTS = {
     silver: 0,
@@ -91,6 +93,7 @@ export function mergeFirmWithDefaults(firm: Firm): Firm {
             bankAccountNumber: firm.financials?.bankAccountNumber || '',
             bankIfsc: firm.financials?.bankIfsc || '',
             bankBranch: firm.financials?.bankBranch || '',
+            invoiceNumbering: mergeInvoiceNumbering(firm.financials?.invoiceNumbering, firm.id),
         },
         invoiceTemplate: withFirmBankDetails(firm),
     };
@@ -110,7 +113,12 @@ interface ConfigContextType {
 const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 
 export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const [config, setConfig, configLoading] = useApiStorage<AppConfig>('config', EMPTY_CONFIG);
+    const { userRole } = useAuth();
+    const [config, setConfig, configLoading] = useApiStorage<AppConfig>(
+        'config',
+        EMPTY_CONFIG,
+        { disableAutoPut: userRole !== 'admin' },
+    );
 
     // Merge with neutral schema defaults in case new fields are added.
     // Memoized so parent re-renders (e.g. auth activity ticks) do not recreate preferences and

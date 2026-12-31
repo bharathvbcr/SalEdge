@@ -79,11 +79,8 @@ export const ExpensesPage: React.FC = () => {
     const legendTextColor = theme === 'light' ? '#475569' : theme === 'high-contrast' ? '#ffffff' : '#cbd5e1';
 
     const handleSaveExpense = (data: Omit<Expense, 'id'> | Expense) => {
-        if ('id' in data) {
-            updateExpense(data);
-        } else {
-            addExpense(data);
-        }
+        const saved = 'id' in data ? updateExpense(data) : addExpense(data);
+        if (!saved) return;
         setFormOpen(false);
         setExpenseToEdit(null);
         setFormPrefill(null);

@@ -1,14 +1,14 @@
-import { Firm, PaymentMethod, PaymentVoucher, ServiceJob, ServiceJobStatus, StandbyBatteryCondition, StandbyLoanerAssignment, Transaction } from '../types.ts';
+import { Firm, PaymentMethod, PaymentVoucher, ServiceJob, ServiceJobStatus, StandbyBatteryCondition, StandbyLoanerAssignment, Transaction } from '../types.js';
 import {
     COMMON_HSN_CODES,
     getGstRateForHsn,
     getStateCodeFromGSTIN,
     roundPaise,
     splitTaxAmount,
-} from '../indianGST.ts';
-import { backfillTransactionTaxLines } from './gstBackfill.ts';
-import { extractGstFromFinal } from './salePricing.ts';
-import { calculateStandbySettlement } from './standbyPool.ts';
+} from '../indianGST.js';
+import { backfillTransactionTaxLines } from './gstBackfill.js';
+import { extractGstFromFinal } from './salePricing.js';
+import { calculateStandbySettlement } from './standbyPool.js';
 
 export type ServicePaymentMethod = 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
 export type ServicePaymentStatus = 'Paid' | 'Due';

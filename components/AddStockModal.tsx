@@ -17,9 +17,9 @@ interface ManageStockModalProps {
     productType: ProductType;
     existingBatches: InventoryItem[];
     onClose: () => void;
-    onAddBatch: (newItem: Omit<InventoryItem, 'id'>) => boolean;
-    onUpdateBatchDetails: (inventoryItemId: string, updatedDetails: Partial<Omit<InventoryItem, 'id' | 'stock' | 'productTypeId'>>) => void;
-    onDeleteBatch: (inventoryItemId: string) => void;
+    onAddBatch: (newItem: Omit<InventoryItem, 'id'>) => Promise<boolean> | boolean;
+    onUpdateBatchDetails: (inventoryItemId: string, updatedDetails: Partial<Omit<InventoryItem, 'id' | 'stock' | 'productTypeId'>>) => Promise<boolean> | void;
+    onDeleteBatch: (inventoryItemId: string) => Promise<boolean> | void;
 }
 
 const ExistingBatchRow: React.FC<{
@@ -148,8 +148,8 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         void handleSubmit(onValid)();
     };
 
-    const onValid = (values: AddStockFormValues) => {
-        const added = onAddBatch({
+    const onValid = async (values: AddStockFormValues) => {
+        const added = await onAddBatch({
             productTypeId: productType.id,
             firmId,
             type: values.type,

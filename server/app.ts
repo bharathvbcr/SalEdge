@@ -13,6 +13,13 @@ import { createUsersRoutes } from './routes/users.js';
 import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createAiRoutes, type AiRouteDeps } from './routes/ai.js';
 import { createExportRoutes } from './routes/exports.js';
+import { createDataEventsHandler } from './routes/events.js';
+import { createCloseRoutes } from './routes/closes.js';
+import { createCheckoutHandler } from './routes/checkout.js';
+import { createCommandRoutes } from './routes/commands.js';
+import { createWorkflowHandler } from './routes/workflows.js';
+import { createOpsRouter } from './routes/ops.js';
+import { createSaleQueueRoutes } from './routes/saleQueue.js';
 import { getLanAddresses } from './networkInfo.js';
 import { isLoopbackHost } from './security/urlValidation.js';
 import type { SecretStore } from './services/secretStore.js';
@@ -96,6 +103,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         resolveDns: options.resolveDns,
     });
     const exportRoutes = createExportRoutes(db);
+    const closeRoutes = createCloseRoutes(db);
+    const commandRoutes = createCommandRoutes(db);
+    const saleQueueRoutes = createSaleQueueRoutes(db);
     const aiRoutes = createAiRoutes({
         db,
         getSecret: secretsRoutes.getSecret,
@@ -239,10 +249,44 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.get('/api/data', auth.authMiddleware, dataRoutes.getAllDataHandler);
     app.get('/api/data/snapshots', auth.authMiddleware, auth.adminMiddleware, dataRoutes.listSnapshotsHandler);
     app.post('/api/data/snapshots/:key/restore', auth.authMiddleware, auth.adminMiddleware, restoreRateLimiter, workspaceGuard, dataRoutes.restoreSnapshotHandler);
+    app.get('/api/data/events', auth.authMiddleware, createDataEventsHandler(db));
     app.get('/api/data/:key', auth.authMiddleware, dataRoutes.getDataHandler);
-    app.put('/api/data/:key', auth.authMiddleware, workspaceGuard, dataRoutes.putDataHandler);
+    // Whole collections are admin-only; everyone else changes books through the scoped routes below.
+    app.put('/api/data/:key', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, dataRoutes.putDataHandler);
+    app.patch('/api/data/:key', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, dataRoutes.patchDataHandler);
     app.post('/api/data/import', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, dataRoutes.bulkImportHandler);
     app.post('/api/data/reset', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, dataRoutes.resetDataHandler);
+
+    // The only way bills are recorded or edited.
+    app.post('/api/checkout', auth.authMiddleware, workspaceGuard, createCheckoutHandler(db, saleQueueRoutes.broadcastQueueUpdate));
+
+    // One SQLite transaction per workflow.
+    app.post('/api/commands/stock/add', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, commandRoutes.addStockCommandHandler);
+    app.post('/api/commands/stock/update-quantity', auth.authMiddleware, workspaceGuard, commandRoutes.updateStockQuantityCommandHandler);
+    app.post('/api/commands/stock/adjust', auth.authMiddleware, workspaceGuard, commandRoutes.adjustStockCommandHandler);
+    app.post('/api/commands/stock/stock-take', auth.authMiddleware, workspaceGuard, commandRoutes.performStockTakeCommandHandler);
+    app.post('/api/commands/transactions/delete', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, commandRoutes.deleteTransactionCommandHandler);
+    app.post('/api/commands/purchases/add', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, commandRoutes.addPurchaseCommandHandler);
+    app.post('/api/commands/purchases/import', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, commandRoutes.importPurchasesCommandHandler);
+    app.post('/api/commands/purchases/update', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, commandRoutes.updatePurchaseCommandHandler);
+    app.post('/api/commands/purchases/delete', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, commandRoutes.deletePurchaseCommandHandler);
+    app.post('/api/commands/notifications/sync-due-reminders', auth.authMiddleware, workspaceGuard, commandRoutes.syncDueRemindersCommandHandler);
+    app.post('/api/commands/workflows/:name', auth.authMiddleware, workspaceGuard, createWorkflowHandler(db));
+
+    app.use('/api/ops', auth.authMiddleware, workspaceGuard, createOpsRouter(db));
+
+    app.get('/api/sale-queue', auth.authMiddleware, saleQueueRoutes.getSaleQueueHandler);
+    app.get('/api/sale-queue/events', auth.authMiddleware, saleQueueRoutes.streamSaleQueueHandler);
+    app.post('/api/sale-queue', auth.authMiddleware, workspaceGuard, saleQueueRoutes.addSaleQueueItemHandler);
+    app.delete('/api/sale-queue', auth.authMiddleware, workspaceGuard, saleQueueRoutes.clearSaleQueueHandler);
+    app.post('/api/sale-queue/claim', auth.authMiddleware, workspaceGuard, saleQueueRoutes.claimSaleQueueHandler);
+    app.post('/api/sale-queue/release', auth.authMiddleware, workspaceGuard, saleQueueRoutes.releaseSaleQueueHandler);
+    app.post('/api/sale-queue/complete', auth.authMiddleware, workspaceGuard, saleQueueRoutes.completeSaleQueueHandler);
+    app.delete('/api/sale-queue/:inventoryItemId', auth.authMiddleware, workspaceGuard, saleQueueRoutes.removeSaleQueueItemHandler);
+
+    app.get('/api/closes', auth.authMiddleware, closeRoutes.listClosesHandler);
+    app.post('/api/closes', auth.authMiddleware, workspaceGuard, closeRoutes.upsertCloseHandler);
+    app.delete('/api/closes/:id', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, closeRoutes.reopenCloseHandler);
 
     app.get('/api/audit', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.listAuditHandler);
     // Fixed paths must be registered before the :id route below.
@@ -254,10 +298,10 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.get('/api/secrets', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.listSecretsHandler);
     app.put('/api/secrets/:name', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.putSecretHandler);
 
-    app.post('/api/einvoice/generate', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.generateEInvoiceHandler);
-    app.post('/api/einvoice/ewaybill', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.generateEWayBillHandler);
-    app.post('/api/einvoice/cancel', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.cancelEInvoiceHandler);
-    app.post('/api/einvoice/ewaybill/cancel', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.cancelEWayBillHandler);
+    app.post('/api/einvoice/generate', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.generateEInvoiceHandler);
+    app.post('/api/einvoice/ewaybill', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.generateEWayBillHandler);
+    app.post('/api/einvoice/cancel', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.cancelEInvoiceHandler);
+    app.post('/api/einvoice/ewaybill/cancel', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.cancelEWayBillHandler);
     app.get('/api/einvoice/status/:transactionId', auth.authMiddleware, einvoiceRoutes.getEInvoiceStatusHandler);
 
     app.post('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupCreateRateLimiter, dataRoutes.createBackupHandler);

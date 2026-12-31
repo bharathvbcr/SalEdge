@@ -1,12 +1,12 @@
-import { InventoryItem, ScrapItem, Transaction } from '../types.ts';
+import { InventoryItem, ScrapItem, Transaction } from '../types.js';
 import {
     applySaleToInventory,
     applyStockAdjustments,
     computeStockAdjustments,
     PendingInventoryLog,
-} from './inventoryMutations.ts';
-import { isSerialTrackedItem } from './serialNumbers.ts';
-import { isNonSaleStatus } from './transactionStatus.ts';
+} from './inventoryMutations.js';
+import { isSerialTrackedItem } from './serialNumbers.js';
+import { isNonSaleStatus } from './transactionStatus.js';
 
 /** Array-first adapters over the shared stock engine in `inventoryMutations.ts`. */
 export function applyTransactionInventoryDelta(

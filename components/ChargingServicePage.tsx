@@ -22,8 +22,10 @@ import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { hasActiveLoaner, isStandbyLoanerOverdue } from '../utils/standbyPool.ts';
 import { evaluateDeliveryGuards, hasChargeAmount } from '../utils/serviceJobGuards.ts';
+import { useAsyncAction } from '../hooks/useAsyncAction.ts';
 
 export const ChargingServicePage: React.FC = () => {
+    const { run } = useAsyncAction();
     const { serviceJobs, standbyBatteries, addServiceJob, updateServiceJob, settleStandbyReturn, deliverServiceJob } = useAppData();
     const { addToast } = useToast();
     const [activeTab, setActiveTab] = useState<'board' | 'pool'>('board');
@@ -94,24 +96,25 @@ export const ChargingServicePage: React.FC = () => {
         });
     }, [serviceJobs, jobSearch, statusFilter, activeLoanersOnly]);
 
-    const handleDeliver = useCallback((
+    const handleDeliver = useCallback(async (
         job: ServiceJob,
         options?: { preserveEdits?: boolean; fallbackStatus?: ServiceJobStatus }
     ) => {
         const guard = evaluateDeliveryGuards(job);
-        const persistPendingEdits = () => {
+        const persistPendingEdits = async (): Promise<ServiceJob | null> => {
             if (!options?.preserveEdits) return job;
             const preservedJob: ServiceJob = {
                 ...job,
                 status: options.fallbackStatus ?? ServiceJobStatus.COMPLETED,
             };
-            updateServiceJob(preservedJob);
+            if (!(await updateServiceJob(preservedJob))) return null;
             setJobToView(null);
             return preservedJob;
         };
 
         if (!guard.allowed) {
-            const pendingJob = persistPendingEdits();
+            const pendingJob = await persistPendingEdits();
+            if (!pendingJob) return;
             if (guard.reason === 'missing_charge') {
                 addToast('Please set a charge amount before delivering.', 'warning');
                 setJobToSetCharge(pendingJob);
@@ -127,7 +130,8 @@ export const ChargingServicePage: React.FC = () => {
             }
         }
 
-        const targetJob = persistPendingEdits();
+        const targetJob = await persistPendingEdits();
+        if (!targetJob) return;
         setJobToDeliver({ job: targetJob, loanerReturned: false });
     }, [updateServiceJob, addToast]);
 
@@ -137,62 +141,63 @@ export const ChargingServicePage: React.FC = () => {
             return;
         }
         if (newStatus === ServiceJobStatus.DELIVERED) {
-            handleDeliver(job);
+            void handleDeliver(job);
             return;
         }
         if (newStatus === ServiceJobStatus.COMPLETED && !hasChargeAmount(job.chargeAmount)) {
             setJobToSetCharge(job); // Prompt for charge before marking as complete
             return;
         }
-        updateServiceJob({ ...job, status: newStatus });
+        void updateServiceJob({ ...job, status: newStatus });
     };
 
     const handleSetCharge = (job: ServiceJob) => {
         if (job.transactionId) {
             // Already invoiced: the charge is fixed, so only the stage moves.
-            updateServiceJob({ ...job, status: ServiceJobStatus.COMPLETED });
+            void updateServiceJob({ ...job, status: ServiceJobStatus.COMPLETED });
             return;
         }
         setJobToSetCharge(job);
     };
 
-    const handleSetChargeAndUpdate = (updatedJob: ServiceJob) => {
-        updateServiceJob({ ...updatedJob, status: ServiceJobStatus.COMPLETED });
-        setJobToSetCharge(null);
-    };
+    const handleSetChargeAndUpdate = (updatedJob: ServiceJob) => run(async () => {
+        const saved = await updateServiceJob({ ...updatedJob, status: ServiceJobStatus.COMPLETED });
+        if (saved) setJobToSetCharge(null);
+    });
 
-    const handleConfirmDelivery = (confirmation: ServiceDeliveryConfirmation) => {
+    const handleConfirmDelivery = (confirmation: ServiceDeliveryConfirmation) => run(async () => {
         if (!jobToDeliver) return;
-        const delivered = deliverServiceJob(jobToDeliver.job.id, confirmation);
+        const delivered = await deliverServiceJob(jobToDeliver.job.id, confirmation);
+        if (!delivered) return;
         setJobToDeliver(null);
-        if (delivered) setJobToPrint(delivered);
-    };
+        setJobToPrint(delivered);
+    });
 
-    const handleModalUpdate = (updatedJob: ServiceJob) => {
+    const handleModalUpdate = async (updatedJob: ServiceJob): Promise<boolean> => {
         const existingJob = serviceJobs.find(j => j.id === updatedJob.id) ?? jobToView;
         const isTransitioningToDelivered =
             updatedJob.status === ServiceJobStatus.DELIVERED &&
             existingJob?.status !== ServiceJobStatus.DELIVERED;
 
         if (isTransitioningToDelivered) {
-            handleDeliver(updatedJob, {
+            await handleDeliver(updatedJob, {
                 preserveEdits: true,
                 fallbackStatus: existingJob?.status ?? ServiceJobStatus.COMPLETED,
             });
-            return;
+            return true;
         }
 
-        updateServiceJob(updatedJob);
+        if (!(await updateServiceJob(updatedJob))) return false;
         setJobToView(updatedJob);
+        return true;
     };
 
-    const handleStandbyReturnDeliver = (input: StandbyReturnInput) => {
-        const updatedJob = settleStandbyReturn(input);
+    const handleStandbyReturnDeliver = (input: StandbyReturnInput) => run(async () => {
+        const updatedJob = await settleStandbyReturn(input);
+        if (!updatedJob) return;
         setStandbyReturnJob(null);
-        if (updatedJob) {
-            setJobToDeliver({ job: updatedJob, loanerReturned: false });
-        }
-    };
+        setJobToDeliver({ job: updatedJob, loanerReturned: false });
+    });
 
     const subtitleParts = [
         'Manage battery charging, service jobs, and standby loaners',

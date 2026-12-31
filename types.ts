@@ -184,7 +184,9 @@ export interface TransactionTaxBucket {
 
 export interface Transaction {
     id: string;
-    invoiceNumber?: string; // New: Manual Invoice Number
+    invoiceNumber?: string; // Server-assigned sequential GST invoice number (or validated manual override)
+    originalInvoiceNumber?: string; // Original invoice number for credit notes / returns
+    quotationNumber?: string; // Preserved quotation number when converted to a sale
     firmId: string; // ID of the firm that made the sale
     type: 'Sale' | 'Return'; // New: Support for Credit Notes
     originalTransactionId?: string; // New: Link for returns
@@ -596,6 +598,7 @@ export interface MonthlyClose {
     id: string;
     year: number;
     month: number;
+    firmId?: string;
     snapshot: PeriodSummarySnapshot;
     notes?: string;
     closedAt: string;
@@ -613,6 +616,7 @@ export interface MonthlyBreakdownRow {
 export interface YearlyClose {
     id: string;
     year: number;
+    firmId?: string;
     snapshot: PeriodSummarySnapshot;
     monthlyBreakdown: MonthlyBreakdownRow[];
     notes?: string;
@@ -642,6 +646,24 @@ export interface ShopDetails {
     invoiceTerms?: string; // New: Custom terms for invoice footer
 }
 
+export type InvoiceDocumentType = 'taxInvoice' | 'billOfSupply' | 'creditNote' | 'quotation';
+
+export type FinancialYearFormat = 'YY-YY' | 'YYYY-YY' | 'YY' | 'NONE';
+
+export type InvoiceSeparator = '/' | '-';
+
+export interface InvoiceSeriesRule {
+    prefix: string;
+    paddingWidth: number;
+    startingNumber: number;
+}
+
+export interface InvoiceNumberingSettings {
+    fyFormat: FinancialYearFormat;
+    separator: InvoiceSeparator;
+    series: Record<InvoiceDocumentType, InvoiceSeriesRule>;
+}
+
 export interface FinancialSettings {
     taxRegime: 'Regular' | 'Composition';
     gstRate: number;
@@ -652,6 +674,7 @@ export interface FinancialSettings {
     bankAccountNumber?: string;
     bankIfsc?: string;
     bankBranch?: string;
+    invoiceNumbering?: InvoiceNumberingSettings;
 }
 
 export type WorkspaceId = 'live' | 'demo';
@@ -1054,6 +1077,24 @@ export interface InventoryLog {
     newQuantity: number;
     reason: string; // e.g., "Sale", "Stock Adjustment", "Initial Stock"
     referenceId?: string; // e.g., transactionId
+}
+
+/** An audit row as the API returns it; older rows can miss fields. */
+export interface AuditLogEntry {
+    id: string;
+    seq?: number;
+    date: string;
+    action: string;
+    source?: 'server' | 'client';
+    entityType?: string;
+    entityId?: string;
+    userRole: string;
+    username?: string;
+    details?: string;
+    snapshot?: string | null;
+    hasSnapshot?: boolean;
+    prevHash?: string | null;
+    entryHash?: string | null;
 }
 
 export interface AuditLog {

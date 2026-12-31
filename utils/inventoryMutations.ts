@@ -1,13 +1,13 @@
-import { InventoryItem, InventoryLog, Purchase, Transaction } from '../types.ts';
+import { InventoryItem, InventoryLog, Purchase, Transaction } from '../types.js';
 import {
     clampSerialStock,
     findSerialInventoryRecord,
     isSerialInInventory,
     isSerialTrackedItem,
     normalizeSerial,
-} from './serialNumbers.ts';
-import { sharedInventoryFirmId } from './sharedInventory.ts';
-import { isFinalizedSaleStatus, isNonSaleStatus } from './transactionStatus.ts';
+} from './serialNumbers.js';
+import { sharedInventoryFirmId } from './sharedInventory.js';
+import { isFinalizedSaleStatus, isNonSaleStatus } from './transactionStatus.js';
 
 export type PendingInventoryLog = Omit<InventoryLog, 'id' | 'date'>;
 

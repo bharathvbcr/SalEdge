@@ -1,7 +1,6 @@
-import type { AuditLog, Expense, InventoryItem, PaymentVoucher, Purchase, Transaction } from '../types.ts';
-import type { AuditLogEntry } from './api.ts';
-import { findSerialInventoryRecord, isSerialInInventory, isSerialTrackedItem, normalizeSerial, parseTransactionSerials } from './serialNumbers.ts';
-import { isNonSaleStatus } from './transactionStatus.ts';
+import type { AuditLog, AuditLogEntry, Expense, InventoryItem, PaymentVoucher, Purchase, Transaction } from '../types.js';
+import { findSerialInventoryRecord, isSerialInInventory, isSerialTrackedItem, normalizeSerial, parseTransactionSerials } from './serialNumbers.js';
+import { isNonSaleStatus } from './transactionStatus.js';
 
 export type RestorableEntityType = 'Transaction' | 'Purchase' | 'Expense' | 'PaymentVoucher';
 

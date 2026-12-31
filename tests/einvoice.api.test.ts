@@ -29,10 +29,16 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         await app.close();
     });
 
+    it('keeps e-invoicing to administrators', async () => {
+        for (const path of ['/api/einvoice/generate', '/api/einvoice/ewaybill']) {
+            assert.equal((await app.request(path, { method: 'POST', token: staffToken, body: {} })).status, 403);
+        }
+    });
+
     it('returns 400 when GSP URL or API key secrets are not configured', async () => {
         const res = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-1', customerGst: B2B_GSTIN } },
         });
         assert.equal(res.status, 400);
@@ -84,7 +90,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
     it('returns 400 when transaction object is missing', async () => {
         const res = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: {},
         });
         assert.equal(res.status, 400);
@@ -94,7 +100,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
     it('refuses an IRN for a B2C sale', async () => {
         const res = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-B2C', total: 5000 } },
         });
         assert.equal(res.status, 400);
@@ -105,7 +111,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         nextTransport = async () => ({ ...gspReply(null, 503), bodyText: 'upstream bad gateway' });
         const httpErr = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-2', customerGst: B2B_GSTIN } },
         });
         assert.equal(httpErr.status, 502);
@@ -116,7 +122,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         };
         const netErr = await app.request('/api/einvoice/ewaybill', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-3' } },
         });
         assert.equal(netErr.status, 502);
@@ -127,7 +133,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         nextTransport = async () => gspReply({ irn: 'short-irn', ackNo: VALID_ACK_NO });
         const badIrn = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-4', customerGst: B2B_GSTIN } },
         });
         assert.equal(badIrn.status, 502);
@@ -136,7 +142,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         nextTransport = async () => gspReply({ irn: VALID_IRN, ackNo: 'ABC-NOT-DIGITS' });
         const badAck = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-5', customerGst: B2B_GSTIN } },
         });
         assert.equal(badAck.status, 502);
@@ -145,7 +151,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         nextTransport = async () => gspReply({ eWayBillNo: '12345' });
         const badEwb = await app.request('/api/einvoice/ewaybill', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-6' } },
         });
         assert.equal(badEwb.status, 502);
@@ -164,7 +170,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
 
         const einv = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-7', customerGst: B2B_GSTIN, total: 1180 } },
         });
         assert.equal(einv.status, 200);
@@ -173,7 +179,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
 
         const ewb = await app.request('/api/einvoice/ewaybill', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-7', total: 55000 } },
         });
         assert.equal(ewb.status, 200);
@@ -198,7 +204,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         });
         const afterClear = await app.request('/api/einvoice/generate', {
             method: 'POST',
-            token: staffToken,
+            token: adminToken,
             body: { transaction: { id: 'INV-8', customerGst: B2B_GSTIN } },
         });
         assert.equal(afterClear.status, 400);

@@ -6,6 +6,14 @@ const ADMIN_ROUTES: Array<{ method: string; path: string; body?: unknown }> = [
     { method: 'GET', path: '/api/users' },
     { method: 'POST', path: '/api/users', body: {} },
     { method: 'PATCH', path: '/api/users/1', body: {} },
+    { method: 'POST', path: '/api/einvoice/generate', body: {} },
+    { method: 'POST', path: '/api/einvoice/ewaybill', body: {} },
+    { method: 'PUT', path: '/api/data/expenses', body: { value: [{ id: 1 }] } },
+    { method: 'PATCH', path: '/api/data/inventory', body: {} },
+    { method: 'POST', path: '/api/commands/stock/add', body: {} },
+    { method: 'POST', path: '/api/commands/purchases/add', body: {} },
+    { method: 'POST', path: '/api/commands/workflows/reconcile-oem-credit', body: {} },
+    { method: 'POST', path: '/api/commands/workflows/restore-snapshot', body: {} },
     { method: 'POST', path: '/api/data/import', body: {} },
     { method: 'POST', path: '/api/data/reset', body: {} },
     { method: 'GET', path: '/api/audit' },
@@ -25,11 +33,13 @@ const STAFF_ALLOWED_ROUTES: Array<{ method: string; path: string; body?: unknown
     { method: 'GET', path: '/api/network-info' },
     { method: 'GET', path: '/api/auth/me' },
     { method: 'GET', path: '/api/data' },
-    { method: 'PUT', path: '/api/data/expenses', body: { value: [{ id: 1 }] } },
-    { method: 'GET', path: '/api/data/expenses' },
     { method: 'POST', path: '/api/audit', body: { action: 'STAFF_ACTION' } },
-    { method: 'POST', path: '/api/einvoice/generate', body: {} },
-    { method: 'POST', path: '/api/einvoice/ewaybill', body: {} },
+    { method: 'GET', path: '/api/data/inventory' },
+    { method: 'GET', path: '/api/closes' },
+    { method: 'GET', path: '/api/sale-queue' },
+    { method: 'POST', path: '/api/checkout', body: {} },
+    { method: 'POST', path: '/api/ops/customers', body: {} },
+    { method: 'POST', path: '/api/commands/workflows/cancel-transaction', body: {} },
 ];
 
 describe('RBAC and middleware enforcement (in-process API)', () => {
@@ -149,7 +159,7 @@ describe('RBAC and middleware enforcement (in-process API)', () => {
 
         const badKeyPut = await app.request('/api/data/notAllowedKey', {
             method: 'PUT',
-            token: staffToken,
+            token: adminToken,
             body: { value: [] },
         });
         assert.equal(badKeyPut.status, 400);

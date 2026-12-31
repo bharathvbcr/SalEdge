@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { FormField, FormTextarea } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
@@ -42,7 +43,10 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
 }) => {
     const { monthlyCloses, yearlyCloses, saveMonthlyClose, reopenMonthlyClose, saveYearlyClose, reopenYearlyClose } = useAppData();
     const { defaultFirm } = useConfig();
+    const { userRole } = useAuth();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
+    const activeFirmId = firmFilter === 'all' ? undefined : firmFilter;
+    const activeFirmScope = firmFilter === 'all' ? 'all' : firmFilter;
 
     const now = new Date();
     const [monthYear, setMonthYear] = useState(now.getFullYear());
@@ -93,13 +97,13 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
     );
 
     const existingMonthClose = useMemo(
-        () => monthlyCloses.find(c => c.year === monthYear && c.month === monthNum),
-        [monthlyCloses, monthYear, monthNum]
+        () => monthlyCloses.find(c => c.year === monthYear && c.month === monthNum && (c.firmId || 'all') === activeFirmScope),
+        [monthlyCloses, monthYear, monthNum, activeFirmScope]
     );
 
     const existingYearClose = useMemo(
-        () => yearlyCloses.find(c => c.year === yearNum),
-        [yearlyCloses, yearNum]
+        () => yearlyCloses.find(c => c.year === yearNum && (c.firmId || 'all') === activeFirmScope),
+        [yearlyCloses, yearNum, activeFirmScope]
     );
 
     const showMonthly = filter === 'month' || filter === 'prev_month';
@@ -121,24 +125,28 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
         }
     }, [filter]);
 
-    const handleMonthClose = (values: PeriodCloseFormValues) => {
-        saveMonthlyClose({
+    const handleMonthClose = async (values: PeriodCloseFormValues) => {
+        const saved = await saveMonthlyClose({
             year: monthYear,
             month: monthNum,
+            firmId: activeFirmId,
             snapshot: monthSummary,
             notes: values.notes.trim() || undefined,
         });
+        if (!saved) return;
         setShowMonthModal(false);
         closeForm.reset({ notes: '' });
     };
 
-    const handleYearClose = (values: PeriodCloseFormValues) => {
-        saveYearlyClose({
+    const handleYearClose = async (values: PeriodCloseFormValues) => {
+        const saved = await saveYearlyClose({
             year: yearNum,
+            firmId: activeFirmId,
             snapshot: yearSummary,
             monthlyBreakdown: yearBreakdown,
             notes: values.notes.trim() || undefined,
         });
+        if (!saved) return;
         setShowYearModal(false);
         closeForm.reset({ notes: '' });
     };
@@ -183,9 +191,11 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     <button type="button" onClick={() => { closeForm.reset({ notes: existingMonthClose.notes || '' }); setShowMonthModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => setShowReopenMonthConfirm(true)} className="btn-secondary text-sm text-amber-600 border-amber-200">
-                                        Reopen
-                                    </button>
+                                    {userRole === 'admin' && (
+                                        <button type="button" onClick={() => setShowReopenMonthConfirm(true)} className="btn-secondary text-sm text-amber-600 border-amber-200">
+                                            Reopen
+                                        </button>
+                                    )}
                                 </>
                             ) : (
                                 <button type="button" onClick={() => { closeForm.reset({ notes: '' }); setShowMonthModal(true); }} className="btn-primary text-sm">
@@ -234,9 +244,11 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     <button type="button" onClick={() => { closeForm.reset({ notes: existingYearClose.notes || '' }); setShowYearModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => setShowReopenYearConfirm(true)} className="btn-secondary text-sm text-amber-600 border-amber-200">
-                                        Reopen
-                                    </button>
+                                    {userRole === 'admin' && (
+                                        <button type="button" onClick={() => setShowReopenYearConfirm(true)} className="btn-secondary text-sm text-amber-600 border-amber-200">
+                                            Reopen
+                                        </button>
+                                    )}
                                 </>
                             ) : (
                                 <button type="button" onClick={() => { closeForm.reset({ notes: '' }); setShowYearModal(true); }} className="btn-primary text-sm">
@@ -327,8 +339,8 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                     title="Reopen Closed Month"
                     message={`Are you sure you want to reopen ${new Date(monthYear, monthNum - 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}? The saved month-end snapshot will be removed.`}
                     confirmText="Reopen Month"
-                    onConfirm={() => {
-                        reopenMonthlyClose(monthYear, monthNum);
+                    onConfirm={async () => {
+                        await reopenMonthlyClose(monthYear, monthNum, activeFirmId);
                         setShowReopenMonthConfirm(false);
                     }}
                     onCancel={() => setShowReopenMonthConfirm(false)}
@@ -340,8 +352,8 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                     title="Reopen Closed Year"
                     message={`Are you sure you want to reopen Year ${yearNum}? The saved year-end snapshot will be removed.`}
                     confirmText="Reopen Year"
-                    onConfirm={() => {
-                        reopenYearlyClose(yearNum);
+                    onConfirm={async () => {
+                        await reopenYearlyClose(yearNum, activeFirmId);
                         setShowReopenYearConfirm(false);
                     }}
                     onCancel={() => setShowReopenYearConfirm(false)}

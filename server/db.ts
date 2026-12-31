@@ -13,8 +13,20 @@ import {
 import { purgeSecrets, readConfigGeminiKey, stripConfigSecrets } from './security/configSecrets.js';
 import { ensureSecureDir, ensureSecureFile } from './security/fileModes.js';
 import { backfillLegacyDefaults } from './legacyDefaults.js';
+import { CLOSE_COLLECTION_TYPES, LEDGER_SCHEMA, createLedgerStore, type LedgerStore } from './ledgerStore.js';
 
 export { computeFileSha256, verifySqliteFile } from './backups.js';
+export {
+    DEFAULT_SALE_QUEUE_CLAIM_TTL_MS,
+    normalizeFirmScopeDb,
+    normalizeImportedPeriodClose,
+    serializePeriodCloseRow,
+    type DbPeriodCloseRow,
+    type PeriodCloseInput,
+    type PeriodCloseLockInfo,
+    type PeriodCloseType,
+    type SaleQueueRow,
+} from './ledgerStore.js';
 
 const MAX_SNAPSHOTS = 5;
 export type WorkspaceId = 'live' | 'demo';
@@ -274,7 +286,7 @@ export interface BulkVersionConflict {
     actual: number;
 }
 
-export interface DbStore extends BackupStore {
+export interface DbStore extends BackupStore, LedgerStore {
     readonly dataDir: string;
     readonly dbPath: string;
     init(): void;
@@ -587,10 +599,13 @@ export function createDb(options: DbOptions = {}): DbStore {
         }
     }
 
+    const ledgerStore = createLedgerStore({ requireDb, store: () => storeApi });
+
     const storeApi: DbStore = {
         dataDir,
         dbPath,
         ...backupStore,
+        ...ledgerStore,
 
         init(): void {
             ensureSecureDir(dataDir);
@@ -604,6 +619,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             db = new Database(dbPath);
             db.pragma('journal_mode = WAL');
             db.pragma('foreign_keys = ON');
+            db.pragma('busy_timeout = 5000');
             for (const suffix of ['', '-wal', '-shm']) ensureSecureFile(`${dbPath}${suffix}`);
 
             db.exec(`
@@ -676,6 +692,8 @@ export function createDb(options: DbOptions = {}): DbStore {
                 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
             `);
 
+            db.exec(LEDGER_SCHEMA);
+
             // Append-only enforcement at the database level: no UPDATE or DELETE can ever succeed.
             db.exec(`
                 CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
@@ -687,6 +705,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             migrateSchema();
             migrateFromLegacyJson();
             migrateToWorkspaces();
+            ledgerStore.migrateLegacyCloseCollections();
 
             if (appliedRestore) {
                 // Everyone signs in again: the copy may hold sessions revoked since.
@@ -1042,7 +1061,8 @@ export function createDb(options: DbOptions = {}): DbStore {
         },
 
         getAllData(): Record<string, unknown> {
-            return storeApi.getAllWorkspaceData(storeApi.getActiveWorkspace());
+            const workspace = storeApi.getActiveWorkspace();
+            return { ...storeApi.getAllWorkspaceData(workspace), ...ledgerStore.getPeriodCloseCollections(workspace) };
         },
 
         getAllDataVersions(): Record<string, number> {
@@ -1098,7 +1118,10 @@ export function createDb(options: DbOptions = {}): DbStore {
 
         clearAllData(): void {
             const prefix = resolveKey('');
-            requireDb().prepare('DELETE FROM app_data WHERE substr(key, 1, ?) = ?').run(prefix.length, prefix);
+            requireDb().transaction(() => {
+                requireDb().prepare('DELETE FROM app_data WHERE substr(key, 1, ?) = ?').run(prefix.length, prefix);
+                ledgerStore.clearLedgerTables();
+            })();
         },
 
         getWorkspaceMeta(): WorkspaceMeta {
@@ -1124,7 +1147,11 @@ export function createDb(options: DbOptions = {}): DbStore {
             const prefix = `${workspace}:`;
             const rows = requireDb().prepare('SELECT key, value FROM app_data WHERE substr(key, 1, ?) = ?')
                 .all(prefix.length, prefix) as { key: string; value: string }[];
-            return Object.fromEntries(rows.map(row => [row.key.slice(prefix.length), JSON.parse(row.value)]));
+            const closes = Object.entries(ledgerStore.getPeriodCloseCollections(workspace)).filter(([, items]) => items.length > 0);
+            return {
+                ...Object.fromEntries(rows.map(row => [row.key.slice(prefix.length), JSON.parse(row.value)])),
+                ...Object.fromEntries(closes),
+            };
         },
 
         replaceWorkspaceData(workspace: WorkspaceId, data: Record<string, unknown>): void {
@@ -1135,8 +1162,10 @@ export function createDb(options: DbOptions = {}): DbStore {
                     }
                 }
                 for (const [key, value] of Object.entries(data)) {
+                    if (key in CLOSE_COLLECTION_TYPES) continue;
                     storeApi.setData(`${workspace}:${key}`, value);
                 }
+                ledgerStore.replacePeriodCloseCollections(data, workspace);
             });
             replace();
         },

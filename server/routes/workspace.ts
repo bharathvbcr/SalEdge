@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { getDefaultDb, type DbStore, type WorkspaceId } from '../db.js';
 import { buildDemoSeedData } from '../demoSeed.js';
 import { triggerSemanticCacheInvalidation } from './data.js';
+import { broadcastDataReset } from './events.js';
 import type { AppConfig, Firm, WorkspaceProvisionInput } from '../../types.js';
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
@@ -172,6 +173,7 @@ export function createWorkspaceRoutes(db: DbStore = getDefaultDb()) {
             details: `Provisioned live company workspace "${legalName}" (State: ${stateCode}, Prefix: ${invoicePrefix})`,
         });
 
+        broadcastDataReset('live');
         res.status(201).json({ ok: true, status, config });
     }
 
@@ -194,6 +196,8 @@ export function createWorkspaceRoutes(db: DbStore = getDefaultDb()) {
 
         if (targetMode === 'demo') {
             if (!db.getData('demo:config') || body.resetDemo === true) {
+                // The seed restarts the sandbox, so its old closes, queue and bill numbers go too.
+                db.clearLedgerTables('demo');
                 db.replaceWorkspaceData('demo', buildDemoSeedData());
                 demoSeededAt = new Date().toISOString();
             }
@@ -219,6 +223,7 @@ export function createWorkspaceRoutes(db: DbStore = getDefaultDb()) {
 
         // Cached AI answers were built from the books that were active before.
         triggerSemanticCacheInvalidation('ALL');
+        broadcastDataReset(targetMode);
         res.json({ ok: true, status });
     }
 

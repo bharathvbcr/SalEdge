@@ -1,5 +1,11 @@
 import type { PartyType } from './partyLedger.ts';
 import type {
+    ConflictItem,
+    EntityPatchOp,
+    PatchDataOptions,
+    PatchDataResponse,
+} from './dataPatchTypes.ts';
+import type {
     AiActionContext,
     AiBusinessSnapshot,
     AiChatMessage,
@@ -15,6 +21,21 @@ import type {
     WorkspaceId,
     WorkspaceProvisionInput,
     WorkspaceStatus,
+    AppNotification,
+    AuditLogEntry,
+    CustomerMaster,
+    DailyClose,
+    HeldBill,
+    InventoryItem,
+    MonthlyBreakdownRow,
+    MonthlyClose,
+    PeriodSummarySnapshot,
+    Purchase,
+    ScrapItem,
+    ServiceJob,
+    StockTakeAdjustment,
+    Transaction,
+    YearlyClose,
 } from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
@@ -28,6 +49,30 @@ export interface ApiUser {
     createdAt?: string;
     mustChangePassword?: boolean;
 }
+
+export interface SaleQueueItem {
+    id: number;
+    inventoryItemId: string;
+    firmId: string;
+    scannedCode: string;
+    label: string;
+    serialNumber?: string;
+    scannedByUserId: number;
+    scannedByUsername: string;
+    scannedByDisplayName: string;
+    status: 'pending' | 'claimed';
+    claimedByUserId: number | null;
+    claimedByUsername: string | null;
+    claimedAt: string | null;
+    createdAt: string;
+}
+
+export interface SaleQueueSnapshot {
+    items: SaleQueueItem[];
+    pendingCount: number;
+    claimedCount: number;
+    serverTime: string;
+}
 export class ApiError extends Error {
     status: number;
     code?: string;
@@ -35,6 +80,9 @@ export class ApiError extends Error {
     conflictVersion?: number;
     errorCode?: string;
     gspError?: EInvoiceErrorDetail;
+    conflicts?: ConflictItem[];
+    conflictCollections?: Record<string, unknown>;
+    conflictVersions?: Record<string, number>;
     constructor(
         message: string,
         status: number,
@@ -44,7 +92,10 @@ export class ApiError extends Error {
             conflictVersion?: number;
             errorCode?: string;
             gspError?: EInvoiceErrorDetail;
-        }
+            conflicts?: ConflictItem[];
+            conflictCollections?: Record<string, unknown>;
+            conflictVersions?: Record<string, number>;
+        },
     ) {
         super(message);
         this.status = status;
@@ -53,7 +104,23 @@ export class ApiError extends Error {
         this.conflictVersion = extras?.conflictVersion;
         this.errorCode = extras?.errorCode;
         this.gspError = extras?.gspError;
+        this.conflicts = extras?.conflicts;
+        this.conflictCollections = extras?.conflictCollections;
+        this.conflictVersions = extras?.conflictVersions;
     }
+}
+
+export type CommandVersions = Record<string, number | undefined>;
+
+interface CustomerChangeResult {
+    collections: { customers?: CustomerMaster[] };
+    versions: Record<string, number>;
+}
+
+export interface CommandResult {
+    collections: Record<string, unknown>;
+    versions: Record<string, number>;
+    auditEntry?: AuditLogEntry;
 }
 
 export function getToken(): string | null {
@@ -75,6 +142,9 @@ export const EXTRACTION_TIMEOUT_MS = 195_000;
 
 /** Fired when the server rejects our token; AuthContext locks the app. */
 export const UNAUTHORIZED_EVENT = 'bsms:unauthorized';
+
+/** Fired when a stale client write is rejected with HTTP 423 Locked. */
+export const PERIOD_LOCKED_EVENT = 'bsms:period-locked';
 
 function notifyUnauthorized(): void {
     clearToken();
@@ -100,7 +170,8 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         credentials: 'include',
         headers,
         // Bound every request so a hung connection can never stall saves forever.
-        signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+        // Omit AbortSignal when keepalive is set (pagehide release).
+        signal: options.keepalive ? options.signal : (options.signal ?? AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
     });
 
     if (!res.ok) {
@@ -110,6 +181,9 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         let conflictVersion: number | undefined;
         let errorCode: string | undefined;
         let gspError: EInvoiceErrorDetail | undefined;
+        let conflicts: ConflictItem[] | undefined;
+        let conflictCollections: Record<string, unknown> | undefined;
+        let conflictVersions: Record<string, number> | undefined;
         try {
             const body = await res.json();
             if (body.error) message = body.error;
@@ -118,6 +192,11 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
             if (typeof body.version === 'number') conflictVersion = body.version;
             if (typeof body.errorCode === 'string') errorCode = body.errorCode;
             if (body.gspError && typeof body.gspError === 'object') gspError = body.gspError as EInvoiceErrorDetail;
+            if (Array.isArray(body.conflicts)) {
+                conflicts = (body.conflicts as unknown[]).filter((c): c is ConflictItem => !!c && typeof c === 'object');
+            }
+            if (body.collections && typeof body.collections === 'object') conflictCollections = body.collections;
+            if (body.versions && typeof body.versions === 'object') conflictVersions = body.versions;
         } catch { /* ignore */ }
         // An expired or invalidated session is not a "connection problem" —
         // surface it by ending the session so the lock screen re-authenticates
@@ -131,7 +210,9 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
             notifyUnauthorized();
         }
         if (code === 'workspace_mismatch') notifyWorkspaceChanged();
-        throw new ApiError(message, res.status, { code, conflictData, conflictVersion, errorCode, gspError });
+        throw new ApiError(message, res.status, {
+            code, conflictData, conflictVersion, errorCode, gspError, conflicts, conflictCollections, conflictVersions,
+        });
     }
 
     if (res.status === 204) return undefined as T;
@@ -341,6 +422,30 @@ export const api = {
         });
     },
 
+    patchData<T = unknown[]>(
+        key: string,
+        operations: EntityPatchOp[],
+        options?: PatchDataOptions
+    ): Promise<PatchDataResponse<T>> {
+        return request<PatchDataResponse<T>>(`/api/data/${key}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ operations, options }),
+        });
+    },
+
+    /** Record or edit a bill: the only way sales, returns and quotations are saved. */
+    checkout(payload: {
+        transactionId?: string;
+        transaction: Omit<Transaction, 'id'>;
+        existingTransactionId?: string;
+        convertFromQuotationId?: string;
+    }): Promise<CheckoutResponse> {
+        return request<CheckoutResponse>('/api/checkout', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
     getAllDataVersions(): Promise<Record<string, number>> {
         return hydrateAllData(true).then(({ versions }) => versions);
     },
@@ -439,6 +544,46 @@ export const api = {
             method: 'POST',
             body: JSON.stringify(entry),
         }).catch(() => null);
+    },
+
+    listCloses(params?: { periodType?: 'daily' | 'monthly' | 'yearly'; firmId?: string }): Promise<{
+        dailyCloses: DailyClose[];
+        monthlyCloses: MonthlyClose[];
+        yearlyCloses: YearlyClose[];
+    }> {
+        const search = new URLSearchParams();
+        if (params?.periodType) search.set('periodType', params.periodType);
+        if (params?.firmId) search.set('firmId', params.firmId);
+        const qs = search.toString();
+        return request(`/api/closes${qs ? `?${qs}` : ''}`);
+    },
+
+    saveClose<T extends DailyClose | MonthlyClose | YearlyClose>(payload: {
+        periodType: 'daily' | 'monthly' | 'yearly';
+        date?: string;
+        year?: number;
+        month?: number;
+        firmId?: string;
+        expectedCash?: number;
+        countedCash?: number;
+        countedUpi?: number;
+        countedCard?: number;
+        variance?: number;
+        snapshot: PeriodSummarySnapshot;
+        monthlyBreakdown?: MonthlyBreakdownRow[];
+        notes?: string;
+    }): Promise<{ ok: boolean; created: boolean; close: T; auditId: number }> {
+        return request('/api/closes', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
+    deleteClose(id: string, reason?: string): Promise<{ ok: boolean; auditId?: number }> {
+        return request(`/api/closes/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            body: reason ? JSON.stringify({ reason }) : undefined,
+        });
     },
 
     listSecrets() {
@@ -619,6 +764,308 @@ export const api = {
             UPLOAD_TIMEOUT_MS
         );
     },
+    // Entity-scoped writes for collections staff may not overwrite as a whole
+    opsCreateServiceJob(job: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'> & { id?: string }): Promise<{
+        serviceJob: ServiceJob;
+        collections: { serviceJobs?: ServiceJob[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/service-jobs', {
+            method: 'POST',
+            body: JSON.stringify(job),
+        });
+    },
+
+    opsUpdateServiceJob(job: ServiceJob): Promise<{
+        serviceJob: ServiceJob;
+        collections: { serviceJobs?: ServiceJob[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/service-jobs/${encodeURIComponent(job.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(job),
+        });
+    },
+
+    opsCreateScrap(item: Omit<ScrapItem, 'id'> & { id?: string }): Promise<{
+        scrapItem: ScrapItem;
+        collections: { scrapInventory?: ScrapItem[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/scrap', {
+            method: 'POST',
+            body: JSON.stringify(item),
+        });
+    },
+
+    opsUpdateScrap(id: string, status: ScrapItem['status']): Promise<{
+        scrapItem: ScrapItem;
+        collections: { scrapInventory?: ScrapItem[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/scrap/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status }),
+        });
+    },
+
+    opsCreateCustomer(customer: CustomerMaster): Promise<CustomerChangeResult> {
+        return request('/api/ops/customers', { method: 'POST', body: JSON.stringify(customer) });
+    },
+
+    opsUpdateCustomer(customer: CustomerMaster): Promise<CustomerChangeResult> {
+        return request(`/api/ops/customers/${encodeURIComponent(customer.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(customer),
+        });
+    },
+
+    opsDeleteCustomer(id: string): Promise<CustomerChangeResult> {
+        return request(`/api/ops/customers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    },
+
+    opsMarkNotificationRead(id: string): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/notifications/${encodeURIComponent(id)}/read`, {
+            method: 'PATCH',
+        });
+    },
+
+    opsMarkAllNotificationsRead(): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/notifications/mark-all-read', {
+            method: 'POST',
+        });
+    },
+
+    opsDismissNotification(id: string): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/notifications/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    opsUpsertHeldBill(bill: HeldBill): Promise<{
+        heldBill: HeldBill;
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/held-bills/${encodeURIComponent(bill.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(bill),
+        });
+    },
+
+    opsDeleteHeldBill(id: string): Promise<{
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/held-bills/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    opsPruneHeldBills(): Promise<{
+        removedCount: number;
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/held-bills/prune', {
+            method: 'POST',
+        });
+    },
+
+    opsClearHeldBills(): Promise<{
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/held-bills', {
+            method: 'DELETE',
+        });
+    },
+
+    commands: {
+        addStock(payload: {
+            item: Omit<InventoryItem, 'id'>;
+            options?: { referenceId?: string; reason?: string };
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { item: InventoryItem }> {
+            return request('/api/commands/stock/add', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        updateStockQuantity(payload: {
+            inventoryItemId: string;
+            quantityToAdd: number;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { changed: boolean }> {
+            return request('/api/commands/stock/update-quantity', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        adjustStock(payload: {
+            inventoryItemId: string;
+            newQuantity: number;
+            reason: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult> {
+            return request('/api/commands/stock/adjust', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        performStockTake(payload: {
+            adjustments: StockTakeAdjustment[];
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { changed: boolean; adjustedCount: number; sessionId: string }> {
+            return request('/api/commands/stock/stock-take', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        deleteTransaction(payload: {
+            transactionId: string;
+            confirmed?: boolean;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { deletedId?: string; dryRun?: boolean; warnings?: string[] }> {
+            return request('/api/commands/transactions/delete', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        addPurchase(payload: {
+            purchase: Omit<Purchase, 'id'>;
+            id?: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { purchase: Purchase }> {
+            return request('/api/commands/purchases/add', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        importPurchases(payload: {
+            drafts: Omit<Purchase, 'id'>[];
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { importedCount: number; imported: Purchase[] }> {
+            return request('/api/commands/purchases/import', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        updatePurchase(payload: {
+            purchase: Purchase;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { purchase: Purchase }> {
+            return request('/api/commands/purchases/update', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        deletePurchase(payload: {
+            purchaseId: string;
+            confirmed?: boolean;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { deletedId?: string; dryRun?: boolean; canDelete?: boolean; error?: string }> {
+            return request('/api/commands/purchases/delete', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        /** Run one named shop workflow; see server/services/workflows.ts. */
+        workflow<T extends object>(name: string, input: object): Promise<CommandResult & { auditId?: number } & T> {
+            return request(`/api/commands/workflows/${name}`, {
+                method: 'POST',
+                body: JSON.stringify(input),
+            });
+        },
+
+        syncDueReminders(payload: {
+            versions?: CommandVersions;
+            now?: string;
+        }): Promise<CommandResult & { changed: boolean }> {
+            return request('/api/commands/notifications/sync-due-reminders', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+    },
+
+    getSaleQueue(): Promise<SaleQueueSnapshot> {
+        return request('/api/sale-queue');
+    },
+
+    addSaleQueueItem(item: {
+        inventoryItemId: string;
+        firmId: string;
+        scannedCode: string;
+        label: string;
+        serialNumber?: string;
+    }): Promise<{ item: SaleQueueItem } & SaleQueueSnapshot> {
+        return request('/api/sale-queue', {
+            method: 'POST',
+            body: JSON.stringify(item),
+        });
+    },
+
+    removeSaleQueueItem(inventoryItemId: string): Promise<{ ok: boolean; removed: boolean } & SaleQueueSnapshot> {
+        return request(`/api/sale-queue/${encodeURIComponent(inventoryItemId)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    clearSaleQueue(): Promise<{ ok: boolean; removedCount: number } & SaleQueueSnapshot> {
+        return request('/api/sale-queue', {
+            method: 'DELETE',
+        });
+    },
+
+    claimSaleQueue(inventoryItemIds?: string[]): Promise<{
+        claimToken: string;
+        items: SaleQueueItem[];
+        pendingCount: number;
+        claimedCount: number;
+        serverTime: string;
+    }> {
+        return request('/api/sale-queue/claim', {
+            method: 'POST',
+            body: JSON.stringify(inventoryItemIds ? { inventoryItemIds } : {}),
+        });
+    },
+
+    releaseSaleQueue(
+        claimToken: string,
+        options?: { keepalive?: boolean }
+    ): Promise<{ ok: boolean; releasedCount: number } & SaleQueueSnapshot> {
+        return request('/api/sale-queue/release', {
+            method: 'POST',
+            body: JSON.stringify({ claimToken }),
+            keepalive: options?.keepalive,
+        });
+    },
+
+    completeSaleQueue(claimToken: string): Promise<{ ok: boolean; removedCount: number } & SaleQueueSnapshot> {
+        return request('/api/sale-queue/complete', {
+            method: 'POST',
+            body: JSON.stringify({ claimToken }),
+        });
+    },
 };
 
 async function downloadAuthenticatedFile(
@@ -722,22 +1169,11 @@ export interface DataSnapshotItem {
     collections: string[];
 }
 
-export interface AuditLogEntry {
-    id: string;
-    seq?: number;
-    date: string;
-    action: string;
-    source?: 'server' | 'client';
-    entityType?: string;
-    entityId?: string;
-    userRole: string;
-    username?: string;
-    details?: string;
-    snapshot?: string | null;
-    hasSnapshot?: boolean;
-    prevHash?: string | null;
-    entryHash?: string | null;
+export interface CheckoutResponse extends CommandResult {
+    transaction: Transaction;
 }
+
+export type { AuditLogEntry };
 
 export interface AuditVerifyResult {
     valid: boolean;

@@ -313,10 +313,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         const mode = config.preferences.eInvoiceMode ?? 'mock';
         const provider = config.preferences.eInvoiceGspProvider ?? 'generic';
         try {
-            updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Pending' }, { skipAudit: true });
+            // Reserve first: a number issued for a locked bill could not be stored.
+            if (!(await updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Pending' }, { skipAudit: true }))) return;
             const result = await generateEInvoice(tx, mode, provider);
             if (result.record) setServerCompliance(result.record);
-            updateTransactionCompliance(
+            await updateTransactionCompliance(
                 tx.id,
                 {
                     eInvoiceIrn: result.irn,
@@ -326,7 +327,6 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 },
                 {
                     skipAudit: mode === 'live',
-                    userRole: userRole ?? undefined,
                     auditDetails: `Generated ${result.status} E-Invoice IRN ${result.irn} (Ack ${result.ackNo}) in mock mode`,
                 }
             );
@@ -350,12 +350,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
             if (mode === 'live') {
                 void fetchComplianceStatus();
             }
-            updateTransactionCompliance(
+            await updateTransactionCompliance(
                 tx.id,
                 { eInvoiceStatus: 'Failed' },
                 {
                     skipAudit: mode === 'live',
-                    userRole: userRole ?? undefined,
                     auditDetails: `Mock E-Invoice generation failed: ${message}`,
                 }
             );
@@ -372,10 +371,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         const mode = config.preferences.eInvoiceMode ?? 'mock';
         const provider = config.preferences.eInvoiceGspProvider ?? 'generic';
         try {
-            updateTransactionCompliance(tx.id, { eWayBillStatus: 'Pending' }, { skipAudit: true });
+            // Reserve first: a number issued for a locked bill could not be stored.
+            if (!(await updateTransactionCompliance(tx.id, { eWayBillStatus: 'Pending' }, { skipAudit: true }))) return;
             const result = await generateEWayBill(tx, mode, provider);
             if (result.record) setServerCompliance(result.record);
-            updateTransactionCompliance(
+            await updateTransactionCompliance(
                 tx.id,
                 {
                     eWayBillNo: result.eWayBillNo,
@@ -384,7 +384,6 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 },
                 {
                     skipAudit: mode === 'live',
-                    userRole: userRole ?? undefined,
                     auditDetails: `Generated ${result.status} E-Way Bill #${result.eWayBillNo} in mock mode`,
                 }
             );
@@ -408,12 +407,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
             if (mode === 'live') {
                 void fetchComplianceStatus();
             }
-            updateTransactionCompliance(
+            await updateTransactionCompliance(
                 tx.id,
                 { eWayBillStatus: 'Failed' },
                 {
                     skipAudit: mode === 'live',
-                    userRole: userRole ?? undefined,
                     auditDetails: `Mock E-Way Bill generation failed: ${message}`,
                 }
             );
@@ -465,7 +463,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     provider
                 );
                 if (result.record) setServerCompliance(result.record);
-                updateTransactionCompliance(
+                await updateTransactionCompliance(
                     tx.id,
                     {
                         eInvoiceStatus: 'Cancelled',
@@ -475,7 +473,6 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     },
                     {
                         skipAudit: mode === 'live',
-                        userRole: userRole ?? undefined,
                         auditDetails: `Cancelled mock E-Invoice IRN ${effectiveIrn} (Reason ${cancelReasonCode}: ${trimmedRemarks})`,
                     }
                 );
@@ -494,7 +491,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     provider
                 );
                 if (result.record) setServerCompliance(result.record);
-                updateTransactionCompliance(
+                await updateTransactionCompliance(
                     tx.id,
                     {
                         eWayBillStatus: 'Cancelled',
@@ -504,7 +501,6 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     },
                     {
                         skipAudit: mode === 'live',
-                        userRole: userRole ?? undefined,
                         auditDetails: `Cancelled mock E-Way Bill #${effectiveEWayBillNo} (Reason ${cancelReasonCode}: ${trimmedRemarks})`,
                     }
                 );
@@ -865,7 +861,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                     Edit Sale
                                 </button>
                             )}
-                            {isGstComplianceDoc && (
+                            {userRole === 'admin' && isGstComplianceDoc && (
                                 <>
                                     <button
                                         type="button"

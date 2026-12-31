@@ -6,6 +6,8 @@ import https from 'https';
 import type { Server } from 'node:http';
 import { initDb, seedUsersIfEmpty, closeDb, backupDatabase, pruneExpiredSessions, scrubLegacyBackups } from './db.js';
 import { createApp } from './app.js';
+import { closeAllEventStreams } from './routes/events.js';
+import { closeSaleQueueStreams } from './routes/saleQueue.js';
 import { isLoopbackHost } from './security/urlValidation.js';
 import { initSecretStore, migrateLegacySecretsFromDb } from './services/secretStore.js';
 import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai/semanticLayerProcess.js';
@@ -207,6 +209,9 @@ async function gracefulShutdown(signal: string): Promise<void> {
 
     try {
         shutdownSemanticLayer();
+        // Open event streams would otherwise hold the server until the drain timeout.
+        closeSaleQueueStreams();
+        closeAllEventStreams();
         await closeHttpServer(activeServer, 5000);
         activeServer = null;
 
