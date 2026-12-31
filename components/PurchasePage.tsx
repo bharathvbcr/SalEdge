@@ -1,5 +1,7 @@
 
 import React, { useState, useMemo, useRef, useEffect, useCallback, useId } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
@@ -13,7 +15,7 @@ import { EmptyState } from './EmptyState.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { PurchaseImportModal } from './PurchaseImportModal.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
@@ -36,7 +38,16 @@ import { CONFIDENCE_LABELS, CONFIDENCE_STYLES, productDraftFromExtractionRow } f
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { serialsForQuantity, validateBatterySerials, fillSerialsFromPool } from '../utils/serialNumbers.ts';
 import { extractStateCode, resolvePurchaseSupply } from '../utils/gstCompliance.ts';
+import {
+    clearPurchaseDraft,
+    hasPurchaseDraft,
+    loadValidatedPurchaseDraft,
+    savePurchaseDraft,
+    type PurchaseDraft,
+} from '../utils/purchaseDraft.ts';
 import { QuickCreateEntityDrawer, QuickCreateEntityRequest } from './QuickCreateEntityDrawer.tsx';
+import { FormField, FormInput, FormSelect } from './FormField.tsx';
+import { purchaseFormSchema, PurchaseFormValues } from '../utils/formSchemas.ts';
 
 const STAGED_STATUS_STYLES: Record<StagedOcrRowStatus, string> = {
     'Ready': 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300',
@@ -62,13 +73,14 @@ const PurchaseFormModal: React.FC<{
     };
     ocrPrefill?: PurchaseOcrPrefill | null;
     aiEnabled?: boolean;
-}> = ({ onClose, onSave, onUpdate, existingPurchase, initialInvoiceImage, linkedUploadId, onConsumeUpload, initialDraft, ocrPrefill, aiEnabled }) => {
+    restoreDraft?: boolean;
+}> = ({ onClose, onSave, onUpdate, existingPurchase, initialInvoiceImage, linkedUploadId, onConsumeUpload, initialDraft, ocrPrefill, aiEnabled, restoreDraft = false }) => {
     const { suppliers, productTypes } = useMasterData();
     const { inventory } = useAppData();
     const { config } = useConfig();
     const { addToast } = useToast();
     const isEdit = !!existingPurchase;
-    
+
     const deriveGstMeta = (firmId: string, supplierGstin?: string, placeOfSupply?: string) => {
         const supply = resolvePurchaseSupply({
             placeOfSupply,
@@ -79,30 +91,62 @@ const PurchaseFormModal: React.FC<{
     };
     const supplierGstinOf = (supplierId: string) => suppliers.find(s => s.id === supplierId)?.gstin;
 
-    const [formData, setFormData] = useState(() => {
-        const initialFirmId = existingPurchase?.firmId || initialDraft?.firmId || config.preferences.defaultFirmId || '';
-        const initialSupplierId = existingPurchase?.supplierId || '';
-        const derived = deriveGstMeta(initialFirmId, supplierGstinOf(initialSupplierId));
+    const restoredDraft = useMemo(
+        () => (restoreDraft && !isEdit && !ocrPrefill ? loadValidatedPurchaseDraft() : null),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [],
+    );
+    const draftForm = restoredDraft?.formData;
+
+    const {
+        register,
+        handleSubmit: rhfHandleSubmit,
+        watch,
+        setValue,
+        getValues,
+        formState: { errors, isDirty: isFormDirty },
+    } = useForm<PurchaseFormValues>({
+        resolver: zodResolver(purchaseFormSchema),
+        defaultValues: {
+            firmId: existingPurchase?.firmId || draftForm?.firmId || initialDraft?.firmId || config.preferences.defaultFirmId || '',
+            supplierId: existingPurchase?.supplierId || draftForm?.supplierId || '',
+            supplierInvoiceNumber: existingPurchase?.supplierInvoiceNumber || draftForm?.supplierInvoiceNumber || initialDraft?.supplierInvoiceNumber || '',
+            date: existingPurchase?.date?.split('T')[0] || draftForm?.date || new Date().toISOString().split('T')[0],
+            status: (existingPurchase?.status || draftForm?.status || 'Received') as 'Received' | 'Ordered',
+            paymentStatus: (existingPurchase?.paymentStatus || draftForm?.paymentStatus || 'Due') as 'Paid' | 'Due' | 'Partial',
+            paidAmount: String(existingPurchase?.paidAmount || draftForm?.paidAmount || ''),
+            paymentMethod: (existingPurchase?.paymentMethod || draftForm?.paymentMethod || 'Bank Transfer') as PaymentMethod,
+            paymentDueDate: existingPurchase?.paymentDueDate?.split('T')[0] || draftForm?.paymentDueDate || '',
+            notes: existingPurchase?.notes || draftForm?.notes || initialDraft?.notes || '',
+        },
+    });
+
+    const [supply, setSupply] = useState<{ placeOfSupply: string; isInterstate: boolean }>(() => {
+        const saved = existingPurchase ?? draftForm;
+        const derived = deriveGstMeta(getValues('firmId'), supplierGstinOf(getValues('supplierId')));
         return {
-            firmId: initialFirmId,
-            supplierId: initialSupplierId,
-            supplierInvoiceNumber: existingPurchase?.supplierInvoiceNumber || initialDraft?.supplierInvoiceNumber || '',
-            date: existingPurchase?.date?.split('T')[0] || new Date().toISOString().split('T')[0],
-            status: (existingPurchase?.status || 'Received') as 'Received' | 'Ordered',
-            paymentStatus: (existingPurchase?.paymentStatus || 'Due') as 'Paid' | 'Due' | 'Partial',
-            paidAmount: existingPurchase?.paidAmount || 0,
-            paymentMethod: (existingPurchase?.paymentMethod || 'Bank Transfer') as PaymentMethod,
-            paymentDueDate: existingPurchase?.paymentDueDate?.split('T')[0] || '',
-            notes: existingPurchase?.notes || initialDraft?.notes || '',
-            placeOfSupply: existingPurchase?.placeOfSupply ?? derived.placeOfSupply,
-            isInterstate: typeof existingPurchase?.isInterstate === 'boolean' ? existingPurchase.isInterstate : derived.isInterstate,
+            placeOfSupply: saved?.placeOfSupply ?? derived.placeOfSupply,
+            isInterstate: saved?.isInterstate ?? derived.isInterstate,
         };
     });
+    const initialSupplyRef = useRef(supply);
+    const supplyTouched = supply.placeOfSupply !== initialSupplyRef.current.placeOfSupply
+        || supply.isInterstate !== initialSupplyRef.current.isInterstate;
+
+    const watchedFirmId = watch('firmId');
+    const watchedSupplierId = watch('supplierId');
+    const watchedPaymentStatus = watch('paymentStatus');
+    const purchaseStatus = watch('status') ?? 'Received';
+    const supplierInputRef = useRef<HTMLInputElement>(null);
 
     // Search state for Supplier
     const [supplierSearch, setSupplierSearch] = useState(() => {
         if (existingPurchase) {
             return suppliers.find(s => s.id === existingPurchase.supplierId)?.name || '';
+        }
+        if (restoredDraft?.supplierSearch) return restoredDraft.supplierSearch;
+        if (restoredDraft?.formData.supplierId) {
+            return suppliers.find(s => s.id === restoredDraft.formData.supplierId)?.name || '';
         }
         return '';
     });
@@ -112,7 +156,7 @@ const PurchaseFormModal: React.FC<{
     const [productSearch, setProductSearch] = useState('');
     const [showProductDropdown, setShowProductDropdown] = useState(false);
 
-    const [items, setItems] = useState<PurchaseItem[]>(existingPurchase?.items || []);
+    const [items, setItems] = useState<PurchaseItem[]>(existingPurchase?.items || restoredDraft?.items || []);
     const [invoiceImage, setInvoiceImage] = useState<string | undefined>(
         existingPurchase?.invoiceImage || initialInvoiceImage
     );
@@ -124,6 +168,7 @@ const PurchaseFormModal: React.FC<{
     });
     const [newItemSerials, setNewItemSerials] = useState<string[]>(['']);
     const [mobileSerialPool, setMobileSerialPool] = useState<string[]>(() => {
+        if (restoredDraft?.mobileSerialPool) return restoredDraft.mobileSerialPool;
         const fromDraft = initialDraft?.scannedSerials ?? [];
         const used = new Set(
             (existingPurchase?.items ?? [])
@@ -145,38 +190,37 @@ const PurchaseFormModal: React.FC<{
     const [pendingPrefill, setPendingPrefill] = useState<PurchaseOcrPrefill | null>(null);
 
     const stageOcrPrefill = (prefill: PurchaseOcrPrefill) => {
-        setFormData(prev => {
-            const base = {
-                ...prev,
-                supplierInvoiceNumber: prev.supplierInvoiceNumber || prefill.supplierInvoiceNumber || '',
-                date: prefill.date?.split('T')[0] || prev.date,
-            };
-            // A supplier already on the bill keeps its place of supply, even if the operator changed it.
-            if (prev.supplierId) return base;
-            const supplierId = prefill.supplierId || '';
-            const derived = deriveGstMeta(prev.firmId, supplierGstinOf(supplierId));
-            return {
-                ...base,
-                supplierId,
+        const current = getValues();
+        const setHeader = (field: 'supplierId' | 'supplierInvoiceNumber' | 'date', value: string) =>
+            setValue(field, value, { shouldDirty: true, shouldValidate: true });
+        if (!current.supplierInvoiceNumber && prefill.supplierInvoiceNumber) {
+            setHeader('supplierInvoiceNumber', prefill.supplierInvoiceNumber);
+        }
+        if (prefill.date) setHeader('date', prefill.date.split('T')[0]);
+        // A supplier already on the bill keeps its place of supply, even if the operator changed it.
+        if (!current.supplierId) {
+            if (prefill.supplierId) setHeader('supplierId', prefill.supplierId);
+            const derived = deriveGstMeta(current.firmId, supplierGstinOf(prefill.supplierId || ''));
+            setSupply({
                 placeOfSupply: prefill.placeOfSupply ?? derived.placeOfSupply,
                 isInterstate: prefill.isInterstate ?? derived.isInterstate,
-            };
-        });
-        if (prefill.supplierId && !formData.supplierId) {
+            });
+        }
+        if (prefill.supplierId && !current.supplierId) {
             const supplier = suppliers.find(s => s.id === prefill.supplierId);
             if (supplier) setSupplierSearch(supplier.name);
         }
         setStagedOcrRows(prefill.stagedRows);
         const headerWarnings: string[] = [];
-        if (formData.supplierId && prefill.supplierId && prefill.supplierId !== formData.supplierId) {
+        if (current.supplierId && prefill.supplierId && prefill.supplierId !== current.supplierId) {
             const scanned = suppliers.find(s => s.id === prefill.supplierId)?.name ?? prefill.extraction.supplierName;
             headerWarnings.push(`The scanned invoice is from "${scanned}", not the supplier selected on this bill.`);
         }
         if (
-            formData.supplierInvoiceNumber && prefill.supplierInvoiceNumber &&
-            prefill.supplierInvoiceNumber.trim() !== formData.supplierInvoiceNumber.trim()
+            current.supplierInvoiceNumber && prefill.supplierInvoiceNumber &&
+            prefill.supplierInvoiceNumber.trim() !== current.supplierInvoiceNumber.trim()
         ) {
-            headerWarnings.push(`The scanned invoice number is "${prefill.supplierInvoiceNumber}", but this bill has "${formData.supplierInvoiceNumber}".`);
+            headerWarnings.push(`The scanned invoice number is "${prefill.supplierInvoiceNumber}", but this bill has "${current.supplierInvoiceNumber}".`);
         }
         setOcrWarnings([...headerWarnings, ...prefill.warnings]);
         setOcrConfidence(prefill.confidence);
@@ -196,7 +240,7 @@ const PurchaseFormModal: React.FC<{
         }
         setIsExtracting(true);
         try {
-            const currentFirm = config.firms.find(f => f.id === formData.firmId);
+            const currentFirm = config.firms.find(f => f.id === watchedFirmId);
             const prefill = await extractPurchaseFromImage(
                 invoiceImage,
                 config.preferences.aiSettings,
@@ -336,7 +380,7 @@ const PurchaseFormModal: React.FC<{
         const check = canCommitStagedRow(row);
         if (!check.ok) return check.reason ?? 'Row is not ready to add.';
 
-        if (formData.status === 'Received') {
+        if (purchaseStatus === 'Received') {
             const serialError = validateBatterySerials(row.serialNumbers, row.quantity, inventory);
             if (serialError) return `Row #${row.extractionIndex + 1}: ${serialError}`;
             for (const serial of row.serialNumbers.map(s => s.trim()).filter(Boolean)) {
@@ -354,13 +398,13 @@ const PurchaseFormModal: React.FC<{
             addToast(error, 'warning');
             return;
         }
-        const purchaseItem = stagedRowToPurchaseItem(row, formData.status);
+        const purchaseItem = stagedRowToPurchaseItem(row, purchaseStatus);
         setItems(prev => [...prev, purchaseItem]);
         setStagedOcrRows(prev => prev.filter(r => r.extractionIndex !== row.extractionIndex));
         addToast(`Added row #${row.extractionIndex + 1} to purchase bill.`, 'success');
     };
 
-    const requireSerialsForStaging = formData.status === 'Received';
+    const requireSerialsForStaging = purchaseStatus === 'Received';
 
     const readyStagedRows = useMemo(
         () => stagedOcrRows.filter(row => isStagedRowReady(row, { requireSerials: requireSerialsForStaging })),
@@ -383,7 +427,7 @@ const PurchaseFormModal: React.FC<{
                 errors.push(error);
                 continue;
             }
-            const purchaseItem = stagedRowToPurchaseItem(row, formData.status);
+            const purchaseItem = stagedRowToPurchaseItem(row, purchaseStatus);
             toCommit.push(purchaseItem);
             committedIndices.add(row.extractionIndex);
             for (const s of (purchaseItem.serialNumbers ?? []).map(v => v.trim().toLowerCase()).filter(Boolean)) {
@@ -414,37 +458,28 @@ const PurchaseFormModal: React.FC<{
         );
     }, [productTypes, productSearch]);
 
-    const handleFirmChange = (newFirmId: string) => {
-        setFormData(prev => {
-            const previousFirmState = extractStateCode(config.firms.find(f => f.id === prev.firmId)?.shopDetails.gstin);
+    const handleFirmChange = (previousFirmId: string, newFirmId: string) => {
+        setSupply(prev => {
+            const previousFirmState = extractStateCode(config.firms.find(f => f.id === previousFirmId)?.shopDetails.gstin);
             // A state that was only defaulted from the previous firm must not follow
             // the bill to another firm, or a local purchase turns interstate.
             const recorded = prev.placeOfSupply !== previousFirmState ? prev.placeOfSupply : undefined;
-            const supplierGstin = supplierGstinOf(prev.supplierId);
-            return {
-                ...prev,
-                firmId: newFirmId,
-                ...deriveGstMeta(newFirmId, supplierGstin, extractStateCode(supplierGstin) ?? recorded),
-            };
+            const supplierGstin = supplierGstinOf(getValues('supplierId'));
+            return deriveGstMeta(newFirmId, supplierGstin, extractStateCode(supplierGstin) ?? recorded);
         });
     };
 
     const handleSelectSupplier = (supplier: Supplier) => {
-        const derived = deriveGstMeta(formData.firmId, supplier.gstin);
-        setFormData(prev => ({
-            ...prev,
-            supplierId: supplier.id,
-            placeOfSupply: derived.placeOfSupply,
-            isInterstate: derived.isInterstate,
-        }));
+        setSupply(deriveGstMeta(getValues('firmId'), supplier.gstin));
+        setValue('supplierId', supplier.id, { shouldDirty: true, shouldValidate: true });
         setSupplierSearch(supplier.name);
         setShowSupplierDropdown(false);
     };
 
     const handlePlaceOfSupplyChange = (nextPlaceOfSupply: string) => {
-        const firm = config.firms.find(f => f.id === formData.firmId);
+        const firm = config.firms.find(f => f.id === watchedFirmId);
         const firmState = extractStateCode(firm?.shopDetails.gstin);
-        setFormData(prev => ({
+        setSupply(prev => ({
             ...prev,
             placeOfSupply: nextPlaceOfSupply,
             isInterstate: nextPlaceOfSupply && firmState
@@ -470,7 +505,7 @@ const PurchaseFormModal: React.FC<{
         setNewItem(prev => ({ ...prev, quantity }));
         setNewItemSerials(prev => {
             const next = serialsForQuantity(quantity, prev);
-            if (formData.status !== 'Received' || mobileSerialPool.length === 0) return next;
+            if (purchaseStatus !== 'Received' || mobileSerialPool.length === 0) return next;
             const { filled } = fillSerialsFromPool(next, mobileSerialPool);
             return filled;
         });
@@ -498,7 +533,7 @@ const PurchaseFormModal: React.FC<{
     };
 
     const validatePurchaseItemSerials = (item: PurchaseItem, _firmId: string, existingInventory = inventory): string | null => {
-        if (formData.status !== 'Received') return null;
+        if (purchaseStatus !== 'Received') return null;
         return validateBatterySerials(item.serialNumbers ?? [], item.quantity, existingInventory);
     };
 
@@ -517,7 +552,7 @@ const PurchaseFormModal: React.FC<{
         }
         let serialSlots = newItemSerials.map(s => s.trim());
 
-        if (formData.status === 'Received') {
+        if (purchaseStatus === 'Received') {
             const { filled, consumed, remaining } = fillSerialsFromPool(
                 serialsForQuantity(quantity, serialSlots),
                 mobileSerialPool,
@@ -537,7 +572,7 @@ const PurchaseFormModal: React.FC<{
         const totalExclTax = roundPaise(price * quantity);
         const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
         const total = roundPaise(totalExclTax + taxAmount);
-        const split = splitTaxAmount(taxAmount, formData.isInterstate);
+        const split = splitTaxAmount(taxAmount, supply.isInterstate);
         const selectedProduct = productTypes.find(p => p.id === newItem.productTypeId);
 
         const item: PurchaseItem = {
@@ -550,7 +585,7 @@ const PurchaseFormModal: React.FC<{
             taxAmount,
             total,
             batchNumber: newItem.batchNumber,
-            serialNumbers: formData.status === 'Received'
+            serialNumbers: purchaseStatus === 'Received'
                 ? serialSlots
                 : serialNumbers,
             hsnCode: newItem.hsnCode || selectedProduct?.hsnCode,
@@ -595,7 +630,7 @@ const PurchaseFormModal: React.FC<{
             const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
             const total = roundPaise(totalExclTax + taxAmount);
 
-            const serialNumbers = field === 'quantity' && formData.status === 'Received'
+            const serialNumbers = field === 'quantity' && purchaseStatus === 'Received'
                 ? serialsForQuantity(quantity, item.serialNumbers ?? [])
                 : item.serialNumbers;
 
@@ -616,7 +651,7 @@ const PurchaseFormModal: React.FC<{
         const acc = items.reduce((sum, item) => {
             const lineSubtotal = roundPaise(item.unitPrice * item.quantity);
             const lineTax = roundPaise(item.taxAmount);
-            const split = splitTaxAmount(lineTax, formData.isInterstate);
+            const split = splitTaxAmount(lineTax, supply.isInterstate);
             return {
                 subtotal: sum.subtotal + lineSubtotal,
                 tax: sum.tax + lineTax,
@@ -634,26 +669,78 @@ const PurchaseFormModal: React.FC<{
             igst: roundPaise(acc.igst),
             total: roundPaise(acc.total),
         };
-    }, [items, formData.isInterstate]);
+    }, [items, supply.isInterstate]);
+
+    const submittedRef = useRef(false);
+    const draftSnapshotRef = useRef<PurchaseDraft | null>(null);
+
+    const formValues = watch();
+    const hasDraftContent =
+        isFormDirty ||
+        items.length > 0 ||
+        supplierSearch.trim().length > 0 ||
+        (formValues.supplierInvoiceNumber ?? '').trim().length > 0 ||
+        (formValues.notes ?? '').trim().length > 0;
+    const isDirty = isEdit
+        ? isFormDirty || items !== existingPurchase?.items || invoiceImage !== existingPurchase?.invoiceImage || supplyTouched || stagedOcrRows.length > 0
+        : hasDraftContent || Boolean(invoiceImage) || stagedOcrRows.length > 0;
+
+    // Snapshot for the unmount/pagehide flush below.
+    draftSnapshotRef.current = !isEdit && hasDraftContent
+        ? {
+            savedAt: new Date().toISOString(),
+            formData: {
+                ...formValues,
+                status: purchaseStatus,
+                notes: formValues.notes ?? '',
+                paidAmount: Number(formValues.paidAmount) || 0,
+                ...supply,
+            },
+            supplierSearch,
+            items,
+            mobileSerialPool,
+        }
+        : null;
 
     useEffect(() => {
-        if (formData.paymentStatus === 'Paid') {
-            setFormData(prev => prev.paidAmount === totals.total ? prev : { ...prev, paidAmount: totals.total });
-        }
-    }, [formData.paymentStatus, totals.total]);
+        if (isEdit) return;
+        const flush = () => {
+            if (submittedRef.current) return;
+            if (draftSnapshotRef.current) {
+                savePurchaseDraft({
+                    ...draftSnapshotRef.current,
+                    savedAt: new Date().toISOString(),
+                });
+            }
+        };
+        const id = window.setInterval(flush, 15000);
+        const onVis = () => {
+            if (document.visibilityState === 'hidden') flush();
+        };
+        window.addEventListener('pagehide', flush);
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            window.clearInterval(id);
+            window.removeEventListener('pagehide', flush);
+            document.removeEventListener('visibilitychange', onVis);
+            flush();
+        };
+    }, [isEdit]);
 
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
+    useEffect(() => {
+        if (watchedPaymentStatus === 'Paid') {
+            const next = String(totals.total);
+            if (getValues('paidAmount') !== next) setValue('paidAmount', next);
+        }
+    }, [watchedPaymentStatus, totals.total, getValues, setValue]);
+
+    const onValidSubmit = (data: PurchaseFormValues) => {
         if (stagedOcrRows.length > 0) {
             addToast(`${stagedOcrRows.length} scanned row(s) are still waiting for review. Add them to the bill or dismiss them before saving.`, 'warning');
             return;
         }
         if (items.length === 0) {
             addToast('Please add items to purchase', 'warning');
-            return;
-        }
-        if (!formData.supplierId || !formData.firmId) {
-            addToast('Please select firm and supplier', 'warning');
             return;
         }
 
@@ -664,9 +751,9 @@ const PurchaseFormModal: React.FC<{
             }
         }
 
-        if (formData.status === 'Received') {
+        if (purchaseStatus === 'Received') {
             for (const item of items) {
-                const serialError = validatePurchaseItemSerials(item, formData.firmId);
+                const serialError = validatePurchaseItemSerials(item, data.firmId);
                 if (serialError) {
                     addToast(serialError, 'warning');
                     return;
@@ -674,16 +761,16 @@ const PurchaseFormModal: React.FC<{
             }
         }
 
-        const effectivePaidAmount = formData.paymentStatus === 'Paid'
+        const effectivePaidAmount = data.paymentStatus === 'Paid'
             ? totals.total
-            : formData.paymentStatus === 'Due'
+            : data.paymentStatus === 'Due'
                 ? 0
-                : roundPaise(Number(formData.paidAmount) || 0);
+                : roundPaise(Number(data.paidAmount) || 0);
 
         const reconciledItems: PurchaseItem[] = items.map(item => {
             const lineSubtotal = roundPaise(item.unitPrice * item.quantity);
             const taxAmount = roundPaise(item.taxAmount);
-            const split = splitTaxAmount(taxAmount, formData.isInterstate);
+            const split = splitTaxAmount(taxAmount, supply.isInterstate);
             const pt = productTypes.find(p => p.id === item.productTypeId);
             return {
                 ...item,
@@ -697,9 +784,16 @@ const PurchaseFormModal: React.FC<{
         });
 
         const payload = {
-            ...formData,
-            placeOfSupply: formData.placeOfSupply || undefined,
-            isInterstate: formData.isInterstate,
+            firmId: data.firmId,
+            supplierId: data.supplierId,
+            supplierInvoiceNumber: data.supplierInvoiceNumber.trim(),
+            date: data.date,
+            status: purchaseStatus,
+            paymentStatus: data.paymentStatus,
+            paymentMethod: data.paymentMethod as PaymentMethod,
+            notes: data.notes ?? '',
+            placeOfSupply: supply.placeOfSupply || undefined,
+            isInterstate: supply.isInterstate,
             entryDate: existingPurchase?.entryDate || new Date().toISOString(),
             items: reconciledItems,
             subtotal: totals.subtotal,
@@ -709,10 +803,13 @@ const PurchaseFormModal: React.FC<{
             totalIgst: totals.igst,
             totalAmount: totals.total,
             paidAmount: effectivePaidAmount,
-            paymentDueDate: formData.paymentStatus !== 'Paid' && formData.paymentDueDate ? formData.paymentDueDate : undefined,
+            paymentDueDate: data.paymentStatus !== 'Paid' && data.paymentDueDate ? data.paymentDueDate : undefined,
             invoiceImage,
         };
 
+        submittedRef.current = true;
+        // Editing a saved bill must not discard an unrelated new-bill draft.
+        if (!isEdit) clearPurchaseDraft();
         if (isEdit && existingPurchase && onUpdate) {
             onUpdate({ ...payload, id: existingPurchase.id });
         } else {
@@ -721,6 +818,14 @@ const PurchaseFormModal: React.FC<{
         }
         onClose();
     };
+
+    const onInvalidSubmit = (fieldErrors: typeof errors) => {
+        if (!fieldErrors.firmId && fieldErrors.supplierId) {
+            supplierInputRef.current?.focus();
+        }
+    };
+
+    const handleSubmit = rhfHandleSubmit(onValidSubmit, onInvalidSubmit);
 
     const handleInvoiceImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -734,41 +839,53 @@ const PurchaseFormModal: React.FC<{
         e.target.value = '';
     };
 
-    const activeFirm = config.firms.find(f => f.id === formData.firmId);
+    const activeFirm = config.firms.find(f => f.id === watchedFirmId);
 
     return (
-        <Modal onClose={onClose} size="xl" ariaLabel={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'}>
+        <Modal
+            onClose={onClose}
+            size="xl"
+            ariaLabel={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'}
+            isDirty={isDirty}
+            dirtyTitle={isEdit ? 'Discard Purchase Changes?' : 'Close Unfinished Purchase?'}
+            dirtyMessage={isEdit
+                ? 'Your changes to this purchase bill have not been saved. Closing will discard them.'
+                : 'This purchase bill has not been saved. Your entries will be kept as a draft so you can resume later (except the invoice photo).'}
+        >
                 <ModalHeader title={isEdit ? 'Edit Purchase Bill' : 'New Purchase Entry'} onClose={onClose} />
                 
-                <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+                <form onSubmit={handleSubmit} noValidate className="flex flex-col flex-1 min-h-0">
                 <main className="flex-1 overflow-y-auto p-6 space-y-6 max-h-[70vh]">
                     {/* Header Details */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                         <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Billing Firm</label>
-                            <select value={formData.firmId} onChange={e => handleFirmChange(e.target.value)} className="form-input">
-                                {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
-                            </select>
+                            <FormField label="Billing Firm" required error={errors.firmId?.message} labelClassName="block text-xs font-medium text-text-muted mb-1">
+                                <FormSelect {...register('firmId', { onChange: e => handleFirmChange(watchedFirmId, e.target.value) })}>
+                                    {config.firms.map(f => <option key={f.id} value={f.id}>{f.shopDetails.name}</option>)}
+                                </FormSelect>
+                            </FormField>
                             {config.firms.length > 1 && <SharedStockHint className="mt-1" />}
                         </div>
                         <div className="relative">
-                            <label className="block text-xs font-medium text-text-muted mb-1">Supplier</label>
-                            <div className="relative">
-                                <input
-                                    type="text"
-                                    placeholder="Search Supplier..."
-                                    value={supplierSearch}
-                                    onChange={(e) => {
-                                        setSupplierSearch(e.target.value);
-                                        setShowSupplierDropdown(true);
-                                        if(formData.supplierId) setFormData({...formData, supplierId: ''});
-                                    }}
-                                    onFocus={() => setShowSupplierDropdown(true)}
-                                    onBlur={() => setTimeout(() => setShowSupplierDropdown(false), 200)}
-                                    className={`form-input pr-8 ${!formData.supplierId && supplierSearch ? 'border-yellow-500' : ''}`}
-                                />
-                                <IconChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted pointer-events-none" />
-                            </div>
+                            <FormField label="Supplier" required error={errors.supplierId?.message} labelClassName="block text-xs font-medium text-text-muted mb-1">
+                                <div className="relative">
+                                    <FormInput
+                                        ref={supplierInputRef}
+                                        type="text"
+                                        placeholder="Search Supplier..."
+                                        value={supplierSearch}
+                                        onChange={(e) => {
+                                            setSupplierSearch(e.target.value);
+                                            setShowSupplierDropdown(true);
+                                            if (watchedSupplierId) setValue('supplierId', '', { shouldDirty: true, shouldValidate: true });
+                                        }}
+                                        onFocus={() => setShowSupplierDropdown(true)}
+                                        onBlur={() => setTimeout(() => setShowSupplierDropdown(false), 200)}
+                                        className={`pr-8 ${!watchedSupplierId && supplierSearch ? 'border-yellow-500' : ''}`}
+                                    />
+                                    <IconChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted pointer-events-none" />
+                                </div>
+                            </FormField>
                             {showSupplierDropdown && (
                                 <ul className="absolute z-20 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-56 overflow-y-auto shadow-xl">
                                     {filteredSuppliers.length > 0 ? (
@@ -796,30 +913,21 @@ const PurchaseFormModal: React.FC<{
                                 </ul>
                             )}
                         </div>
-                        <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Order Status</label>
-                            <select
-                                aria-label="Order Status"
-                                value={formData.status}
-                                onChange={e => setFormData({ ...formData, status: e.target.value as 'Received' | 'Ordered' })}
-                                className="form-input"
-                            >
+                        <FormField label="Order Status" labelClassName="block text-xs font-medium text-text-muted mb-1">
+                            <FormSelect {...register('status')}>
                                 <option value="Received">Received (requires serials)</option>
                                 <option value="Ordered">Ordered (serials optional)</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Invoice No.</label>
-                            <input type="text" value={formData.supplierInvoiceNumber} onChange={e => setFormData({...formData, supplierInvoiceNumber: e.target.value})} className="form-input" />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Invoice Date</label>
-                            <input type="date" value={formData.date} onChange={e => setFormData({...formData, date: e.target.value})} className="form-input" />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Notes (optional)</label>
-                            <input type="text" placeholder="Optional remarks" value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} className="form-input" />
-                        </div>
+                            </FormSelect>
+                        </FormField>
+                        <FormField label="Invoice No." required={purchaseStatus === 'Received'} error={errors.supplierInvoiceNumber?.message} labelClassName="block text-xs font-medium text-text-muted mb-1">
+                            <FormInput type="text" {...register('supplierInvoiceNumber')} />
+                        </FormField>
+                        <FormField label="Invoice Date" required error={errors.date?.message} labelClassName="block text-xs font-medium text-text-muted mb-1">
+                            <FormInput type="date" {...register('date')} />
+                        </FormField>
+                        <FormField label="Notes (optional)" labelClassName="block text-xs font-medium text-text-muted mb-1">
+                            <FormInput type="text" placeholder="Optional remarks" {...register('notes')} />
+                        </FormField>
                     </div>
 
                     {/* GST Supply Details */}
@@ -830,7 +938,7 @@ const PurchaseFormModal: React.FC<{
                             </label>
                             <select
                                 id="purchase-place-of-supply"
-                                value={formData.placeOfSupply}
+                                value={supply.placeOfSupply}
                                 onChange={e => handlePlaceOfSupplyChange(e.target.value)}
                                 className="form-input"
                             >
@@ -846,13 +954,13 @@ const PurchaseFormModal: React.FC<{
                             <label className="flex items-center gap-2 text-sm font-medium text-text-primary cursor-pointer">
                                 <input
                                     type="checkbox"
-                                    checked={formData.isInterstate}
-                                    onChange={e => setFormData(prev => ({ ...prev, isInterstate: e.target.checked }))}
+                                    checked={supply.isInterstate}
+                                    onChange={e => setSupply(prev => ({ ...prev, isInterstate: e.target.checked }))}
                                 />
                                 <span>Interstate Supply (IGST)</span>
                             </label>
-                            <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${formData.isInterstate ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300' : 'bg-bg-tertiary text-text-muted'}`}>
-                                {formData.isInterstate ? 'IGST' : 'CGST + SGST'}
+                            <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${supply.isInterstate ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300' : 'bg-bg-tertiary text-text-muted'}`}>
+                                {supply.isInterstate ? 'IGST' : 'CGST + SGST'}
                             </span>
                         </div>
                     </div>
@@ -1002,6 +1110,7 @@ const PurchaseFormModal: React.FC<{
                                                                 type="button"
                                                                 onClick={() => handleDiscardStagedRow(row.extractionIndex)}
                                                                 title="Discard staged row"
+                                                                aria-label="Discard staged row"
                                                                 className="btn-icon text-negative"
                                                             >
                                                                 <IconTrash className="h-4 w-4" />
@@ -1212,23 +1321,24 @@ const PurchaseFormModal: React.FC<{
                         <h4 className="font-semibold text-text-primary">Add Line Items</h4>
                         <div className="grid grid-cols-1 md:grid-cols-6 gap-2 items-end">
                             <div className="md:col-span-2 relative">
-                                <label className="block text-xs font-medium text-text-muted">Product</label>
-                                <div className="relative">
-                                    <input
-                                        type="text"
-                                        placeholder="Search Product..."
-                                        value={productSearch}
-                                        onChange={(e) => {
-                                            setProductSearch(e.target.value);
-                                            setShowProductDropdown(true);
-                                            if(newItem.productTypeId) setNewItem({...newItem, productTypeId: ''});
-                                        }}
-                                        onFocus={() => setShowProductDropdown(true)}
-                                        onBlur={() => setTimeout(() => setShowProductDropdown(false), 200)}
-                                        className="form-input w-full pr-8"
-                                    />
-                                    <IconChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted pointer-events-none" />
-                                </div>
+                                <FormField label="Product" labelClassName="block text-xs font-medium text-text-muted">
+                                    <div className="relative">
+                                        <FormInput
+                                            type="text"
+                                            placeholder="Search Product..."
+                                            value={productSearch}
+                                            onChange={(e) => {
+                                                setProductSearch(e.target.value);
+                                                setShowProductDropdown(true);
+                                                if(newItem.productTypeId) setNewItem({...newItem, productTypeId: ''});
+                                            }}
+                                            onFocus={() => setShowProductDropdown(true)}
+                                            onBlur={() => setTimeout(() => setShowProductDropdown(false), 200)}
+                                            className="w-full pr-8"
+                                        />
+                                        <IconChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-text-muted pointer-events-none" />
+                                    </div>
+                                </FormField>
                                 {showProductDropdown && (
                                     <ul className="absolute z-20 w-full bg-bg-secondary border border-border-color rounded-md mt-1 max-h-56 overflow-y-auto shadow-xl left-0">
                                         {filteredProducts.length > 0 ? (
@@ -1256,29 +1366,25 @@ const PurchaseFormModal: React.FC<{
                                     </ul>
                                 )}
                             </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted">Batch/Model Year</label>
-                                <input type="text" placeholder="Batch No" value={newItem.batchNumber || ''} onChange={e => setNewItem({...newItem, batchNumber: e.target.value})} className="form-input" />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted">Qty</label>
-                                <input type="number" placeholder="1" value={newItem.quantity} onChange={e => handleQuantityChange(Number(e.target.value))} className="form-input" min="1" />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted">Price (Ex.Tax)</label>
-                                <input type="number" placeholder="Cost" value={newItem.unitPrice || ''} onChange={e => setNewItem({...newItem, unitPrice: Number(e.target.value)})} className="form-input" />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-medium text-text-muted">MRP</label>
-                                <input type="number" placeholder="MRP" value={newItem.mrp || ''} onChange={e => setNewItem({...newItem, mrp: Number(e.target.value)})} className="form-input" />
-                            </div>
+                            <FormField label="Batch/Model Year" labelClassName="block text-xs font-medium text-text-muted">
+                                <FormInput type="text" placeholder="Batch No" value={newItem.batchNumber || ''} onChange={e => setNewItem({...newItem, batchNumber: e.target.value})} />
+                            </FormField>
+                            <FormField label="Qty" labelClassName="block text-xs font-medium text-text-muted">
+                                <FormInput type="number" placeholder="1" value={newItem.quantity} onChange={e => handleQuantityChange(Number(e.target.value))} min="1" />
+                            </FormField>
+                            <FormField label="Price (Ex.Tax)" labelClassName="block text-xs font-medium text-text-muted">
+                                <FormInput type="number" placeholder="Cost" value={newItem.unitPrice || ''} onChange={e => setNewItem({...newItem, unitPrice: Number(e.target.value)})} />
+                            </FormField>
+                            <FormField label="MRP" labelClassName="block text-xs font-medium text-text-muted">
+                                <FormInput type="number" placeholder="MRP" value={newItem.mrp || ''} onChange={e => setNewItem({...newItem, mrp: Number(e.target.value)})} />
+                            </FormField>
                         </div>
-                        {formData.status === 'Received' && (newItem.quantity ?? 1) > 0 && (
+                        {purchaseStatus === 'Received' && (newItem.quantity ?? 1) > 0 && (
                             <div className="space-y-2">
                                 <div className="flex items-center justify-between gap-2">
-                                    <label className="block text-xs font-medium text-text-muted">
+                                    <span className="block text-xs font-medium text-text-muted">
                                         Serial Numbers ({newItemSerials.filter(s => s.trim()).length}/{newItem.quantity ?? 1}) — one per battery
-                                    </label>
+                                    </span>
                                     {mobileSerialPool.length > 0 && (
                                         <button type="button" onClick={handleFillSerialsFromMobile} className="btn-secondary btn-sm">
                                             Fill from mobile ({mobileSerialPool.length})
@@ -1290,6 +1396,7 @@ const PurchaseFormModal: React.FC<{
                                         <input
                                             key={index}
                                             type="text"
+                                            aria-label={`Serial #${index + 1}`}
                                             placeholder={`Serial #${index + 1}`}
                                             value={serial}
                                             onChange={e => handleSerialChange(index, e.target.value)}
@@ -1346,7 +1453,7 @@ const PurchaseFormModal: React.FC<{
                                                 />
                                             </td>
                                             <td>
-                                                {formData.status === 'Received' ? (
+                                                {purchaseStatus === 'Received' ? (
                                                     <div className="grid grid-cols-1 gap-1 min-w-[140px]">
                                                         {serialsForQuantity(item.quantity, item.serialNumbers ?? []).map((serial, serialIdx) => (
                                                             <input
@@ -1405,7 +1512,7 @@ const PurchaseFormModal: React.FC<{
                                                 </div>
                                             </td>
                                             <td className="text-right font-medium">{item.total.toFixed(2)}</td>
-                                            <td className="text-center"><button type="button" onClick={() => handleRemoveItem(idx)} className="btn-icon text-negative"><IconTrash className="h-4 w-4"/></button></td>
+                                            <td className="text-center"><button type="button" onClick={() => handleRemoveItem(idx)} className="btn-icon text-negative" aria-label="Remove item"><IconTrash className="h-4 w-4"/></button></td>
                                         </tr>
                                     )
                                 })}
@@ -1419,7 +1526,7 @@ const PurchaseFormModal: React.FC<{
                         <div className="w-full sm:w-2/3 md:w-1/2 lg:w-1/3 space-y-2 text-right">
                             <div className="flex justify-between text-text-secondary"><span>Subtotal:</span> <span>{activeFirm?.financials.currencySymbol}{totals.subtotal.toFixed(2)}</span></div>
                             <div className="flex justify-between text-text-secondary"><span>Total Tax:</span> <span>{activeFirm?.financials.currencySymbol}{totals.tax.toFixed(2)}</span></div>
-                            {formData.isInterstate ? (
+                            {supply.isInterstate ? (
                                 <div className="flex justify-between text-xs text-text-muted"><span>IGST:</span> <span>{activeFirm?.financials.currencySymbol}{totals.igst.toFixed(2)}</span></div>
                             ) : (
                                 <>
@@ -1430,60 +1537,45 @@ const PurchaseFormModal: React.FC<{
                             <div className="flex justify-between font-bold text-lg text-text-primary"><span>Total Amount:</span> <span>{activeFirm?.financials.currencySymbol}{totals.total.toFixed(2)}</span></div>
                             
                             <div className="pt-4 space-y-2">
-                                <div className="flex items-center justify-end gap-2">
-                                    <label className="text-sm">Payment Status:</label>
-                                    <select
-                                        aria-label="Payment Status"
-                                        value={formData.paymentStatus}
-                                        onChange={e => {
-                                            const nextStatus = e.target.value as 'Paid' | 'Due' | 'Partial';
-                                            setFormData(prev => ({
-                                                ...prev,
-                                                paymentStatus: nextStatus,
-                                                paidAmount: nextStatus === 'Paid'
-                                                    ? totals.total
-                                                    : nextStatus === 'Due'
-                                                        ? 0
-                                                        : prev.paidAmount,
-                                            }));
-                                        }}
+                                <FormField label="Payment Status:" layout="horizontal" className="justify-end" labelClassName="text-sm">
+                                    <FormSelect
+                                        {...register('paymentStatus', {
+                                            onChange: e => {
+                                                if (e.target.value === 'Due') setValue('paidAmount', '');
+                                            },
+                                        })}
                                         className="form-input w-auto py-1"
                                     >
                                         <option value="Due">Credit / Due</option>
                                         <option value="Paid">Paid Fully</option>
                                         <option value="Partial">Partial</option>
-                                    </select>
-                                </div>
-                                {formData.paymentStatus !== 'Due' && (
+                                    </FormSelect>
+                                </FormField>
+                                {watchedPaymentStatus !== 'Due' && (
                                     <>
-                                    <div className="flex items-center justify-end gap-2">
-                                        <label className="text-sm">Paid Amount:</label>
-                                        <input
+                                    <FormField label="Paid Amount:" layout="horizontal" error={errors.paidAmount?.message} className="justify-end" labelClassName="text-sm">
+                                        <FormInput
                                             type="number"
                                             step="0.01"
-                                            aria-label="Paid Amount"
-                                            value={formData.paidAmount}
-                                            readOnly={formData.paymentStatus === 'Paid'}
-                                            onChange={e => setFormData({...formData, paidAmount: Number(e.target.value)})}
-                                            className={`form-input w-32 text-right ${formData.paymentStatus === 'Paid' ? 'bg-bg-tertiary/70 text-text-secondary' : ''}`}
+                                            {...register('paidAmount')}
+                                            readOnly={watchedPaymentStatus === 'Paid'}
+                                            className={`form-input w-32 text-right ${watchedPaymentStatus === 'Paid' ? 'bg-bg-tertiary/70 text-text-secondary' : ''}`}
                                         />
-                                    </div>
-                                    <div className="flex items-center justify-end gap-2">
-                                        <label className="text-sm">Payment Method:</label>
-                                        <select value={formData.paymentMethod} onChange={e => setFormData({...formData, paymentMethod: e.target.value as PaymentMethod})} className="form-input w-auto py-1">
+                                    </FormField>
+                                    <FormField label="Payment Method:" layout="horizontal" className="justify-end" labelClassName="text-sm">
+                                        <FormSelect {...register('paymentMethod')} className="form-input w-auto py-1">
                                             <option value="Bank Transfer">Bank Transfer</option>
                                             <option value="UPI">UPI</option>
                                             <option value="Cash">Cash</option>
                                             <option value="Card">Card</option>
-                                        </select>
-                                    </div>
+                                        </FormSelect>
+                                    </FormField>
                                     </>
                                 )}
-                                {formData.paymentStatus !== 'Paid' && (
-                                    <div className="flex items-center justify-end gap-2">
-                                        <label className="text-sm">Payment Due Date:</label>
-                                        <input type="date" value={formData.paymentDueDate} onChange={e => setFormData({...formData, paymentDueDate: e.target.value})} className="form-input w-auto" />
-                                    </div>
+                                {watchedPaymentStatus !== 'Paid' && (
+                                    <FormField label="Payment Due Date:" layout="horizontal" className="justify-end" labelClassName="text-sm">
+                                        <FormInput type="date" {...register('paymentDueDate')} className="w-auto" />
+                                    </FormField>
                                 )}
                             </div>
                         </div>
@@ -1491,7 +1583,7 @@ const PurchaseFormModal: React.FC<{
                 </main>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} />
                         <button type="submit" className="btn-primary">{isEdit ? 'Update Purchase' : 'Save Purchase'}</button>
                     </div>
                 </ModalFooter>
@@ -1529,8 +1621,11 @@ export const PurchasePage: React.FC = () => {
     const advancedBackupRef = useRef<HTMLDivElement>(null);
     const advancedBackupMenuId = useId();
     const [isModalOpen, setModalOpen] = useState(false);
+    const [pendingDraftPrompt, setPendingDraftPrompt] = useState(false);
+    const [restoreDraft, setRestoreDraft] = useState(false);
     const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
     const [purchaseToDelete, setPurchaseToDelete] = useState<Purchase | null>(null);
+    const [uploadToDelete, setUploadToDelete] = useState<PurchaseInvoiceUpload | null>(null);
     const [importFormat, setImportFormat] = useState<'csv' | 'json' | null>(null);
     const [pendingUpload, setPendingUpload] = useState<PurchaseInvoiceUpload | null>(null);
     const [viewingImage, setViewingImage] = useState<string | null>(null);
@@ -1600,12 +1695,22 @@ export const PurchasePage: React.FC = () => {
         return filteredPurchases.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredPurchases, currentPage, itemsPerPage]);
 
-    const openNewPurchase = useCallback((upload?: PurchaseInvoiceUpload | null, prefill?: PurchaseOcrPrefill | null) => {
+    const openNewPurchase = useCallback((upload?: PurchaseInvoiceUpload | null, prefill?: PurchaseOcrPrefill | null, fromDraft = false) => {
         setEditingPurchase(null);
         setPendingUpload(upload ?? null);
         setOcrPrefill(prefill ?? null);
+        setRestoreDraft(fromDraft);
+        if (!fromDraft && !upload && !prefill) clearPurchaseDraft();
         setModalOpen(true);
     }, []);
+
+    const tryOpenNewPurchase = useCallback(() => {
+        if (hasPurchaseDraft()) {
+            setPendingDraftPrompt(true);
+        } else {
+            openNewPurchase(null, null, false);
+        }
+    }, [openNewPurchase]);
 
     useEffect(() => {
         const { open, uploadId } = consumeOpenPurchaseRequest();
@@ -1613,17 +1718,18 @@ export const PurchasePage: React.FC = () => {
         if (uploadId) {
             const upload = purchaseInvoiceQueue.find(u => u.id === uploadId);
             if (upload) openNewPurchase(upload);
-            else openNewPurchase(null);
+            else tryOpenNewPurchase();
         } else {
-            openNewPurchase(null);
+            tryOpenNewPurchase();
         }
-    }, [openNewPurchase, purchaseInvoiceQueue]);
+    }, [openNewPurchase, tryOpenNewPurchase, purchaseInvoiceQueue]);
 
     const handleCloseModal = () => {
         setModalOpen(false);
         setEditingPurchase(null);
         setPendingUpload(null);
         setOcrPrefill(null);
+        setRestoreDraft(false);
     };
 
     const handleScanWithAI = async (upload: PurchaseInvoiceUpload) => {
@@ -1785,7 +1891,7 @@ export const PurchasePage: React.FC = () => {
                             </div>
                         )}
                     </div>
-                    <button onClick={() => openNewPurchase(null)} className="btn-primary">
+                    <button onClick={tryOpenNewPurchase} className="btn-primary">
                         <IconPlus className="h-4 w-4" /> New Purchase Bill
                     </button>
                 </div>
@@ -1848,7 +1954,7 @@ export const PurchasePage: React.FC = () => {
                                             >
                                                 Attach to Bill
                                             </button>
-                                            <button onClick={() => removePurchaseInvoiceUpload(upload.id)} className="btn-secondary btn-sm w-full text-red-600">Delete</button>
+                                            <button onClick={() => setUploadToDelete(upload)} className="btn-secondary btn-sm w-full text-red-600">Delete</button>
                                         </div>
                                     </div>
                                 </div>
@@ -1859,7 +1965,7 @@ export const PurchasePage: React.FC = () => {
             )}
 
             {purchases.length === 0 ? (
-                <EmptyState icon={<IconShoppingBag />} title="No Purchases Recorded" message="Start recording your vendor bills to track Input GST and Accounts Payable." action={{label: 'Record First Purchase', onClick: () => setModalOpen(true)}} />
+                <EmptyState icon={<IconShoppingBag />} title="No Purchases Recorded" message="Start recording your vendor bills to track Input GST and Accounts Payable." action={{label: 'Record First Purchase', onClick: tryOpenNewPurchase}} />
             ) : (
                 <div className="card-section space-y-4">
                     <div className="flex flex-col md:flex-row flex-wrap gap-3 p-4 pb-0">
@@ -2006,6 +2112,27 @@ export const PurchasePage: React.FC = () => {
                     } : undefined}
                     ocrPrefill={ocrPrefill}
                     aiEnabled={aiEnabled}
+                    restoreDraft={restoreDraft}
+                />
+            )}
+
+            {pendingDraftPrompt && (
+                <ConfirmationModal
+                    title="Resume Unfinished Purchase?"
+                    message="You have an unfinished purchase draft. Resume where you left off or start fresh?"
+                    variant="default"
+                    confirmText="Resume Draft"
+                    cancelText="Start Fresh"
+                    onConfirm={() => {
+                        setPendingDraftPrompt(false);
+                        openNewPurchase(null, null, true);
+                    }}
+                    onCancel={() => {
+                        clearPurchaseDraft();
+                        setPendingDraftPrompt(false);
+                        openNewPurchase(null, null, false);
+                    }}
+                    onDismiss={() => setPendingDraftPrompt(false)}
                 />
             )}
 
@@ -2027,9 +2154,8 @@ export const PurchasePage: React.FC = () => {
                     <ModalHeader title="Attach Photo to Purchase" onClose={() => { setAttachUpload(null); setAttachPurchaseId(''); }} />
                     <main className="p-6 space-y-4">
                         <img src={attachUpload.image} alt="Invoice preview" className="max-h-40 w-full object-contain rounded-lg border border-border-color bg-bg-tertiary" />
-                        <div>
-                            <label className="block text-xs font-medium text-text-muted mb-1">Select purchase bill</label>
-                            <select value={attachPurchaseId} onChange={e => setAttachPurchaseId(e.target.value)} className="form-input">
+                        <FormField label="Select purchase bill" labelClassName="block text-xs font-medium text-text-muted mb-1">
+                            <FormSelect value={attachPurchaseId} onChange={e => setAttachPurchaseId(e.target.value)}>
                                 <option value="">Choose a bill...</option>
                                 {attachablePurchases.map(p => {
                                     const supplier = suppliers.find(s => s.id === p.supplierId);
@@ -2039,11 +2165,11 @@ export const PurchasePage: React.FC = () => {
                                         </option>
                                     );
                                 })}
-                            </select>
+                            </FormSelect>
                             {attachablePurchases.length === 0 && (
                                 <p className="text-xs text-text-muted mt-2">All purchases already have photos attached.</p>
                             )}
-                        </div>
+                        </FormField>
                     </main>
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
@@ -2064,6 +2190,19 @@ export const PurchasePage: React.FC = () => {
                         setPurchaseToDelete(null);
                     }}
                     onCancel={() => setPurchaseToDelete(null)}
+                />
+            )}
+
+            {uploadToDelete && (
+                <ConfirmationModal
+                    title="Delete Invoice Photo"
+                    message={`Are you sure you want to delete this pending invoice photo${uploadToDelete.supplierInvoiceNumber ? ` (${uploadToDelete.supplierInvoiceNumber})` : ''}? This cannot be undone.`}
+                    confirmText="Delete"
+                    onConfirm={() => {
+                        removePurchaseInvoiceUpload(uploadToDelete.id);
+                        setUploadToDelete(null);
+                    }}
+                    onCancel={() => setUploadToDelete(null)}
                 />
             )}
         </div>

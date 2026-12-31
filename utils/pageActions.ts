@@ -1,4 +1,4 @@
-import type { Expense, PaymentMethod, ReportPeriodPreference } from '../types.ts';
+import type { Expense, PaymentMethod, PaymentVoucher, ReportPeriodPreference } from '../types.ts';
 import type { ReportPeriod } from './reportPeriods.ts';
 
 const OPEN_SERVICE_JOB_KEY = 'bsms_open_service_job';
@@ -11,6 +11,7 @@ const OPEN_VOUCHER_FORM_KEY = 'bsms_open_voucher_form';
 const REPORTS_FILTER_KEY = 'bsms_reports_filter';
 const PRO_RATA_SALE_PREFILL_KEY = 'bsms_pro_rata_sale_prefill';
 const OPEN_WARRANTY_CLAIM_KEY = 'bsms_open_warranty_claim';
+const OPEN_MIGRATION_WIZARD_KEY = 'bsms_open_migration_wizard';
 
 export const PAGE_INTENT_EVENT = 'bsms-page-intent';
 
@@ -34,8 +35,11 @@ export function subscribePageIntents(listener: () => void): () => void {
 
 export interface SaleCustomerPrefill {
     intentId?: number;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
+    customerGst?: string;
+    billingAddress?: string;
     vehicleNumber?: string;
     vehicleModel?: string;
     saleCategory?: string;
@@ -63,7 +67,7 @@ export interface VoucherFormPrefill {
     partyId?: string;
     partyName?: string;
     amount?: number;
-    method?: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
+    method?: PaymentVoucher['method'];
     date?: string;
     referenceNumber?: string;
     notes?: string;
@@ -308,4 +312,18 @@ export function consumeOpenWarrantyClaimRequest(): OpenWarrantyClaimIntent | nul
     } catch {
         return null;
     }
+}
+
+export function requestOpenMigrationWizard() {
+    sessionStorage.setItem(OPEN_MIGRATION_WIZARD_KEY, '1');
+    notifyPageIntent(nextIntentId());
+}
+
+export function consumeOpenMigrationWizardRequest(): boolean {
+    const v = sessionStorage.getItem(OPEN_MIGRATION_WIZARD_KEY);
+    if (v) {
+        sessionStorage.removeItem(OPEN_MIGRATION_WIZARD_KEY);
+        return true;
+    }
+    return false;
 }

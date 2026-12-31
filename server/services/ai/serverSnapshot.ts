@@ -1,7 +1,9 @@
 import type {
     AiBusinessSnapshot,
+    CustomerMaster,
     Expense,
     InventoryItem,
+    PaymentVoucher,
     ProductType,
     Purchase,
     Supplier,
@@ -31,6 +33,8 @@ export function buildServerAiBusinessSnapshot(
     const inventory = readCollection<InventoryItem>('inventory');
     const productTypes = readCollection<ProductType>('productTypes');
     const suppliers = readCollection<Supplier>('suppliers');
+    const customers = readCollection<CustomerMaster>('customers').filter(c => !c.deletedAt);
+    const paymentVouchers = readCollection<PaymentVoucher>('paymentVouchers');
 
     const refDate = parseReferenceDateKey(referenceDate);
     return buildAiBusinessSnapshot(
@@ -42,5 +46,7 @@ export function buildServerAiBusinessSnapshot(
         productTypes,
         suppliers,
         refDate,
+        customers,
+        paymentVouchers,
     );
 }

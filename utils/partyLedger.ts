@@ -2,6 +2,7 @@ import type { PaymentVoucher, Purchase, Supplier, Transaction } from '../types.j
 import { roundPaise } from '../indianGST.js';
 import { isExcludedFromTotals, toLocalDateKey } from './transactionStatus.js';
 import { isStandbyDepositVoucher } from './standbyPool.js';
+import { normalizeCustomerPhone } from './customerMigration.js';
 import { escapeCsvCell } from './exportEscaping.js';
 
 export type PartyType = 'Customer' | 'Supplier';
@@ -47,7 +48,7 @@ export interface SupplierFinancialSummary {
  * "<lowercase trimmed name>|<trimmed phone>".
  */
 export function normalizeCustomerKey(name: string, phone?: string): string {
-    return `${name.toLowerCase().trim()}|${(phone ?? '').trim()}`;
+    return `${name.toLowerCase().trim()}|${normalizeCustomerPhone(phone)}`;
 }
 
 /**
@@ -96,6 +97,31 @@ export function getFinancialYearRange(offsetYears = 0, referenceDate = new Date(
         from: `${fyStartYear}-04-01`,
         to: `${fyStartYear + 1}-03-31`,
     };
+}
+
+/** The balance carried over from earlier books opens the ledger, whatever is dated before it. */
+function openingBalanceRow(
+    party: { openingBalance?: number; openingBalanceDate?: string },
+    rows: RawLedgerRow[],
+    increasesOn: 'debit' | 'credit'
+): RawLedgerRow[] {
+    const amount = party.openingBalance ?? 0;
+    if (!Number.isFinite(amount) || amount === 0) return [];
+    const earliest = rows.length > 0 ? rows.reduce((a, b) => (b.sortTime < a.sortTime ? b : a)) : null;
+    const own = party.openingBalanceDate ? parseDateValue(party.openingBalanceDate) : null;
+    const useEarliest = earliest !== null && (!own || earliest.sortTime < own.getTime());
+    const up = Math.max(amount, 0);
+    const down = Math.max(-amount, 0);
+    return [{
+        date: own ? party.openingBalanceDate! : earliest?.date ?? new Date().toISOString(),
+        sortTime: useEarliest ? earliest.sortTime : own?.getTime() ?? 0,
+        sortOrder: -1,
+        description: 'Opening Balance',
+        voucherType: 'Opening Balance',
+        ref: 'OPENING',
+        debit: increasesOn === 'debit' ? up : down,
+        credit: increasesOn === 'debit' ? down : up,
+    }];
 }
 
 interface RawLedgerRow {
@@ -197,6 +223,8 @@ export interface ComputeCustomerStatementOptions {
     customerId: string;
     customerName?: string;
     customerPhone?: string;
+    openingBalance?: number;
+    openingBalanceDate?: string;
     transactions: Transaction[];
     paymentVouchers: PaymentVoucher[];
     from?: string | null;
@@ -226,6 +254,10 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
         resolvedPhone = p?.trim() || '';
     }
 
+    // Bills and vouchers recorded before customers had ids are matched by name and phone.
+    const isLegacyId = options.customerId.includes('|');
+    const legacyKey = normalizeCustomerKey(resolvedName, resolvedPhone);
+
     const rawEntries: RawLedgerRow[] = [];
 
     for (const t of options.transactions) {
@@ -233,8 +265,10 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
         // Quotations are non-binding and cancelled bills are void; neither may appear in a ledger.
         if (isExcludedFromTotals(t)) continue;
 
-        const txKey = normalizeCustomerKey(t.customerName || '', t.customerPhone || '');
-        if (txKey !== normalizedId) continue;
+        const matchesId = Boolean(t.customerId) && t.customerId === options.customerId;
+        const matchesKey = (isLegacyId || !t.customerId)
+            && normalizeCustomerKey(t.customerName || '', t.customerPhone || '') === legacyKey;
+        if (!matchesId && !matchesKey) continue;
 
         if (!resolvedName && t.customerName) resolvedName = t.customerName;
         if (!resolvedPhone && t.customerPhone) resolvedPhone = t.customerPhone;
@@ -303,7 +337,7 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
         // Refundable standby deposits are held money, not payment of a bill, so they stay out of dues.
         if (v.partyType !== 'Customer' || isStandbyDepositVoucher(v)) continue;
         const vKey = (v.partyId || '').toLowerCase().trim();
-        if (vKey !== normalizedId) continue;
+        if (vKey !== normalizedId && vKey !== legacyKey) continue;
 
         if (!resolvedName && v.partyName) resolvedName = v.partyName;
         const dt = parseDateValue(v.date);
@@ -336,6 +370,9 @@ export function computeCustomerStatement(options: ComputeCustomerStatementOption
             });
         }
     }
+
+    // Opening balances belong to the party, not to one firm.
+    if (!firmFilter) rawEntries.push(...openingBalanceRow(options, rawEntries, 'debit'));
 
     return finalizeStatement(
         rawEntries,
@@ -444,6 +481,8 @@ export function computeSupplierStatement(options: ComputeSupplierStatementOption
         }
     }
 
+    if (!firmFilter) rawEntries.push(...openingBalanceRow(supplier, rawEntries, 'credit'));
+
     return finalizeStatement(
         rawEntries,
         {
@@ -469,7 +508,8 @@ export function computeSupplierSummary(
     supplierId: string,
     purchases: Purchase[],
     paymentVouchers: PaymentVoucher[],
-    firmId?: string | null
+    firmId?: string | null,
+    openingBalance = 0
 ): SupplierFinancialSummary {
     const firmFilter = firmId && firmId !== 'all' ? firmId : null;
     const supplierPurchases = purchases.filter(

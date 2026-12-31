@@ -390,3 +390,70 @@ describe('party id and name must agree', () => {
         assert.equal(action?.type === 'add_payment_voucher' ? action.partyId : undefined, 'sup-2');
     });
 });
+
+describe('validateChatResponse voucher methods', () => {
+    it('accepts Cheque on add_payment_voucher and open_voucher_form actions', () => {
+        const result = validateChatResponse({
+            reply: 'Recording cheque payment.',
+            actions: [
+                {
+                    type: 'add_payment_voucher',
+                    voucherType: 'Payment',
+                    partyType: 'Supplier',
+                    partyName: 'Exide Distributors',
+                    amount: 15000,
+                    method: 'Cheque',
+                    referenceNumber: 'CHQ-1042',
+                },
+                {
+                    type: 'open_voucher_form',
+                    voucherType: 'Receipt',
+                    partyType: 'Customer',
+                    partyName: 'Ravi',
+                    amount: 5000,
+                    method: 'Cheque',
+                },
+            ],
+        });
+        assert.equal(result.actions?.length, 2);
+        assert.equal(result.actions?.[0]?.type, 'add_payment_voucher');
+        assert.equal((result.actions?.[0] as { method?: string }).method, 'Cheque');
+        assert.equal(result.actions?.[1]?.type, 'open_voucher_form');
+        assert.equal((result.actions?.[1] as { method?: string }).method, 'Cheque');
+    });
+
+    it('preserves Card voucher method alongside Cheque', () => {
+        const result = validateChatResponse({
+            reply: 'Recording card receipt.',
+            actions: [
+                {
+                    type: 'add_payment_voucher',
+                    voucherType: 'Receipt',
+                    partyType: 'Customer',
+                    partyName: 'Asha',
+                    amount: 3200,
+                    method: 'Card',
+                },
+            ],
+        });
+        assert.equal(result.actions?.length, 1);
+        assert.equal((result.actions?.[0] as { method?: string }).method, 'Card');
+    });
+
+    it('rejects unknown voucher methods by dropping the invalid action', () => {
+        const result = validateChatResponse({
+            reply: 'Trying unsupported method.',
+            actions: [
+                {
+                    type: 'add_payment_voucher',
+                    voucherType: 'Receipt',
+                    partyType: 'Customer',
+                    partyName: 'Asha',
+                    amount: 1000,
+                    method: 'Crypto',
+                },
+            ],
+        });
+        assert.equal(result.actions, undefined);
+    });
+});

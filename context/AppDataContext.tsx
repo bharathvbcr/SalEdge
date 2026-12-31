@@ -1,7 +1,7 @@
 
 
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
-import useApiStorage from '../hooks/useApiStorage.tsx';
+import useApiStorage, { isStorageHydrated } from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
 import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimStatus, WarrantyClaimType, OemApprovalOutcome, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill, ReminderLog } from '../types.ts';
 import { appendReminderLog, pruneReminderLogs } from '../utils/reminderLogs.ts';
@@ -52,6 +52,7 @@ import {
 } from '../utils/auditRestore.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus, isQuotationStatus } from '../utils/transactionStatus.ts';
 import { buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
+import { migrateCustomerData } from '../utils/customerMigration.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
 
 export interface StandbyCheckoutInput {
@@ -211,7 +212,7 @@ const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
 
 export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
-    const { productTypes } = useMasterData();
+    const { productTypes, customerRecords, customerProfiles, replaceCustomers, isLoading: masterLoading } = useMasterData();
     const { config } = useConfig();
     const { user, userRole } = useAuth();
 
@@ -285,6 +286,41 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         // Functional update keeps this self-healing and strictly idempotent.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [txLoading, setTransactions, productTypes, config.firms]);
+
+    // One-shot idempotent backfill linking legacy transactions, service jobs,
+    // warranty logs, and customer vouchers to stable CustomerMaster IDs while
+    // preserving historical invoice display snapshots.
+    const customerMigrationRanRef = React.useRef(false);
+    useEffect(() => {
+        if (masterLoading || isLoading || customerMigrationRanRef.current) return;
+        // Fallback data after a failed load must never be backfilled and saved.
+        if (!isStorageHydrated()) return;
+        customerMigrationRanRef.current = true;
+        const result = migrateCustomerData({
+            customers: customerRecords,
+            customerProfiles,
+            transactions,
+            serviceJobs,
+            warrantyLogs,
+            paymentVouchers,
+        });
+        if (!result.changed) return;
+        if (result.customersChanged) replaceCustomers(result.customers);
+        // Copy only the link onto the latest rows: other start-up repairs may have
+        // queued updates to these collections in the same commit.
+        const relink = <T extends { id: string }, K extends keyof T>(migrated: T[], field: K) => {
+            const links = new Map(migrated.map(row => [row.id, row[field]]));
+            return (prev: T[]) => prev.map(row => {
+                const link = links.get(row.id);
+                return link === undefined || link === row[field] ? row : { ...row, [field]: link };
+            });
+        };
+        if (result.transactionsChanged) setTransactions(relink(result.transactions, 'customerId'));
+        if (result.serviceJobsChanged) setServiceJobs(relink(result.serviceJobs, 'customerId'));
+        if (result.warrantyLogsChanged) setWarrantyLogs(relink(result.warrantyLogs, 'customerId'));
+        if (result.paymentVouchersChanged) setPaymentVouchers(relink(result.paymentVouchers, 'partyId'));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [masterLoading, isLoading]);
 
     const addAuditLog = useCallback((log: Omit<AuditLog, 'id' | 'date'>) => {
         const tempId = `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -820,7 +856,9 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
                     newLogs.push({
                         transactionId: transaction.id, inventoryId: item.id, productName: item.name,
-                        serialNumber: serial, customerName: transaction.customerName, customerPhone: transaction.customerPhone || '',
+                        serialNumber: serial,
+                        customerId: transaction.customerId,
+                        customerName: transaction.customerName, customerPhone: transaction.customerPhone || '',
                         saleDate: transaction.date,
                         saleCategory: transaction.saleCategory,
                         vehicleNumber: transaction.vehicleNumber,

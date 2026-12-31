@@ -9,6 +9,7 @@ import type {
     ProductType,
     Purchase,
     Supplier,
+    CustomerMaster,
     Transaction,
 } from '../../types.js';
 import {
@@ -135,6 +136,11 @@ function resolveExportDateRange(query: Request['query']): { range: DateRange; pe
     return { range: getReportDateRange(period as ReportPeriod), periodLabel: period };
 }
 
+const readActiveCustomers = () => readArray<CustomerMaster>('customers').filter(c => !c.deletedAt);
+
+const withoutOpeningBalances = (suppliers: Supplier[]) =>
+    suppliers.map(s => ({ ...s, openingBalance: undefined }));
+
 // ---------------------------------------------------------------------------
 // GET /api/exports/party-statement
 // ---------------------------------------------------------------------------
@@ -171,8 +177,13 @@ export const partyStatementHandler = withBadRequest((req, res) => {
     let statement;
     if (partyTypeRaw === 'Customer') {
         const transactions = readArray<Transaction>('transactions');
+        const customer = readArray<CustomerMaster>('customers').find(c => c.id === partyId);
         statement = computeCustomerStatement({
             customerId: partyId,
+            customerName: customer?.name,
+            customerPhone: customer?.phone,
+            openingBalance: customer?.openingBalance,
+            openingBalanceDate: customer?.openingBalanceDate,
             transactions,
             paymentVouchers,
             from,
@@ -278,7 +289,13 @@ export const agingExportHandler = withBadRequest((req, res) => {
     if (type === 'receivables') {
         const allTransactions = readArray<Transaction>('transactions');
         const scoped = firmId === 'all' ? allTransactions : allTransactions.filter(t => t.firmId === firmId);
-        const report = computePartyReceivablesAging(scoped);
+        // Opening balances belong to the party, not to one firm.
+        const report = computePartyReceivablesAging(
+            scoped,
+            undefined,
+            firmId === 'all' ? readActiveCustomers() : [],
+            readArray<PaymentVoucher>('paymentVouchers'),
+        );
 
         if (format === 'json') {
             res.json({ type, firmId, report });
@@ -294,7 +311,12 @@ export const agingExportHandler = withBadRequest((req, res) => {
     const allPurchases = readArray<Purchase>('purchases');
     const suppliers = readArray<Supplier>('suppliers');
     const scoped = firmId === 'all' ? allPurchases : allPurchases.filter(p => p.firmId === firmId);
-    const report = computePartyPayablesAging(scoped, suppliers);
+    const report = computePartyPayablesAging(
+        scoped,
+        firmId === 'all' ? suppliers : withoutOpeningBalances(suppliers),
+        undefined,
+        readArray<PaymentVoucher>('paymentVouchers'),
+    );
 
     if (format === 'json') {
         res.json({ type, firmId, report });
@@ -355,8 +377,18 @@ export const caPackExportHandler = withBadRequest((req, res) => {
         const gstReturns = firms
             .filter(f => firmId === 'all' || f.id === firmId)
             .map(f => buildFirmGstReturns(f, periodTransactions, periodPurchases, productTypes, gstLookup));
-        const receivablesAging = computePartyReceivablesAging(firmTransactions);
-        const payablesAging = computePartyPayablesAging(firmPurchases, suppliers);
+        const receivablesAging = computePartyReceivablesAging(
+            firmTransactions,
+            undefined,
+            firmId === 'all' ? readActiveCustomers() : [],
+            allVouchers,
+        );
+        const payablesAging = computePartyPayablesAging(
+            firmPurchases,
+            firmId === 'all' ? suppliers : withoutOpeningBalances(suppliers),
+            undefined,
+            allVouchers,
+        );
         const stockValuation = computeStockValuation(inventory, productTypes);
 
         const buffer = buildCaWorkbookXlsx({

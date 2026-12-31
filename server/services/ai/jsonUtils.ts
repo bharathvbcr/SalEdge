@@ -22,7 +22,7 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
 
 const PAYMENT_METHODS: PaymentMethod[] = ['Cash', 'Card', 'UPI', 'Bank Transfer'];
 
-const VOUCHER_METHODS = PAYMENT_METHODS;
+const VOUCHER_METHODS: PaymentVoucherMethod[] = ['Cash', 'Card', 'UPI', 'Bank Transfer', 'Cheque'];
 
 const REPORT_PERIODS: ReportPeriodPreference[] = [
     'today', 'last7', 'last30', 'this_week', 'prev_week',
@@ -100,7 +100,7 @@ function parseVoucherMethod(val: unknown): PaymentVoucherMethod | undefined {
     return m;
 }
 
-type PaymentVoucherMethod = 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
+type PaymentVoucherMethod = 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
 
 function parsePage(val: unknown, actionContext?: AiActionContext): Page {
     const page = matchEnum(val, VALID_PAGES);

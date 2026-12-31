@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Page } from '../types.ts';
 import { IconDashboard, IconSales, IconInventory, IconCustomers, IconScan, IconCharging, IconShieldCheck, IconX } from './icons.tsx';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 
 const BottomNavItem: React.FC<{
     icon: React.ReactElement<{ className?: string }>;
@@ -8,13 +9,18 @@ const BottomNavItem: React.FC<{
     isActive?: boolean;
     onClick: () => void;
     badge?: number;
-}> = ({ icon, label, isActive, onClick, badge }) => (
+    ariaExpanded?: boolean;
+    ariaHasPopup?: 'dialog';
+}> = ({ icon, label, isActive, onClick, badge, ariaExpanded, ariaHasPopup }) => (
     <button
+        type="button"
         onClick={onClick}
         className={`relative flex flex-col items-center justify-center gap-0.5 py-2 min-h-[44px] transition-colors ${
             isActive ? 'text-brand-red' : 'text-text-muted hover:text-text-secondary'
         }`}
         aria-current={isActive ? 'page' : undefined}
+        aria-expanded={ariaExpanded}
+        aria-haspopup={ariaHasPopup}
     >
         {React.cloneElement(icon, { className: `h-6 w-6 transition-transform ${isActive ? 'scale-110' : ''}` })}
         <span className={`text-[10px] font-semibold ${isActive ? 'text-brand-red' : ''}`}>{label}</span>
@@ -43,6 +49,13 @@ const MORE_PAGES: { page: Page; label: string; icon: React.ReactElement<{ classN
 export const BottomNav: React.FC<BottomNavProps> = ({ activePage, setActivePage }) => {
     const [moreOpen, setMoreOpen] = useState(false);
     const isMoreActive = MORE_PAGES.some(p => p.page === activePage);
+    const closeMore = useCallback(() => setMoreOpen(false), []);
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: moreOpen,
+        onClose: closeMore,
+        ariaLabel: 'More pages',
+        lockScroll: true,
+    });
 
     const leftItems = [
         { label: 'Dashboard' as Page, icon: <IconDashboard />, navLabel: 'Home' },
@@ -61,8 +74,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activePage, setActivePage 
         <>
             {moreOpen && (
                 <>
-                    <div className="fixed inset-0 bg-black/40 z-30 md:hidden" onClick={() => setMoreOpen(false)} />
-                    <div className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom))] left-2 right-2 z-40 md:hidden bg-bg-secondary border border-border-color rounded-xl shadow-2xl p-2 animate-slide-up">
+                    <div aria-hidden="true" className="fixed inset-0 bg-black/40 z-30 md:hidden" onClick={closeMore} />
+                    <div
+                        {...dialogProps}
+                        className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom))] left-2 right-2 z-40 md:hidden bg-bg-secondary border border-border-color rounded-xl shadow-2xl p-2 animate-slide-up"
+                    >
                         <div className="flex justify-between items-center px-2 py-2 mb-1 border-b border-border-color">
                             <span className="text-sm font-bold text-text-primary">More pages</span>
                             <button type="button" onClick={() => setMoreOpen(false)} className="btn-icon" aria-label="Close">
@@ -131,6 +147,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activePage, setActivePage 
                         label="More"
                         isActive={isMoreActive}
                         onClick={() => setMoreOpen(o => !o)}
+                        ariaExpanded={moreOpen}
+                        ariaHasPopup="dialog"
                     />
                 </div>
             </nav>

@@ -1,4 +1,4 @@
-import type { AiBusinessSnapshot, Expense, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
+import type { AiBusinessSnapshot, CustomerMaster, Expense, InventoryItem, PaymentVoucher, ProductType, Purchase, Supplier, Transaction } from '../types.js';
 import { computeMomGrowth, computeMonthlySales } from './forecasting.js';
 import { isExcludedFromTotals } from './transactionStatus.js';
 import {
@@ -34,6 +34,8 @@ export function buildAiBusinessSnapshot(
     productTypes: ProductType[],
     suppliers: Supplier[],
     referenceDate: Date = new Date(),
+    customers: CustomerMaster[] = [],
+    paymentVouchers: PaymentVoucher[] = [],
 ): AiBusinessSnapshot {
     const range = getReportDateRange(filter, referenceDate);
     // All transaction types in the period: computeProfitLoss ignores quotations
@@ -84,8 +86,8 @@ export function buildAiBusinessSnapshot(
     // reporting period. Aging amounts come from the shared reports helpers so
     // they match the Receivables/Payables report pages.
     const asOf = startOfDay(referenceDate);
-    const { aging: recvAging } = computeReceivablesAging(transactions, referenceDate);
-    const { aging: payAging } = computePayablesAging(purchases, suppliers, referenceDate);
+    const { aging: recvAging } = computeReceivablesAging(transactions, customers, paymentVouchers, referenceDate);
+    const { aging: payAging } = computePayablesAging(purchases, suppliers, paymentVouchers, referenceDate);
 
     const isOverdue = (dueDateStr: string | undefined, fallback: string, due: number): boolean => {
         if (due <= 0.01) return false;

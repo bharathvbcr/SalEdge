@@ -35,8 +35,9 @@ export const SalesTrendChart: React.FC<SalesTrendChartProps> = ({ data }) => {
     const { defaultFirm } = useConfig();
 
     const colors = {
-        light: { text: '#475569', lineSales: '#16a34a', lineExpenses: '#dc2626', grid: '#e2e8f0' },
-        dark: { text: '#94a3b8', lineSales: '#4ade80', lineExpenses: '#f87171', grid: '#334155' }
+        light: { text: '#475569', lineSales: '#15803d', lineExpenses: '#c62828', grid: '#cbd5e1' },
+        dark: { text: '#94a3b8', lineSales: '#4ade80', lineExpenses: '#f87171', grid: '#475569' },
+        'high-contrast': { text: '#ffffff', lineSales: '#86efac', lineExpenses: '#ff8a8a', grid: '#94a3b8' },
     };
 
     const themeColors = colors[theme];

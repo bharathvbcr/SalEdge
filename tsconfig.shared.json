@@ -30,6 +30,8 @@
     "utils/purchaseMatching.ts",
     "utils/gstReports.ts",
     "utils/exportEscaping.ts",
+    "utils/customerMigration.ts",
+    "utils/openingBalance.ts",
     "utils/partyLedger.ts",
     "utils/accountingExports.ts"
   ]

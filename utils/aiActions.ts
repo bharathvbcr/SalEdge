@@ -1,5 +1,6 @@
 import type {
     AiChatAction,
+    CustomerMaster,
     Expense,
     Page,
     PaymentVoucher,
@@ -20,6 +21,7 @@ import {
     type VoucherFormPrefill,
 } from './pageActions.ts';
 import { requestOpenSale } from './mobileSaleQueue.ts';
+import { legacyCustomerKey } from './customerMigration.ts';
 import { REPORT_PERIOD_LABELS, type ReportPeriod } from './reportPeriods.ts';
 
 export interface ResolvedParty {
@@ -37,6 +39,7 @@ export interface AiActionDeps {
     onNavigate: (page: Page) => void;
     defaultFirmId: string;
     suppliers: Supplier[];
+    customers?: CustomerMaster[];
     transactions: Transaction[];
     addExpense: (expense: Omit<Expense, 'id'>) => void;
     addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => void;
@@ -50,7 +53,8 @@ function collectLocalParties(
     partyType: 'Customer' | 'Supplier',
     suppliers: Supplier[],
     transactions: Transaction[],
-): ResolvedParty[] {
+    masterCustomers: CustomerMaster[],
+): (ResolvedParty & { legacyId?: string })[] {
     if (partyType === 'Supplier') {
         return suppliers.map(s => ({
             partyId: s.id,
@@ -59,20 +63,37 @@ function collectLocalParties(
         }));
     }
 
-    const customers = new Map<string, ResolvedParty>();
+    const customers = new Map<string, ResolvedParty & { legacyId?: string }>();
+    const masterKeys = new Set<string>();
+    masterCustomers.forEach(c => {
+        masterKeys.add(legacyCustomerKey(c.name, c.phone));
+        customers.set(c.id, {
+            partyId: c.id,
+            partyName: c.name,
+            phone: c.phone || undefined,
+            legacyId: `${c.name}|${c.phone || ''}`,
+        });
+    });
     transactions.forEach(t => {
-        if (t.customerName && t.customerName !== 'Walk-in') {
-            const id = `${t.customerName}|${t.customerPhone || ''}`;
-            if (!customers.has(id)) {
-                customers.set(id, {
-                    partyId: id,
-                    partyName: t.customerName,
-                    phone: t.customerPhone || undefined,
-                });
-            }
+        if (!t.customerName || t.customerName === 'Walk-in') return;
+        if (t.customerId && customers.has(t.customerId)) return;
+        if (masterKeys.has(legacyCustomerKey(t.customerName, t.customerPhone))) return;
+        const legacyId = `${t.customerName}|${t.customerPhone || ''}`;
+        const id = t.customerId || legacyId;
+        if (!customers.has(id)) {
+            customers.set(id, {
+                partyId: id,
+                partyName: t.customerName,
+                phone: t.customerPhone || undefined,
+                legacyId,
+            });
         }
     });
     return Array.from(customers.values());
+}
+
+function toParty({ partyId, partyName, phone }: ResolvedParty): ResolvedParty {
+    return { partyId, partyName, phone };
 }
 
 export function resolveParty(
@@ -81,14 +102,15 @@ export function resolveParty(
     suppliers: Supplier[],
     transactions: Transaction[],
     partyId?: string,
+    masterCustomers: CustomerMaster[] = [],
 ): PartyResolutionResult {
-    const pool = collectLocalParties(partyType, suppliers, transactions);
+    const pool = collectLocalParties(partyType, suppliers, transactions, masterCustomers);
 
     // 1. Exact partyId match first (ignore scrubbed cloud IDs ending in '|')
     const trimmedId = partyId?.trim();
     if (trimmedId && !trimmedId.endsWith('|')) {
-        const byId = pool.find(p => p.partyId === trimmedId);
-        if (byId) return { status: 'matched', party: byId };
+        const byId = pool.find(p => p.partyId === trimmedId || p.legacyId === trimmedId);
+        if (byId) return { status: 'matched', party: toParty(byId) };
     }
 
     const fallbackName = !partyName.trim() && trimmedId?.endsWith('|')
@@ -100,10 +122,10 @@ export function resolveParty(
     // 2. Exact name matches (case-insensitive)
     const exactMatches = pool.filter(p => normalizeName(p.partyName) === query);
     if (exactMatches.length === 1) {
-        return { status: 'matched', party: exactMatches[0] };
+        return { status: 'matched', party: toParty(exactMatches[0]) };
     }
     if (exactMatches.length > 1) {
-        return { status: 'ambiguous', candidates: exactMatches };
+        return { status: 'ambiguous', candidates: exactMatches.map(toParty) };
     }
 
     // 3. Partial matches — return all candidates when ambiguous
@@ -112,10 +134,10 @@ export function resolveParty(
         return name !== '' && (name.includes(query) || query.includes(name));
     });
     if (partialMatches.length === 1) {
-        return { status: 'matched', party: partialMatches[0] };
+        return { status: 'matched', party: toParty(partialMatches[0]) };
     }
     if (partialMatches.length > 1) {
-        return { status: 'ambiguous', candidates: partialMatches };
+        return { status: 'ambiguous', candidates: partialMatches.map(toParty) };
     }
 
     return { status: 'none', candidates: [] };
@@ -223,7 +245,7 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
             return { ok: true, navigated: false };
 
         case 'add_payment_voucher': {
-            const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId);
+            const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId, deps.customers);
             if (resolution.status === 'ambiguous') {
                 return {
                     ok: false,
@@ -266,12 +288,19 @@ export function executeAiAction(action: AiChatAction, deps: AiActionDeps): Execu
 
         case 'open_sale':
             if (action.customerName) {
+                const matched = resolveParty('Customer', action.customerName, suppliers, transactions, undefined, deps.customers);
+                const matchedMaster = matched.status === 'matched'
+                    ? (deps.customers ?? []).find(c => c.id === matched.party.partyId)
+                    : undefined;
                 requestSaleCustomerPrefill({
-                    customerName: action.customerName,
-                    customerPhone: action.customerPhone || '',
-                    vehicleNumber: action.vehicleNumber,
-                    vehicleModel: action.vehicleModel,
-                    saleCategory: action.saleCategory,
+                    customerId: matchedMaster?.id,
+                    customerName: matchedMaster?.name ?? action.customerName,
+                    customerPhone: matchedMaster?.phone || action.customerPhone || '',
+                    customerGst: matchedMaster?.gstin,
+                    billingAddress: matchedMaster?.address,
+                    vehicleNumber: action.vehicleNumber ?? matchedMaster?.vehicleNumber,
+                    vehicleModel: action.vehicleModel ?? matchedMaster?.vehicleModel,
+                    saleCategory: action.saleCategory ?? matchedMaster?.saleCategory,
                 });
             }
             requestOpenSale();

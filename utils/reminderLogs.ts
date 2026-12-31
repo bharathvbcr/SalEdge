@@ -45,12 +45,12 @@ export function appendReminderLog(
 
 export function getLatestReminderForCustomer(
     logs: ReminderLog[],
-    customerId: string
+    ...customerIds: (string | undefined)[]
 ): ReminderLog | undefined {
     let latest: ReminderLog | undefined;
     let latestTs = -Infinity;
     for (const log of logs) {
-        if (log.customerId !== customerId) continue;
+        if (!customerIds.includes(log.customerId)) continue;
         const ts = Date.parse(log.sentAt);
         if (Number.isFinite(ts) && ts > latestTs) {
             latestTs = ts;

@@ -201,7 +201,7 @@ const WarrantyExpiryWidget: React.FC = () => {
                     <p className="text-text-muted text-center text-sm py-4">No warranties expiring soon.</p>
                 )}
                 {expiringSoon.map(log => {
-                    const phone = log.customerPhone?.trim();
+                    const phone = log.customerPhone?.replace(/\s+/g, '');
                     return (
                         <div key={log.id} className="p-2 border-l-2 border-red-400 bg-red-50 dark:bg-red-900/10 rounded-r">
                             <p className="font-medium text-text-primary text-sm">{log.customerName}</p>

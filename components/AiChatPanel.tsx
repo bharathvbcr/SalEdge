@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -9,9 +9,11 @@ import { aiChat } from '../utils/api.ts';
 import { buildAiActionContext } from '../utils/aiActionContext.ts';
 import { type AiActionDeps, resolveParty } from '../utils/aiActions.ts';
 import { REPORT_PERIOD_LABELS, toDateKey, type ReportPeriod } from '../utils/reportPeriods.ts';
+import { clearAiChatDraft, loadAiChatDraft, saveAiChatDraft } from '../utils/offlineDraftStore.ts';
 import { AiActionCard } from './AiActionCard.tsx';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { IconSparkles, IconX } from './icons.tsx';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 
 const SUGGESTED_QUESTIONS = [
     'Log ₹5000 rent expense in cash',
@@ -23,30 +25,53 @@ const SUGGESTED_QUESTIONS = [
 
 type ActionStatus = 'pending' | 'done' | 'dismissed';
 
+interface PanelChatMessage extends AiChatMessage {
+    id: string;
+    status?: 'sent' | 'failed';
+    errorMessage?: string;
+}
+
 interface AiChatPanelProps {
     onNavigate: (page: Page) => void;
+}
+
+function makeMessageId(): string {
+    return `MSG-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
     const { userRole } = useAuth();
     const { config } = useConfig();
     const { transactions, expenses, purchases, paymentVouchers, addExpense, addPaymentVoucher } = useAppData();
-    const { suppliers } = useMasterData();
+    const { suppliers, customers } = useMasterData();
     const aiSettings = config.preferences.aiSettings;
 
     const [isOpen, setIsOpen] = useState(false);
-    const [messages, setMessages] = useState<AiChatMessage[]>([]);
-    const [input, setInput] = useState('');
+    const closeChat = useCallback(() => setIsOpen(false), []);
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen,
+        onClose: closeChat,
+        ariaLabel: 'AI Assistant',
+        lockScroll: false,
+    });
+    const [messages, setMessages] = useState<PanelChatMessage[]>([]);
+    const [input, setInput] = useState<string>(() => loadAiChatDraft());
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [actionStatuses, setActionStatuses] = useState<Record<string, ActionStatus>>({});
     const [selectedPeriod, setSelectedPeriod] = useState<ReportPeriod | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
+    const chatInputId = useId();
 
     const isAdmin = userRole === 'admin';
     const aiEnabled = isAdmin && (aiSettings?.enabled ?? false);
     const activePeriod: ReportPeriod = selectedPeriod ?? config.preferences.defaultDashboardView ?? 'last30';
     const currencySymbol = config.firms.find(f => f.id === config.preferences.defaultFirmId)?.financials.currencySymbol || '₹';
+
+    useEffect(() => {
+        saveAiChatDraft(input);
+    }, [input]);
 
     const actionContext = useMemo(
         () => (aiEnabled && isOpen
@@ -67,34 +92,49 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
         onNavigate,
         defaultFirmId: config.preferences.defaultFirmId,
         suppliers,
+        customers,
         transactions,
         addExpense,
         addPaymentVoucher,
-    }), [onNavigate, config.preferences.defaultFirmId, suppliers, transactions, addExpense, addPaymentVoucher]);
+    }), [onNavigate, config.preferences.defaultFirmId, suppliers, customers, transactions, addExpense, addPaymentVoucher]);
 
     const getActionWarning = useCallback((action: AiChatAction): string | undefined => {
         if (action.type !== 'add_payment_voucher') return undefined;
-        const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId);
+        const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId, customers);
         if (resolution.status === 'none') {
             return `Could not match ${action.partyType.toLowerCase()} "${action.partyName}". Use "Edit in Banking" to pick the party.`;
         }
         return undefined;
-    }, [suppliers, transactions]);
+    }, [suppliers, transactions, customers]);
 
-    const sendMessage = useCallback(async (text: string) => {
-        if (!aiSettings?.enabled || !text.trim() || loading || !actionContext) return;
+    const sendMessage = useCallback(async (text: string, retryMessageId?: string) => {
+        const trimmed = text.trim();
+        if (!aiSettings?.enabled || !trimmed || loading || !actionContext) return;
 
-        const userMessage: AiChatMessage = { role: 'user', content: text.trim() };
-        const nextMessages = [...messages, userMessage];
-        setMessages(nextMessages);
-        setInput('');
+        const targetId = retryMessageId ?? makeMessageId();
+        const historyForApi: AiChatMessage[] = messages
+            .filter(m => m.id !== targetId && m.status !== 'failed')
+            .map(({ role, content }) => ({ role, content }));
+        historyForApi.push({ role: 'user', content: trimmed });
+
+        if (retryMessageId) {
+            setMessages(prev =>
+                prev.map(m => (m.id === retryMessageId ? { ...m, status: 'sent', errorMessage: undefined } : m)),
+            );
+        } else {
+            const userMessage: PanelChatMessage = { id: targetId, role: 'user', content: trimmed, status: 'sent' };
+            setMessages(prev => [...prev, userMessage]);
+            setInput('');
+            clearAiChatDraft();
+        }
+
         setLoading(true);
         setError(null);
 
         try {
             const result = await aiChat({
                 aiSettings,
-                messages: nextMessages.map(({ role, content }) => ({ role, content })),
+                messages: historyForApi,
                 period: activePeriod,
                 referenceDate: toDateKey(new Date()),
                 actionContext,
@@ -107,23 +147,41 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                     periodEndDate: result.periodEndDate,
                 }
                 : undefined;
-            setMessages(prev => [...prev, {
-                role: 'assistant',
-                content: result.reply,
-                actions: result.actions,
-                resolvedPeriod,
-                rejectedActions: result.rejectedActions,
-            }]);
+            setMessages(prev => [
+                ...prev.map(m => (m.id === targetId ? { ...m, status: 'sent' as const, errorMessage: undefined } : m)),
+                {
+                    id: makeMessageId(),
+                    role: 'assistant',
+                    content: result.reply,
+                    actions: result.actions,
+                    resolvedPeriod,
+                    rejectedActions: result.rejectedActions,
+                    status: 'sent',
+                },
+            ]);
             requestAnimationFrame(() => {
                 scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
             });
         } catch (err) {
-            setError(err instanceof Error ? err.message : 'Failed to get a response.');
-            setMessages(prev => prev.slice(0, -1));
+            const errMsg = err instanceof Error ? err.message : 'Failed to get a response.';
+            setError(errMsg);
+            setMessages(prev =>
+                prev.map(m => (m.id === targetId ? { ...m, status: 'failed', errorMessage: errMsg } : m)),
+            );
         } finally {
             setLoading(false);
         }
     }, [aiSettings, loading, messages, activePeriod, actionContext]);
+
+    const handleEditFailedMessage = useCallback((msg: PanelChatMessage) => {
+        setInput(msg.content);
+        saveAiChatDraft(msg.content);
+        setMessages(prev => prev.filter(m => m.id !== msg.id));
+        setError(null);
+        requestAnimationFrame(() => {
+            inputRef.current?.focus();
+        });
+    }, []);
 
     const handleActionStatusChange = useCallback((key: string, status: 'done' | 'dismissed', meta?: { navigated?: boolean }) => {
         setActionStatuses(prev => ({ ...prev, [key]: status }));
@@ -134,6 +192,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
 
     if (!aiEnabled) return null;
 
+    const hasInlineFailedMessage = messages.some(m => m.status === 'failed');
+
     return (
         <>
             <button
@@ -141,13 +201,18 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                 onClick={() => setIsOpen(open => !open)}
                 className="btn-icon relative"
                 aria-label={isOpen ? 'Close AI chat' : 'Open AI chat'}
+                aria-expanded={isOpen}
+                aria-haspopup="dialog"
                 title="Ask or run quick actions"
             >
                 <IconSparkles className="h-5 w-5 text-brand-red" />
             </button>
 
-            {isOpen && createPortal(
-                <div className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(75vh,34rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden">
+            {isOpen && typeof document !== 'undefined' && createPortal(
+                <div
+                    {...dialogProps}
+                    className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(75vh,34rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden"
+                >
                     <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border-color bg-bg-tertiary/60">
                         <div className="min-w-0">
                             <h2 className="font-bold text-text-primary flex items-center gap-2">
@@ -195,12 +260,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                             </div>
                         )}
 
-                        {messages.map((msg, i) => (
-                            <div key={i} className="space-y-2">
+                        {messages.map(msg => (
+                            <div key={msg.id} className="space-y-2">
                                 <div
                                     className={`text-sm rounded-lg px-3 py-2 max-w-[90%] whitespace-pre-wrap ${
                                         msg.role === 'user'
-                                            ? 'ml-auto bg-brand-red text-white'
+                                            ? msg.status === 'failed'
+                                                ? 'ml-auto bg-red-600/90 text-white border border-red-400'
+                                                : 'ml-auto bg-brand-red text-white'
                                             : 'mr-auto bg-bg-tertiary text-text-primary border border-border-color'
                                     }`}
                                 >
@@ -230,15 +297,45 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                                         </p>
                                         <ul className="list-disc pl-4 space-y-0.5 text-xs text-amber-800 dark:text-amber-300">
                                             {msg.rejectedActions.map((rejected, rejectedIndex) => (
-                                                <li key={`${i}-rejected-${rejectedIndex}`}>
+                                                <li key={`${msg.id}-rejected-${rejectedIndex}`}>
                                                     <span className="font-medium">{rejected.type}</span>: {rejected.reason}
                                                 </li>
                                             ))}
                                         </ul>
                                     </div>
                                 )}
+                                {msg.role === 'user' && msg.status === 'failed' && (
+                                    <div
+                                        role="alert"
+                                        className="ml-auto max-w-[90%] rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 px-3 py-2 space-y-2"
+                                    >
+                                        <p className="text-xs text-red-700 dark:text-red-300">
+                                            Message failed to send: {msg.errorMessage || 'Network or server error.'}
+                                        </p>
+                                        <div className="flex items-center justify-end gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleEditFailedMessage(msg)}
+                                                disabled={loading}
+                                                className="btn-secondary text-xs py-1 px-2.5"
+                                            >
+                                                Edit draft
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => sendMessage(msg.content, msg.id)}
+                                                disabled={loading}
+                                                className="btn-primary text-xs py-1 px-2.5"
+                                            >
+                                                Retry
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
                                 {msg.role === 'assistant' && msg.actions?.map((action, actionIndex) => {
-                                    const actionKey = `${i}-${actionIndex}-${action.type}`;
+                                    // Keyed by message id: positions shift when a failed message is
+                                    // removed, which would offer a completed action again.
+                                    const actionKey = `${msg.id}-${actionIndex}-${action.type}`;
                                     const status = actionStatuses[actionKey] ?? 'pending';
                                     return (
                                         <AiActionCard
@@ -262,21 +359,26 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                             </div>
                         )}
 
-                        {error && (
-                            <div className="text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
+                        {error && !hasInlineFailedMessage && (
+                            <div role="alert" className="text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
                                 {error}
                             </div>
                         )}
                     </div>
 
                     <form
-                        className="p-3 border-t border-border-color flex gap-2"
+                        className="p-3 border-t border-border-color flex gap-2 items-center"
                         onSubmit={e => {
                             e.preventDefault();
                             sendMessage(input);
                         }}
                     >
+                        <label htmlFor={chatInputId} className="sr-only">
+                            Ask AI Assistant
+                        </label>
                         <input
+                            ref={inputRef}
+                            id={chatInputId}
                             type="text"
                             value={input}
                             onChange={e => setInput(e.target.value)}

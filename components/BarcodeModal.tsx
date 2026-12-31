@@ -305,13 +305,17 @@ export const BarcodeModal: React.FC<BarcodeModalProps> = ({ entries, onClose }) 
                             return (
                                 <div
                                     key={entry.id}
-                                    onClick={() => setSelectedId(entry.id)}
-                                    className={`p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                    className={`p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
                                         isSelected ? 'bg-brand-red/5' : 'hover:bg-bg-tertiary/50'
                                     }`}
                                 >
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-2 flex-wrap">
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedId(entry.id)}
+                                        aria-pressed={isSelected}
+                                        className="min-w-0 flex-1 text-left"
+                                    >
+                                        <span className="flex items-center gap-2 flex-wrap">
                                             <span className="font-mono text-sm font-semibold text-text-primary truncate">
                                                 {entry.code || 'No serial / code'}
                                             </span>
@@ -323,16 +327,15 @@ export const BarcodeModal: React.FC<BarcodeModalProps> = ({ entries, onClose }) 
                                                     {!hasCode ? 'Empty code · skipped' : '0 copies · skipped'}
                                                 </span>
                                             )}
-                                        </div>
-                                        <div className="text-xs text-text-muted truncate mt-0.5">
+                                        </span>
+                                        <span className="block text-xs text-text-muted truncate mt-0.5">
                                             {entry.productName} · SKU: {entry.sku}
                                             {entry.specsText ? ` · ${entry.specsText}` : ''}
-                                        </div>
-                                    </div>
+                                        </span>
+                                    </button>
 
                                     <div
                                         className="flex items-center gap-1.5 flex-shrink-0"
-                                        onClick={(e) => e.stopPropagation()}
                                     >
                                         <span className="text-xs text-text-muted mr-1">Copies:</span>
                                         <button

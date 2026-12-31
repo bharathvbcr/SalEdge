@@ -1,12 +1,16 @@
 import React, { useMemo, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
-import { FormField } from './FormField.tsx';
+import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { IconCalendar, IconLock } from './icons.tsx';
 import { computeDayBook, computePeriodSummary } from '../utils/periodSummary.ts';
 import { toDateKey } from '../utils/reportPeriods.ts';
+import { dailyCloseSchema, DailyCloseFormValues } from '../utils/formSchemas.ts';
 
 const ReportMetric: React.FC<{ label: string; value: string; subvalue?: string; colorClass?: string }> = ({
     label,
@@ -33,11 +37,28 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
 
     const todayKey = toDateKey(new Date());
     const [closeDate, setCloseDate] = useState(todayKey);
-    const [countedCash, setCountedCash] = useState('');
-    const [countedUpi, setCountedUpi] = useState('');
-    const [countedCard, setCountedCard] = useState('');
-    const [notes, setNotes] = useState('');
     const [showConfirm, setShowConfirm] = useState(false);
+    const [showReopenConfirm, setShowReopenConfirm] = useState(false);
+
+    const {
+        register,
+        handleSubmit,
+        watch,
+        reset,
+        formState: { errors },
+    } = useForm<DailyCloseFormValues>({
+        resolver: zodResolver(dailyCloseSchema),
+        mode: 'onBlur',
+        defaultValues: {
+            countedCash: '',
+            countedUpi: '',
+            countedCard: '',
+            notes: '',
+        },
+    });
+
+    const countedUpi = watch('countedUpi');
+    const countedCard = watch('countedCard');
 
     const dayBook = useMemo(
         () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases),
@@ -63,9 +84,8 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
 
     const isClosed = Boolean(existingClose);
 
-    const handleSubmitClose = () => {
-        const cash = Number(countedCash);
-        if (Number.isNaN(cash)) return;
+    const onValidClose = (values: DailyCloseFormValues) => {
+        const cash = Number(values.countedCash);
 
         const dayTxns = transactions.filter(t => {
             const inDay = t.date.startsWith(closeDate);
@@ -80,28 +100,32 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
             firmId: firmFilter === 'all' ? undefined : firmFilter,
             expectedCash: dayBook.expectedCash,
             countedCash: cash,
-            countedUpi: countedUpi ? Number(countedUpi) : undefined,
-            countedCard: countedCard ? Number(countedCard) : undefined,
+            countedUpi: values.countedUpi ? Number(values.countedUpi) : undefined,
+            countedCard: values.countedCard ? Number(values.countedCard) : undefined,
             variance: cash - dayBook.expectedCash,
-            notes: notes.trim() || undefined,
+            notes: values.notes.trim() || undefined,
             snapshot,
         });
 
         setShowConfirm(false);
-        setNotes('');
+        reset({ countedCash: '', countedUpi: '', countedCard: '', notes: '' });
     };
 
     const openCloseForm = () => {
         if (existingClose) {
-            setCountedCash(String(existingClose.countedCash));
-            setCountedUpi(existingClose.countedUpi != null ? String(existingClose.countedUpi) : '');
-            setCountedCard(existingClose.countedCard != null ? String(existingClose.countedCard) : '');
-            setNotes(existingClose.notes || '');
+            reset({
+                countedCash: String(existingClose.countedCash),
+                countedUpi: existingClose.countedUpi != null ? String(existingClose.countedUpi) : '',
+                countedCard: existingClose.countedCard != null ? String(existingClose.countedCard) : '',
+                notes: existingClose.notes || '',
+            });
         } else {
-            setCountedCash(String(Math.max(0, Math.round(dayBook.expectedCash))));
-            setCountedUpi(dayBook.upiIn ? String(Math.round(dayBook.upiIn)) : '');
-            setCountedCard(dayBook.cardIn ? String(Math.round(dayBook.cardIn)) : '');
-            setNotes('');
+            reset({
+                countedCash: String(Math.max(0, Math.round(dayBook.expectedCash))),
+                countedUpi: dayBook.upiIn ? String(Math.round(dayBook.upiIn)) : '',
+                countedCard: dayBook.cardIn ? String(Math.round(dayBook.cardIn)) : '',
+                notes: '',
+            });
         }
         setShowConfirm(true);
     };
@@ -136,7 +160,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
                             </button>
                             <button
                                 type="button"
-                                onClick={() => reopenDailyClose(closeDate, firmFilter === 'all' ? undefined : firmFilter)}
+                                onClick={() => setShowReopenConfirm(true)}
                                 className="btn-secondary text-sm text-amber-600 border-amber-200"
                             >
                                 Reopen Day
@@ -222,7 +246,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
 
             {showConfirm && (
                 <Modal onClose={() => setShowConfirm(false)} ariaLabel="Daily close" size="md">
-                    <div className="p-6">
+                    <form onSubmit={handleSubmit(onValidClose)} className="p-6" noValidate>
                         <h3 className="text-lg font-bold text-text-primary mb-1">
                             {isClosed ? 'Update Daily Close' : 'Close Day'}
                         </h3>
@@ -230,44 +254,36 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
                             {new Date(closeDate).toLocaleDateString('en-IN')} • Expected cash: {currency}{dayBook.expectedCash.toLocaleString('en-IN')}
                         </p>
                         <div className="space-y-3">
-                            <FormField label="Counted Cash" required htmlFor="counted-cash">
-                                <input
-                                    id="counted-cash"
+                            <FormField label="Counted Cash" required htmlFor="counted-cash" error={errors.countedCash?.message}>
+                                <FormInput
                                     type="number"
-                                    value={countedCash}
-                                    onChange={e => setCountedCash(e.target.value)}
+                                    {...register('countedCash')}
                                     className="form-input"
                                     min={0}
                                     step="0.01"
                                 />
                             </FormField>
-                            <FormField label="Counted UPI (optional)" htmlFor="counted-upi">
-                                <input
-                                    id="counted-upi"
+                            <FormField label="Counted UPI (optional)" htmlFor="counted-upi" error={errors.countedUpi?.message}>
+                                <FormInput
                                     type="number"
-                                    value={countedUpi}
-                                    onChange={e => setCountedUpi(e.target.value)}
+                                    {...register('countedUpi')}
                                     className="form-input"
                                     min={0}
                                     step="0.01"
                                 />
                             </FormField>
-                            <FormField label="Counted Card (optional)" htmlFor="counted-card">
-                                <input
-                                    id="counted-card"
+                            <FormField label="Counted Card (optional)" htmlFor="counted-card" error={errors.countedCard?.message}>
+                                <FormInput
                                     type="number"
-                                    value={countedCard}
-                                    onChange={e => setCountedCard(e.target.value)}
+                                    {...register('countedCard')}
                                     className="form-input"
                                     min={0}
                                     step="0.01"
                                 />
                             </FormField>
-                            <FormField label="Notes (optional)" htmlFor="close-notes">
-                                <textarea
-                                    id="close-notes"
-                                    value={notes}
-                                    onChange={e => setNotes(e.target.value)}
+                            <FormField label="Notes (optional)" htmlFor="close-notes" error={errors.notes?.message}>
+                                <FormTextarea
+                                    {...register('notes')}
                                     className="form-input min-h-[72px]"
                                     rows={2}
                                 />
@@ -277,12 +293,25 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
                             <button type="button" onClick={() => setShowConfirm(false)} className="btn-secondary">
                                 Cancel
                             </button>
-                            <button type="button" onClick={handleSubmitClose} className="btn-primary" disabled={!countedCash}>
+                            <button type="submit" className="btn-primary">
                                 {isClosed ? 'Update Close' : 'Confirm Close'}
                             </button>
                         </div>
-                    </div>
+                    </form>
                 </Modal>
+            )}
+
+            {showReopenConfirm && (
+                <ConfirmationModal
+                    title="Reopen Closed Day"
+                    message={`Are you sure you want to reopen the daily close for ${new Date(closeDate).toLocaleDateString('en-IN')}? The saved close snapshot will be removed.`}
+                    confirmText="Reopen Day"
+                    onConfirm={() => {
+                        reopenDailyClose(closeDate, firmFilter === 'all' ? undefined : firmFilter);
+                        setShowReopenConfirm(false);
+                    }}
+                    onCancel={() => setShowReopenConfirm(false)}
+                />
             )}
         </div>
     );

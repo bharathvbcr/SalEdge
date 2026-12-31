@@ -7,10 +7,12 @@ import {
     openWhatsApp,
     renderWhatsAppTemplate,
 } from '../utils/whatsappShare.ts';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 import { buildUpiPayLink } from '../utils/upiQr.ts';
 import {
     CustomerOverdueMeta,
     formatRelativeReminderTime,
+    buildCustomerKey,
     getLatestReminderForCustomer,
     isWithinCooldown,
 } from '../utils/reminderLogs.ts';
@@ -43,6 +45,11 @@ export const BulkReminderQueueDrawer: React.FC<BulkReminderQueueDrawerProps> = (
     onLogReminder,
     onClose,
 }) => {
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: true,
+        onClose,
+        ariaLabel: 'Bulk Overdue Reminder Queue',
+    });
     const [skipRecent, setSkipRecent] = useState(false);
     const [skipMissingPhone, setSkipMissingPhone] = useState(false);
     const [currentIndex, setCurrentIndex] = useState(0);
@@ -63,7 +70,7 @@ export const BulkReminderQueueDrawer: React.FC<BulkReminderQueueDrawerProps> = (
             if (sentSet.has(item.customer.id) || skippedSet.has(item.customer.id)) return true;
             if (skipMissingPhone && !normalizeIndianPhone(item.customer.phone)) return false;
             if (skipRecent) {
-                const latest = getLatestReminderForCustomer(reminderLogs, item.customer.id);
+                const latest = getLatestReminderForCustomer(reminderLogs, item.customer.id, buildCustomerKey(item.customer.name, item.customer.phone));
                 if (isWithinCooldown(latest)) return false;
             }
             return true;
@@ -75,7 +82,7 @@ export const BulkReminderQueueDrawer: React.FC<BulkReminderQueueDrawerProps> = (
     const isComplete = activeQueue.length === 0 || safeIndex >= activeQueue.length;
 
     const currentLatestReminder = currentItem
-        ? getLatestReminderForCustomer(reminderLogs, currentItem.customer.id)
+        ? getLatestReminderForCustomer(reminderLogs, currentItem.customer.id, buildCustomerKey(currentItem.customer.name, currentItem.customer.phone))
         : undefined;
     const currentInCooldown = isWithinCooldown(currentLatestReminder);
     const currentHasPhone = currentItem ? Boolean(normalizeIndianPhone(currentItem.customer.phone)) : false;
@@ -125,16 +132,11 @@ export const BulkReminderQueueDrawer: React.FC<BulkReminderQueueDrawerProps> = (
     };
 
     return (
-        <div
-            className="fixed inset-0 z-[115] flex justify-end bg-black/50 backdrop-blur-[1px]"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Bulk Overdue Reminder Queue"
-            onClick={onClose}
-        >
+        <div className="fixed inset-0 z-[115] flex justify-end">
+            <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
             <div
-                className="w-full max-w-lg bg-bg-secondary border-l border-border-color h-full flex flex-col shadow-2xl"
-                onClick={e => e.stopPropagation()}
+                {...dialogProps}
+                className="relative w-full max-w-lg bg-bg-secondary border-l border-border-color h-full flex flex-col shadow-2xl"
             >
                 {/* Header */}
                 <div className="p-4 border-b border-border-color flex items-center justify-between gap-3">

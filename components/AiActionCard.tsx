@@ -35,8 +35,8 @@ export const AiActionCard: React.FC<AiActionCardProps> = ({
 
     const partyResolution = useMemo(() => {
         if (action.type !== 'add_payment_voucher') return null;
-        return resolveParty(action.partyType, action.partyName, deps.suppliers, deps.transactions, action.partyId);
-    }, [action, deps.suppliers, deps.transactions]);
+        return resolveParty(action.partyType, action.partyName, deps.suppliers, deps.transactions, action.partyId, deps.customers);
+    }, [action, deps.suppliers, deps.transactions, deps.customers]);
 
     if (status === 'dismissed') return null;
 

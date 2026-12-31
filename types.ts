@@ -27,6 +27,8 @@ export interface Supplier {
     email?: string;
     gstin?: string;
     address?: string;
+    openingBalance?: number;
+    openingBalanceDate?: string;
 }
 
 export interface ScrapItem {
@@ -113,6 +115,7 @@ export interface StandbyLoanerAssignment {
 
 export interface ServiceJob {
     id: string;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
     vehicleDetails: string;
@@ -186,6 +189,7 @@ export interface Transaction {
     type: 'Sale' | 'Return'; // New: Support for Credit Notes
     originalTransactionId?: string; // New: Link for returns
     date: string;
+    customerId?: string;
     customerName: string;
     customerPhone?: string;
     customerGst?: string; // New: For B2B
@@ -294,6 +298,7 @@ export interface HeldBill {
     selectedFirmId: string;
     saleDate: string;
     validUntil?: string;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
     customerGst: string;
@@ -380,10 +385,10 @@ export interface PaymentVoucher {
     type: 'Receipt' | 'Payment' | 'Contra'; // Receipt = From Customer, Payment = To Supplier/Expense
     firmId: string;
     partyType?: 'Customer' | 'Supplier';
-    partyId?: string; // ID for Supplier, or "Name|Phone" for Customer
+    partyId?: string; // Stable Supplier ID or Customer ID (legacy "Name|Phone" migrated automatically)
     partyName: string; // Display Name
     amount: number;
-    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
+    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
     referenceNumber?: string; // Cheque No / UPI Ref
     notes?: string;
     serviceJobId?: string; // Linked service job for standby security deposit / refund
@@ -476,6 +481,7 @@ export interface WarrantyLog {
     inventoryId: string;
     productName: string;
     serialNumber: string;
+    customerId?: string;
     customerName: string;
     customerPhone: string;
     saleDate: string;
@@ -500,8 +506,9 @@ export interface CustomerCustomPrice {
     price: number;
 }
 
+/** Legacy profile keyed by name|phone; migrated into CustomerMaster on load. */
 export interface CustomerProfile {
-    id: string; // name|phone key
+    id: string; // legacy name|phone key or customerId
     name: string;
     phone: string;
     creditLimit?: number;
@@ -509,16 +516,34 @@ export interface CustomerProfile {
     notes?: string;
 }
 
-export interface Customer {
-    id: string; // combination of name and phone
+/** First-class customer master entity stored in MasterDataContext under stable customerId. */
+export interface CustomerMaster {
+    id: string;
     name: string;
     phone: string;
+    address?: string;
+    gstin?: string;
+    vehicleNumber?: string;
+    vehicleModel?: string;
+    saleCategory?: string;
+    creditLimit?: number;
+    /** Balance carried over from earlier books: positive = customer owes, negative = advance held. */
+    openingBalance?: number;
+    openingBalanceDate?: string;
+    customPrices?: CustomerCustomPrice[];
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+    /** Set when removed from the directory; kept so the backfill never recreates the customer. */
+    deletedAt?: string;
+}
+
+/** Enriched customer view combining CustomerMaster with derived ledger totals. */
+export interface Customer extends CustomerMaster {
     totalSpent: number;
     totalDue: number;
-    loyaltyPoints: number; // New: Available points
+    loyaltyPoints: number;
     tier?: CustomerTier;
-    creditLimit?: number;
-    customPrices?: CustomerCustomPrice[];
     tierDiscountPercent?: number;
     firstSeen: string;
     lastSeen: string;
@@ -976,6 +1001,6 @@ export interface AppNotification {
     referenceId?: string;
 }
 
-export type Page = 'Dashboard' | 'Sales' | 'Purchases' | 'Banking' | 'Customers' | 'Products' | 'Expenses' | 'Charging Services' | 'Warranty' | 'Reports' | 'Settings' | 'Mobile';
+export type Page = 'Dashboard' | 'Sales' | 'Purchases' | 'Banking' | 'Customers' | 'Products' | 'Expenses' | 'Charging Services' | 'Warranty' | 'Reports' | 'Settings' | 'Mobile' | 'Support';
 
 export type UserRole = 'admin' | 'staff';

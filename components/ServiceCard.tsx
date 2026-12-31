@@ -53,7 +53,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, o
     };
 
     return (
-        <div 
+        <div
             draggable
             onDragStart={handleDragStart}
             className="card p-3 cursor-grab active:cursor-grabbing hover:border-brand-red/40 hover:shadow-md transition-all select-none group bg-bg-tertiary"
@@ -115,10 +115,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, o
                 </div>
             </button>
 
-            <div
-                className="mt-3 pt-2 border-t border-border-color/60 flex items-center gap-2"
-                onClick={(e) => e.stopPropagation()}
-            >
+            <div className="mt-3 pt-2 border-t border-border-color/60 flex items-center gap-2">
                 <label
                     htmlFor={stageSelectId}
                     className="text-xs font-medium text-text-muted whitespace-nowrap"

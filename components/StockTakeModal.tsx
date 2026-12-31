@@ -1,9 +1,15 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
+import {
+    clearStockTakeDraft,
+    loadValidatedStockTakeDraft,
+    saveStockTakeDraft,
+    type StockTakeDraft,
+} from '../utils/stockTakeDraft.ts';
 
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
 import {
@@ -14,9 +20,10 @@ import {
 
 interface StockTakeModalProps {
     onClose: () => void;
+    restoreDraft?: boolean;
 }
 
-export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
+export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose, restoreDraft = false }) => {
     const { inventory, performStockTake } = useAppData();
     const { productTypes } = useMasterData();
     const { config } = useConfig();
@@ -26,15 +33,24 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
         [inventory]
     );
 
-    const [counts, setCounts] = useState<Record<string, string>>(() =>
-        Object.fromEntries(stockInventory.map(i => [i.id, i.stock.toString()]))
+    const restoredDraft = useMemo(
+        () => (restoreDraft ? loadValidatedStockTakeDraft() : null),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [],
     );
-    const [search, setSearch] = useState('');
+
+    // Only rows the user counted. Every other row follows live stock, so a battery
+    // sold while the count is open (or parked as a draft) is not added back.
+    const [counts, setCounts] = useState<Record<string, string>>(() => restoredDraft?.counts ?? {});
+    const [search, setSearch] = useState(() => restoredDraft?.search ?? '');
     const [confirmState, setConfirmState] = useState<{
         title: string;
         message: string;
         onConfirm: () => void;
     } | null>(null);
+
+    const submittedRef = useRef(false);
+    const draftSnapshotRef = useRef<StockTakeDraft | null>(null);
 
     const currencySymbol = config.firms[0]?.financials.currencySymbol || '₹';
 
@@ -58,6 +74,42 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
     );
     const hiddenVarianceCount = varianceCount - visibleVarianceCount;
 
+    useEffect(() => {
+        if (varianceCount > 0) {
+            draftSnapshotRef.current = {
+                savedAt: new Date().toISOString(),
+                counts,
+                search,
+            };
+        } else {
+            draftSnapshotRef.current = null;
+        }
+    }, [varianceCount, counts, search]);
+
+    useEffect(() => {
+        const flush = () => {
+            if (submittedRef.current) return;
+            if (draftSnapshotRef.current) {
+                saveStockTakeDraft({
+                    ...draftSnapshotRef.current,
+                    savedAt: new Date().toISOString(),
+                });
+            }
+        };
+        const id = window.setInterval(flush, 15000);
+        const onVis = () => {
+            if (document.visibilityState === 'hidden') flush();
+        };
+        window.addEventListener('pagehide', flush);
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            window.clearInterval(id);
+            window.removeEventListener('pagehide', flush);
+            document.removeEventListener('visibilitychange', onVis);
+            flush();
+        };
+    }, []);
+
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         const adjustments = buildStockTakeAdjustments(allRows);
@@ -66,7 +118,11 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
             setConfirmState({
                 title: 'No Variances',
                 message: 'No variances found. Close stock take?',
-                onConfirm: onClose,
+                onConfirm: () => {
+                    submittedRef.current = true;
+                    clearStockTakeDraft();
+                    onClose();
+                },
             });
             return;
         }
@@ -75,6 +131,8 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
             title: 'Apply Adjustments',
             message: `Apply ${adjustments.length} stock adjustment(s)?`,
             onConfirm: () => {
+                submittedRef.current = true;
+                clearStockTakeDraft();
                 performStockTake(adjustments);
                 onClose();
             },
@@ -83,7 +141,14 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
 
     return (
         <>
-        <Modal onClose={onClose} size="xl" ariaLabel="Stock Take">
+        <Modal
+            onClose={onClose}
+            size="xl"
+            ariaLabel="Stock Take"
+            isDirty={varianceCount > 0}
+            dirtyTitle="Close Unfinished Stock Take?"
+            dirtyMessage="You have entered physical count adjustments. They will be kept as a draft so you can resume later."
+        >
             <ModalHeader
                 title="Stock Take / Cycle Count"
                 subtitle="Enter physical counts for all stock"
@@ -134,6 +199,7 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
                                             <input
                                                 type="number"
                                                 min="0"
+                                                aria-label={`Counted quantity for ${name} ${item.serialNumber || item.batchNumber || ''}`.trim()}
                                                 max={isSerialTrackedItem(item) ? 1 : undefined}
                                                 value={counts[item.id] ?? item.stock.toString()}
                                                 onChange={e => setCounts(prev => ({ ...prev, [item.id]: e.target.value }))}
@@ -157,7 +223,7 @@ export const StockTakeModal: React.FC<StockTakeModalProps> = ({ onClose }) => {
                             • {varianceCount} variance(s)
                         </p>
                         <div className="flex gap-3 ml-auto">
-                            <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                            <ModalCloseButton onFallbackClose={onClose} />
                             <button type="submit" className="btn-primary">Complete Stock Take</button>
                         </div>
                     </ModalFooter>

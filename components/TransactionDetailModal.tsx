@@ -41,7 +41,8 @@ import {
 interface TransactionDetailModalProps {
     transaction: Transaction;
     onClose: () => void;
-    onEdit: (transaction: Transaction) => void;
+    onEdit?: (transaction: Transaction) => void;
+    onReturn?: (transaction: Transaction) => void;
     onConvert?: (transaction: Transaction) => void;
     onRevise?: (transaction: Transaction) => void;
     onViewLinkedTransaction?: (transactionId: string) => void;
@@ -53,6 +54,7 @@ interface TransactionDetailModalProps {
 export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     transaction,
     onEdit,
+    onReturn,
     onConvert,
     onRevise,
     onViewLinkedTransaction,
@@ -106,9 +108,10 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     const isCancelled = tx.status === 'Cancelled';
     const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
     const balanceDue = computeTransactionBalanceDue(tx);
-    const customerKey = buildCustomerKey(tx.customerName, tx.customerPhone);
+    const legacyCustomerKey = buildCustomerKey(tx.customerName, tx.customerPhone);
+    const customerKey = tx.customerId ?? legacyCustomerKey;
     const latestReminder = useMemo(
-        () => getLatestReminderForTransaction(reminderLogs, tx.id) || getLatestReminderForCustomer(reminderLogs, customerKey),
+        () => getLatestReminderForTransaction(reminderLogs, tx.id) || getLatestReminderForCustomer(reminderLogs, customerKey, legacyCustomerKey),
         [reminderLogs, tx.id, customerKey]
     );
     const inReminderCooldown = isWithinCooldown(latestReminder);
@@ -386,8 +389,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 <div className="flex gap-2 flex-wrap">
                     {isQuotation ? (
                         <>
-                            {effectiveQuoteStatus === 'Open' && (
-                                <button type="button" onClick={() => (onConvert || onEdit)(tx)} className="btn-success">
+                            {effectiveQuoteStatus === 'Open' && (onConvert || onEdit) && (
+                                <button type="button" onClick={() => (onConvert || onEdit)!(tx)} className="btn-success">
                                     Convert to Sale
                                 </button>
                             )}
@@ -413,9 +416,21 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                         </span>
                     ) : (
                         <>
-                            <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
-                                Edit Sale
-                            </button>
+                            {tx.type === 'Sale' && onReturn && (
+                                <button type="button" onClick={() => onReturn(tx)} className="btn-secondary">
+                                    Process Return
+                                </button>
+                            )}
+                            {tx.type === 'Return' && onEdit && (
+                                <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
+                                    Edit Return
+                                </button>
+                            )}
+                            {tx.type === 'Sale' && onEdit && (
+                                <button type="button" onClick={() => onEdit(tx)} className="btn-secondary">
+                                    Edit Sale
+                                </button>
+                            )}
                             {tx.type === 'Sale' && !isQuotation && (
                                 <>
                                     {eInvoiceAllowed && (

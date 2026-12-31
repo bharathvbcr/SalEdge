@@ -55,8 +55,8 @@ export const SupplierDetailModal: React.FC<{
     );
 
     const summary = useMemo(
-        () => computeSupplierSummary(supplier.id, purchases, paymentVouchers),
-        [supplier.id, purchases, paymentVouchers]
+        () => computeSupplierSummary(supplier.id, purchases, paymentVouchers, null, supplier.openingBalance),
+        [supplier.id, supplier.openingBalance, purchases, paymentVouchers]
     );
 
     const statement = useMemo(

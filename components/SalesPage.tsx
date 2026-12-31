@@ -15,10 +15,11 @@ import { IconPlus, IconScan, IconClock } from './icons.tsx';
 import { consumeOpenSaleRequest, getSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { consumeViewReceiptRequest, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { clearSaleDraft } from '../utils/saleDraft.ts';
-import { getEffectiveQuotationStatus, isQuotationTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
+import { getEffectiveQuotationStatus, isNonSaleTransaction, isQuotationTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { PageHeader } from './PageHeader.tsx';
+import { TabBar } from './TabBar.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { useToast } from '../context/ToastContext.tsx';
@@ -407,11 +408,11 @@ export const SalesPage: React.FC = () => {
         setDateRange({ start: today, end: today });
     };
 
-    const TabButton: React.FC<{ tab: ActiveTab; label: string }> = ({ tab, label }) => (
-        <button onClick={() => setActiveTab(tab)} className={`tab-btn ${activeTab === tab ? 'active' : ''}`}>
-            {label}
-        </button>
-    );
+    const salesTabs: { id: ActiveTab; label: string }[] = [
+        { id: 'sales', label: 'Sales Log' },
+        { id: 'returns', label: 'Returns' },
+        { id: 'quotations', label: `Quotations${quotationCounts.Open > 0 ? ` (${quotationCounts.Open})` : ''}` },
+    ];
 
     return (
         <div className="page-shell relative">
@@ -457,11 +458,12 @@ export const SalesPage: React.FC = () => {
                 </div>
             )}
 
-            <div className="tab-bar">
-                <TabButton tab="sales" label="Sales Log" />
-                <TabButton tab="returns" label="Returns" />
-                <TabButton tab="quotations" label={`Quotations${quotationCounts.Open > 0 ? ` (${quotationCounts.Open})` : ''}`} />
-            </div>
+            <TabBar
+                tabs={salesTabs}
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                ariaLabel="Sales views"
+            />
 
             {activeTab === 'quotations' && (
                 <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Filter quotations by status">
@@ -561,7 +563,8 @@ export const SalesPage: React.FC = () => {
                         setSelectedTransaction(null);
                         setIsQuickPrint(false);
                     }}
-                    onEdit={selectedTransaction.type === 'Sale' && !isQuotationTransaction(selectedTransaction) ? handleReturnClick : handleEditClick}
+                    onReturn={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? handleReturnClick : undefined}
+                    onEdit={selectedTransaction.type === 'Sale' && !isNonSaleTransaction(selectedTransaction) ? undefined : handleEditClick}
                     onCancel={handleCancelTransaction}
                     onConvert={handleConvertQuotationClick}
                     onRevise={handleReviseQuotationClick}

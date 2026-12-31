@@ -112,7 +112,7 @@ export const SalesFormCartSection: React.FC<SalesFormCartSectionProps> = ({
                             </ul>
                         )}
                     </div>
-                    <button type="button" onClick={onAddItem} disabled={!itemSearchQuery} className="btn-info p-2.5 disabled:opacity-50"><IconPlus /></button>
+                    <button type="button" onClick={onAddItem} disabled={!itemSearchQuery} className="btn-info p-2.5 disabled:opacity-50" aria-label="Add item to cart"><IconPlus /></button>
                     <button type="button" onClick={onAddBuyback} className="btn-success btn-sm">Add Buyback</button>
                 </div>
             )}

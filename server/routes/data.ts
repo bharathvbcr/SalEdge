@@ -62,6 +62,7 @@ const ALLOWED_KEYS = new Set([
     'heldBills',
     'productTypes',
     'suppliers',
+    'customers',
     'customerProfiles',
     'config',
     'appNotifications',

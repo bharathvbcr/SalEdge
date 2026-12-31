@@ -131,6 +131,25 @@ describe('daily close day book with vouchers', () => {
         assert.equal(b.cashBalance, -1000 + 400);
         assert.equal(b.bankBalance, 1000 - 400);
     });
+
+    it('aggregates Cheque vouchers into bankIn (not cardIn) while keeping Card in cardIn', () => {
+        const db = computeDayBook([], [], '2026-08-22', 'all', [
+            { id: 'V1', date: '2026-08-22T10:00:00Z', type: 'Receipt', firmId: 'F1', partyName: 'C1', amount: 8000, method: 'Cheque', referenceNumber: 'CHQ-1' },
+            { id: 'V2', date: '2026-08-22T11:00:00Z', type: 'Payment', firmId: 'F1', partyName: 'S1', amount: 2500, method: 'Cheque', referenceNumber: 'CHQ-2' },
+            { id: 'V3', date: '2026-08-22T12:00:00Z', type: 'Receipt', firmId: 'F1', partyName: 'C2', amount: 1200, method: 'Card' },
+        ]);
+        assert.equal(db.bankIn, 5500);
+        assert.equal(db.cardIn, 1200);
+        assert.equal(db.cashIn, 0);
+        assert.equal(db.expectedCash, 0);
+
+        const b = computeBalances([], [], [], [
+            { id: 'V1', date: '2026-08-22T10:00:00Z', type: 'Receipt', firmId: 'F1', partyName: 'C1', amount: 8000, method: 'Cheque' },
+            { id: 'V2', date: '2026-08-22T11:00:00Z', type: 'Payment', firmId: 'F1', partyName: 'S1', amount: 2500, method: 'Cheque' },
+        ]);
+        assert.equal(b.cashBalance, 0);
+        assert.equal(b.bankBalance, 5500);
+    });
 });
 
 describe('period summary with credit notes', () => {

@@ -4,6 +4,8 @@ import { ProductType, Supplier } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES } from '../constants.ts';
 import { parseProductFromDescription } from '../utils/purchaseOcrHelpers.ts';
 import { IconX, IconPlus } from './icons.tsx';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
+import { useManagedModal } from '../context/ModalManagerContext.tsx';
 
 export type QuickCreateEntityRequest =
     | {
@@ -96,20 +98,14 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
         return () => window.clearTimeout(timer);
     }, [request]);
 
-    // Capture-phase Escape so closing the drawer never closes an underlying Modal
-    useEffect(() => {
-        if (!request) return;
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                e.stopImmediatePropagation();
-                onClose();
-            }
-        };
-        document.addEventListener('keydown', onKeyDown, true);
-        return () => document.removeEventListener('keydown', onKeyDown, true);
-    }, [request, onClose]);
+    const title = request?.kind === 'supplier' ? 'Quick-Create Supplier' : 'Quick-Create Product';
+    // Stack above whichever modal opened the drawer.
+    const { requestClose, zIndex } = useManagedModal({ isOpen: request !== null, onClose });
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: request !== null,
+        onClose: () => requestClose('escape'),
+        ariaLabel: title,
+    });
 
     if (!request) return null;
 
@@ -158,7 +154,6 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
         onClose();
     };
 
-    const title = request.kind === 'supplier' ? 'Quick-Create Supplier' : 'Quick-Create Product';
     const subtitle =
         request.subtitle ||
         (request.kind === 'supplier'
@@ -166,16 +161,9 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
             : 'Confirm brand, model name, and category to add this product immediately.');
 
     return (
-        <div
-            className="fixed inset-0 z-[60] flex justify-end bg-black/50 backdrop-blur-[2px] animate-fade-in"
-            onClick={(e) => {
-                if (e.target === e.currentTarget) onClose();
-            }}
-            role="dialog"
-            aria-modal="true"
-            aria-label={title}
-        >
-            <div className="w-full max-w-md h-full bg-bg-secondary border-l border-border-color shadow-2xl flex flex-col animate-slide-in">
+        <div className="fixed inset-0 z-[60] flex justify-end animate-fade-in" style={zIndex !== undefined ? { zIndex } : undefined}>
+            <div aria-hidden="true" className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
+            <div {...dialogProps} className="relative w-full max-w-md h-full bg-bg-secondary border-l border-border-color shadow-2xl flex flex-col animate-slide-in">
                 <div className="flex items-start justify-between gap-3 p-4 border-b border-border-color">
                     <div>
                         <h3 className="text-lg font-bold text-text-primary">{title}</h3>

@@ -1,4 +1,6 @@
-import type { Firm, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
+import { legacyCustomerKey } from './customerMigration.js';
+import { outstandingOpening } from './openingBalance.js';
+import type { CustomerMaster, PaymentVoucher, Firm, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
 import { DEFAULT_BATTERY_HSN, roundPaise } from '../indianGST.js';
 import { AgingSummary, getAgingBucket } from './reports.js';
 import { toCsv } from './exportEscaping.js';
@@ -166,12 +168,54 @@ function emptyAgingSummary(): AgingSummary {
     };
 }
 
+/** Ages each party's unpaid opening balance from its as-of date, alongside their bills. */
+function addOpeningBalances(
+    aging: AgingSummary,
+    partyMap: Map<string, PartyAgingRow>,
+    parties: { id: string; name: string; phone?: string; gstin?: string; openingBalance?: number; openingBalanceDate?: string }[],
+    partyType: 'Customer' | 'Supplier',
+    paymentVouchers: PaymentVoucher[],
+    referenceDate: Date
+): void {
+    for (const party of parties) {
+        const opening = outstandingOpening(party, partyType, paymentVouchers);
+        if (opening <= 0) continue;
+        const asOf = party.openingBalanceDate ? new Date(party.openingBalanceDate) : referenceDate;
+        const daysPast = Math.max(0, Math.floor((referenceDate.getTime() - asOf.getTime()) / (1000 * 60 * 60 * 24)));
+        const bucket = getAgingBucket(daysPast);
+        for (const target of [aging[bucket], aging.total]) {
+            target.count += 1;
+            target.amount = roundPaise(target.amount + opening);
+        }
+        const row = partyMap.get(party.id) ?? {
+            partyId: party.id,
+            partyName: party.name,
+            phone: party.phone || '',
+            gstin: party.gstin || '',
+            billCount: 0,
+            current: 0,
+            days31_60: 0,
+            days61_90: 0,
+            over90: 0,
+            total: 0,
+            oldestDays: 0,
+        };
+        partyMap.set(party.id, row);
+        row[bucket] = roundPaise(row[bucket] + opening);
+        row.total = roundPaise(row.total + opening);
+        row.oldestDays = Math.max(row.oldestDays, daysPast);
+    }
+}
+
 export function computePartyReceivablesAging(
     transactions: Transaction[],
-    referenceDate = new Date()
+    referenceDate = new Date(),
+    customers: CustomerMaster[] = [],
+    paymentVouchers: PaymentVoucher[] = []
 ): PartyAgingReport {
     const aging = emptyAgingSummary();
     const partyMap = new Map<string, PartyAgingRow>();
+    const masterIdByKey = new Map(customers.map(c => [legacyCustomerKey(c.name, c.phone), c.id]));
 
     transactions
         .filter(t => t.status === 'Due' && t.type !== 'Return')
@@ -189,7 +233,8 @@ export function computePartyReceivablesAging(
             aging.total.count += 1;
             aging.total.amount = roundPaise(aging.total.amount + dueAmount);
 
-            const key = `${(t.customerName || 'Unknown').toLowerCase().trim()}|${(t.customerPhone || '').trim()}`;
+            const legacyKey = legacyCustomerKey(t.customerName || 'Unknown', t.customerPhone);
+            const key = t.customerId || masterIdByKey.get(legacyKey) || legacyKey;
             let row = partyMap.get(key);
             if (!row) {
                 row = {
@@ -213,6 +258,8 @@ export function computePartyReceivablesAging(
             row.oldestDays = Math.max(row.oldestDays, Math.max(0, daysPast));
         });
 
+    addOpeningBalances(aging, partyMap, customers, 'Customer', paymentVouchers, referenceDate);
+
     const partyRows = Array.from(partyMap.values()).sort((a, b) => b.total - a.total);
     return { aging, partyRows };
 }
@@ -220,7 +267,8 @@ export function computePartyReceivablesAging(
 export function computePartyPayablesAging(
     purchases: Purchase[],
     suppliers: Supplier[],
-    referenceDate = new Date()
+    referenceDate = new Date(),
+    paymentVouchers: PaymentVoucher[] = []
 ): PartyAgingReport {
     const aging = emptyAgingSummary();
     const supplierMap = new Map<string, Supplier>();
@@ -267,6 +315,8 @@ export function computePartyPayablesAging(
             row.total = roundPaise(row.total + dueAmount);
             row.oldestDays = Math.max(row.oldestDays, Math.max(0, daysPast));
         });
+
+    addOpeningBalances(aging, partyMap, suppliers, 'Supplier', paymentVouchers, referenceDate);
 
     const partyRows = Array.from(partyMap.values()).sort((a, b) => b.total - a.total);
     return { aging, partyRows };
