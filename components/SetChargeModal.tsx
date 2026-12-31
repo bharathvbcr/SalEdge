@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { ServiceJob } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
-import { FormField } from './FormField.tsx';
-import { validateChargeAmount } from '../utils/serviceJobValidation.ts';
+import { FormField, FormInput, FormTextarea } from './FormField.tsx';
+import { setChargeSchema, SetChargeFormValues } from '../utils/formSchemas.ts';
+import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
 interface SetChargeModalProps {
     job: ServiceJob;
@@ -13,24 +16,26 @@ interface SetChargeModalProps {
 
 export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, onUpdate }) => {
     const { defaultFirm } = useConfig();
-    const [charge, setCharge] = useState(
-        job.chargeAmount !== undefined && job.chargeAmount !== null ? String(job.chargeAmount) : ''
-    );
-    const [notes, setNotes] = useState(job.notes || '');
-    const [chargeError, setChargeError] = useState<string | undefined>(undefined);
+    const {
+        register,
+        handleSubmit,
+        formState: { errors },
+    } = useForm<SetChargeFormValues>({
+        resolver: zodResolver(setChargeSchema),
+        mode: 'onBlur',
+        defaultValues: {
+            chargeAmount: job.chargeAmount != null ? String(job.chargeAmount) : '',
+            notes: job.notes || '',
+        },
+    });
 
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
-        const validation = validateChargeAmount(charge, { required: true });
-        if (!validation.valid || validation.value === undefined) {
-            setChargeError(validation.error || 'Please enter a valid charge amount.');
-            return;
-        }
-        setChargeError(undefined);
+    const onValid = (values: SetChargeFormValues) => {
+        const parsedCharge = Number(values.chargeAmount);
+        if (!hasChargeAmount(parsedCharge)) return;
         onUpdate({
             ...job,
-            chargeAmount: validation.value,
-            notes: notes,
+            chargeAmount: parsedCharge,
+            notes: values.notes,
         });
         onClose();
     };
@@ -38,30 +43,24 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
     return (
         <Modal onClose={onClose} size="md" ariaLabel="Set Service Charge">
             <ModalHeader title={`Set Service Charge — ${job.id}`} onClose={onClose} />
-            <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
+            <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                 <FormField
                     label={`Charge Amount (${defaultFirm?.financials.currencySymbol || '₹'})`}
                     required
-                    error={chargeError}
+                    error={errors.chargeAmount?.message}
                 >
-                    <input
+                    <FormInput
                         type="number"
-                        min="0"
-                        step="any"
-                        value={charge}
-                        onChange={e => {
-                            setCharge(e.target.value);
-                            if (chargeError) setChargeError(undefined);
-                        }}
+                        {...register('chargeAmount')}
                         className="form-input"
                         placeholder="e.g., 500"
-                        required
+                        min="0"
+                        step="0.01"
                     />
                 </FormField>
-                <FormField label="Notes (Optional)">
-                    <textarea
-                        value={notes}
-                        onChange={e => setNotes(e.target.value)}
+                <FormField label="Notes (Optional)" error={errors.notes?.message}>
+                    <FormTextarea
+                        {...register('notes')}
                         rows={3}
                         placeholder="e.g., Battery fluid topped up."
                         className="form-input"

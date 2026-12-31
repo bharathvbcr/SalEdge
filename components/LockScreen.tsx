@@ -1,17 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useAuth } from '../context/AuthContext.tsx';
 import { TEST_LOGIN_ENABLED, TEST_ACCOUNTS, TestAccount } from '../utils/testLogin.ts';
 import { isMobileCompanionContext, stashMobileRedirect } from '../utils/mobileConnect.ts';
 import { BrandMark } from './BrandMark.tsx';
+import { FormField, FormInput } from './FormField.tsx';
+import { createLockScreenSchema, LockScreenFormValues } from '../utils/formSchemas.ts';
 
 export const LockScreen: React.FC = () => {
-    const { login, register, allowRegistration } = useAuth();
+    const { login, register: registerAccount, allowRegistration } = useAuth();
     const [mode, setMode] = useState<'login' | 'register'>('login');
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
-    const [displayName, setDisplayName] = useState('');
-    const [error, setError] = useState('');
-    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [authError, setAuthError] = useState('');
+    const [quickSigningIn, setQuickSigningIn] = useState(false);
     const mobileConnect = isMobileCompanionContext();
 
     useEffect(() => {
@@ -19,35 +20,54 @@ export const LockScreen: React.FC = () => {
     }, [mobileConnect]);
 
     const canRegister = allowRegistration;
+    const schema = useMemo(() => createLockScreenSchema(mode), [mode]);
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setError('');
-        setIsSubmitting(true);
+    const {
+        register,
+        handleSubmit,
+        setValue,
+        clearErrors,
+        formState: { errors, isSubmitting },
+    } = useForm<LockScreenFormValues>({
+        resolver: zodResolver(schema),
+        mode: 'onBlur',
+        defaultValues: {
+            displayName: '',
+            username: '',
+            password: '',
+        },
+    });
 
+    useEffect(() => {
+        clearErrors();
+        setAuthError('');
+    }, [mode, clearErrors]);
+
+    const busy = isSubmitting || quickSigningIn;
+
+    const onValid = async (values: LockScreenFormValues) => {
+        setAuthError('');
         const success = mode === 'login'
-            ? await login(username.trim(), password)
-            : await register(username.trim(), password, displayName.trim() || undefined);
-
-        setIsSubmitting(false);
+            ? await login(values.username.trim(), values.password)
+            : await registerAccount(values.username.trim(), values.password, values.displayName.trim() || undefined);
 
         if (!success) {
-            setError(mode === 'login' ? 'Invalid username or password' : 'Could not create account');
-            setPassword('');
+            setAuthError(mode === 'login' ? 'Invalid username or password' : 'Could not create account');
+            setValue('password', '');
         }
     };
 
     // Dev/testing-only: fill the seeded credentials and sign in with one click.
     const quickLogin = async (account: TestAccount) => {
-        setError('');
-        setUsername(account.username);
-        setPassword(account.password);
-        setIsSubmitting(true);
+        setAuthError('');
+        setValue('username', account.username);
+        setValue('password', account.password);
+        setQuickSigningIn(true);
         const success = await login(account.username, account.password);
-        setIsSubmitting(false);
+        setQuickSigningIn(false);
         if (!success) {
-            setError('Invalid username or password');
-            setPassword('');
+            setAuthError('Invalid username or password');
+            setValue('password', '');
         }
     };
 
@@ -72,60 +92,47 @@ export const LockScreen: React.FC = () => {
                         : mode === 'login' ? 'Sign in to manage your shop' : 'Create the first admin account'}
                 </p>
 
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form onSubmit={handleSubmit(onValid)} className="space-y-4" noValidate>
                     {mode === 'register' && (
-                        <div>
-                            <label className="block text-sm font-medium text-text-secondary mb-1.5">Display Name</label>
-                            <input
+                        <FormField label="Display Name" error={errors.displayName?.message}>
+                            <FormInput
                                 type="text"
                                 placeholder="Your name"
-                                value={displayName}
-                                onChange={(e) => setDisplayName(e.target.value)}
+                                {...register('displayName')}
                                 className="form-input"
                             />
-                        </div>
+                        </FormField>
                     )}
-                    <div>
-                        <label className="block text-sm font-medium text-text-secondary mb-1.5">Username</label>
-                        <input
+                    <FormField label="Username" required error={errors.username?.message}>
+                        <FormInput
                             type="text"
                             placeholder="Enter username"
-                            value={username}
-                            onChange={(e) => setUsername(e.target.value)}
+                            {...register('username')}
                             className="form-input"
                             autoFocus
-                            required
                             autoComplete="username"
                         />
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-text-secondary mb-1.5">Password</label>
-                        <input
+                    </FormField>
+                    <FormField label="Password" required error={errors.password?.message}>
+                        <FormInput
                             type="password"
                             placeholder="Enter password"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
+                            {...register('password')}
                             className="form-input"
-                            minLength={mode === 'register' ? 6 : undefined}
-                            required
                             autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                         />
-                    </div>
-                    {error && (
-                        <div
-                            role="alert"
-                            aria-live="assertive"
-                            className="bg-status-red-bg text-status-red-text text-sm font-medium text-center py-2 px-3 rounded-lg"
-                        >
-                            {error}
+                    </FormField>
+                    {authError && (
+                        <div className="bg-status-red-bg text-status-red-text text-sm font-medium text-center py-2 px-3 rounded-lg" role="alert" aria-live="assertive">
+                            {authError}
                         </div>
                     )}
                     <button
                         type="submit"
                         className="btn-primary w-full mt-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                        disabled={!username || !password || isSubmitting}
+                        disabled={busy}
                     >
-                        {isSubmitting ? (
+                        {busy ? (
                             <span className="flex items-center justify-center gap-2">
                                 <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin-slow" />
                                 Please wait...
@@ -148,7 +155,7 @@ export const LockScreen: React.FC = () => {
                                     key={account.username}
                                     type="button"
                                     onClick={() => quickLogin(account)}
-                                    disabled={isSubmitting}
+                                    disabled={busy}
                                     className="flex flex-col items-center gap-0.5 py-2.5 px-3 rounded-lg border border-border-color bg-bg-tertiary hover:border-brand-red hover:bg-brand-red/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                     <span className="text-sm font-semibold text-text-primary">{account.label}</span>
@@ -168,7 +175,7 @@ export const LockScreen: React.FC = () => {
                     {canRegister && mode === 'login' && (
                         <button
                             type="button"
-                            onClick={() => { setMode('register'); setError(''); }}
+                            onClick={() => { setMode('register'); setAuthError(''); }}
                             className="text-sm text-brand-red hover:underline font-medium"
                         >
                             First-time setup? Create admin account
@@ -177,7 +184,7 @@ export const LockScreen: React.FC = () => {
                     {mode === 'register' && (
                         <button
                             type="button"
-                            onClick={() => { setMode('login'); setError(''); }}
+                            onClick={() => { setMode('login'); setAuthError(''); }}
                             className="text-sm text-brand-red hover:underline font-medium"
                         >
                             Already have an account? Sign in

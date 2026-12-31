@@ -3,6 +3,7 @@ import { Customer, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, Payme
 import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales } from './icons.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { TabBar } from './TabBar.tsx';
+import { FormField, FormInput } from './FormField.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
@@ -322,17 +323,19 @@ export const CustomerDetailModal: React.FC<{
 
                     {activeTab === 'pricing' && (
                         <div className="space-y-4 max-w-lg">
-                            <div>
-                                <label className="text-sm font-semibold text-text-primary">Credit Limit (₹)</label>
-                                <input
+                            <FormField
+                                label="Credit Limit (₹)"
+                                labelClassName="text-sm font-semibold text-text-primary"
+                                hint="Sales on credit will warn when this limit is exceeded."
+                            >
+                                <FormInput
                                     type="number"
                                     value={creditLimit}
                                     onChange={e => setCreditLimit(e.target.value)}
-                                    className="form-input mt-1"
+                                    className="form-input"
                                     placeholder="Leave empty for no limit"
                                 />
-                                <p className="text-xs text-text-muted mt-1">Sales on credit will warn when this limit is exceeded.</p>
-                            </div>
+                            </FormField>
                             <div>
                                 <h4 className="text-sm font-bold text-text-primary mb-2">Custom Product Prices</h4>
                                 <div className="space-y-2 max-h-60 overflow-y-auto">

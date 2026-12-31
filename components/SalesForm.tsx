@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { InventoryItem, Transaction, ProductType, HeldBill } from '../types.ts';
 import { IconX, IconPrint, IconClock, IconAlertTriangle } from './icons.tsx';
@@ -43,6 +45,7 @@ import { SalesFormCartSection } from './sales/SalesFormCartSection.tsx';
 import { SalesFormPaymentSection } from './sales/SalesFormPaymentSection.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
 import { ShortcutsCheatsheet } from './sales/ShortcutsCheatsheet.tsx';
+import { salesFormSchema, SalesFormValues, getFirstSalesErrorStep } from '../utils/formSchemas.ts';
 
 const getProductName = (productType: ProductType): string =>
     productType ? `${productType.brandName} ${productType.name}` : 'Unknown Product';
@@ -101,28 +104,79 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         tierDiscounts: { silver: 0, gold: 2, platinum: 5 },
     };
 
-    const [saleDate, setSaleDate] = useState(new Date().toISOString().split('T')[0]);
-    const [invoiceNumber, setInvoiceNumber] = useState('');
-    const [customerName, setCustomerName] = useState('');
-    const [customerPhone, setCustomerPhone] = useState('');
+    const {
+        watch,
+        setValue,
+        getValues,
+        trigger,
+        setError,
+        clearErrors,
+        handleSubmit: rhfHandleSubmit,
+        formState: { errors },
+    } = useForm<SalesFormValues>({
+        resolver: zodResolver(salesFormSchema),
+        defaultValues: {
+            saleDate: new Date().toISOString().split('T')[0],
+            invoiceNumber: '',
+            customerName: '',
+            customerPhone: '',
+            customerGst: '',
+            placeOfSupply: '',
+            billingAddress: '',
+            vehicleNumber: '',
+            vehicleModel: '',
+            saleCategory: '',
+            paymentDueDate: '',
+            notes: '',
+        },
+    });
+
+    const saleDate = watch('saleDate');
+    const invoiceNumber = watch('invoiceNumber');
+    const customerName = watch('customerName');
+    const customerPhone = watch('customerPhone');
+    const customerGst = watch('customerGst');
+    const placeOfSupply = watch('placeOfSupply');
+    const billingAddress = watch('billingAddress');
+    const vehicleNumber = watch('vehicleNumber');
+    const vehicleModel = watch('vehicleModel');
+    const saleCategory = watch('saleCategory');
+    const paymentDueDate = watch('paymentDueDate');
+    const notes = watch('notes');
+
+    const [showValidation, setShowValidation] = useState(false);
+    const [focusField, setFocusField] = useState<string | null>(null);
+    const handleFocusHandled = useCallback(() => setFocusField(null), []);
+
+    const updateField = useCallback((field: keyof SalesFormValues, value: string) => {
+        setValue(field, value, { shouldValidate: showValidation || !!errors[field] });
+    }, [setValue, showValidation, errors]);
+
+    const setSaleDate = useCallback((v: string) => updateField('saleDate', v), [updateField]);
+    const setInvoiceNumber = useCallback((v: string) => updateField('invoiceNumber', v), [updateField]);
+    const setCustomerName = useCallback((v: string) => updateField('customerName', v), [updateField]);
+    const setCustomerPhone = useCallback((v: string) => updateField('customerPhone', v), [updateField]);
+    const setCustomerGst = useCallback((v: string) => updateField('customerGst', v), [updateField]);
+    const setPlaceOfSupply = useCallback((v: string) => updateField('placeOfSupply', v), [updateField]);
+    const setBillingAddress = useCallback((v: string) => updateField('billingAddress', v), [updateField]);
+    const setVehicleNumber = useCallback((v: string) => updateField('vehicleNumber', v), [updateField]);
+    const setVehicleModel = useCallback((v: string) => updateField('vehicleModel', v), [updateField]);
+    const setSaleCategory = useCallback((v: string) => updateField('saleCategory', v), [updateField]);
+    const setPaymentDueDate = useCallback((v: string) => {
+        updateField('paymentDueDate', v);
+        if (v) clearErrors('paymentDueDate');
+    }, [updateField, clearErrors]);
+    const setNotes = useCallback((v: string) => updateField('notes', v), [updateField]);
+
     const [customerSearchQuery, setCustomerSearchQuery] = useState('');
-    const [customerGst, setCustomerGst] = useState('');
-    const [billingAddress, setBillingAddress] = useState('');
-    const [vehicleNumber, setVehicleNumber] = useState('');
-    const [vehicleModel, setVehicleModel] = useState('');
-    const [saleCategory, setSaleCategory] = useState('');
-    const [placeOfSupply, setPlaceOfSupply] = useState('');
     const categoryLabels = useMemo(() => getCategorySectionLabels(saleCategory), [saleCategory]);
     const [additionalCharges, setAdditionalCharges] = useState({ description: 'Installation / Service', amount: 0 });
-    const [paymentDueDate, setPaymentDueDate] = useState('');
     const [creditLimitWarning, setCreditLimitWarning] = useState<string | null>(null);
     const [selectedCustomerData, setSelectedCustomerData] = useState<CustomerData | null>(null);
     const customerProfile = useMemo(() => {
         if (!customerName || !customerPhone) return undefined;
         return getCustomerProfile(makeCustomerId(customerName, customerPhone));
     }, [customerName, customerPhone, getCustomerProfile]);
-    const [phoneError, setPhoneError] = useState('');
-    const [showValidation, setShowValidation] = useState(false);
     const taxRegime: 'Regular' | 'Composition' = activeFirm?.financials.taxRegime ?? 'Regular';
     const [overallDiscount, setOverallDiscount] = useState({ type: 'percentage' as 'percentage' | 'fixed', value: 0 });
     const [finalPriceOverride, setFinalPriceOverride] = useState<number | null>(null);
@@ -132,7 +186,6 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const [pointsToRedeem, setPointsToRedeem] = useState(0);
     const [cart, setCart] = useState<CartItem[]>([]);
     const [payments, setPayments] = useState<Payment[]>([]);
-    const [notes, setNotes] = useState('');
     const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
     const [itemSearchQuery, setItemSearchQuery] = useState('');
     const [showItemSuggestions, setShowItemSuggestions] = useState(false);
@@ -461,10 +514,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 return;
             }
             setCustomerPhone(digits);
-            setCustomerName(prev => prev || '');
+            if (!getValues('customerName')) setCustomerName('');
         } else {
             setCustomerName(value);
-            if (phoneError) setPhoneError('');
+            if (errors.customerPhone) clearErrors('customerPhone');
         }
         setShowCustomerSuggestions(!!value.trim());
     };
@@ -526,7 +579,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             }, notes: '',
         }]);
         const inferred = inferSaleCategoryFromProduct(itemToAdd.productType, config.preferences.saleCategories ?? []);
-        if (inferred) setSaleCategory(prev => prev || inferred);
+        if (inferred && !getValues('saleCategory')) setSaleCategory(inferred);
         setItemSearchQuery('');
         setShowItemSuggestions(false);
     };
@@ -697,58 +750,90 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         return true;
     };
 
-    const validateCustomer = () => {
-        if (!customerName.trim()) { setShowValidation(true); addToast('Enter a customer name.', 'warning'); return false; }
-        if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setShowValidation(true); setPhoneError('Phone number must be 10 digits.'); return false; }
-        setPhoneError('');
+    const validateCustomer = async () => {
+        setShowValidation(true);
+        const valid = await trigger(['saleDate', 'customerName', 'customerPhone', 'customerGst']);
+        if (!valid) {
+            const parsed = salesFormSchema.safeParse(getValues());
+            if (!parsed.success) {
+                const target = getFirstSalesErrorStep(parsed.error.issues.map(i => String(i.path[0] ?? '')));
+                if (target) setFocusField(target.field);
+            }
+            return false;
+        }
         return true;
     };
 
     const goToStep = (step: WizardStep) => {
         if (step > wizardStep) {
             if (wizardStep === 0 && !validateCart()) return;
-            if (wizardStep === 1 && step > 1 && !validateCustomer()) return;
+            if (wizardStep === 1 && step > 1) {
+                void validateCustomer().then(valid => {
+                    if (valid) setWizardStep(step);
+                });
+                return;
+            }
         }
         setWizardStep(step);
     };
 
     const handleSave = (saveAs: 'sale' | 'quotation') => {
         setShowValidation(true);
-        if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setPhoneError('Phone number must be 10 digits.'); return; }
-        setPhoneError('');
-        if (cart.length === 0 || !customerName) { addToast('Please add items to the cart and enter a customer name.', 'warning'); return; }
+        if (cart.length === 0) {
+            if (useWizard && wizardStep !== 0) setWizardStep(0);
+            addToast('Please add items to the cart.', 'warning');
+            return;
+        }
         if (!gstCompliance.valid) {
             addToast(gstCompliance.error || 'Transaction violates GST compliance rules.', 'error');
             return;
         }
 
-        if (saveAs !== 'quotation' && !isReturnMode) {
-            const invalidItems = cart.filter(item => !item.isCustom && !item.isBuyback && item.serialNumbers.some(s => !s.trim()));
-            if (invalidItems.length > 0) {
-                addToast(`Please enter all required serial numbers for: ${invalidItems.map(i => i.name).join(', ')}`, 'warning');
-                if (useWizard) setWizardStep(0);
-                return;
-            }
-            const cartSerials = cart.flatMap(item => item.isCustom || item.isBuyback ? [] : item.serialNumbers.map(s => s.trim()).filter(Boolean));
-            const duplicateSerialError = validateUniqueCartSerials(cartSerials);
-            if (duplicateSerialError) {
-                addToast(duplicateSerialError, 'warning');
-                if (useWizard) setWizardStep(0);
-                return;
-            }
-        }
+        void rhfHandleSubmit(
+            (validData) => {
+                if (saveAs !== 'quotation' && !isReturnMode) {
+                    const invalidItems = cart.filter(item => !item.isCustom && !item.isBuyback && item.serialNumbers.some(s => !s.trim()));
+                    if (invalidItems.length > 0) {
+                        if (useWizard && wizardStep !== 0) setWizardStep(0);
+                        addToast(`Please enter all required serial numbers for: ${invalidItems.map(i => i.name).join(', ')}`, 'warning');
+                        return;
+                    }
+                    const cartSerials = cart.flatMap(item => item.isCustom || item.isBuyback ? [] : item.serialNumbers.map(s => s.trim()).filter(Boolean));
+                    const duplicateSerialError = validateUniqueCartSerials(cartSerials);
+                    if (duplicateSerialError) {
+                        if (useWizard && wizardStep !== 0) setWizardStep(0);
+                        addToast(duplicateSerialError, 'warning');
+                        return;
+                    }
+                }
 
-        const finalPayments = payments.map(({ method, amount }) => ({ method, amount: Number(amount) || 0 })).filter(p => p.amount > 0);
-        const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
+                const finalPayments = payments.map(({ method, amount }) => ({ method, amount: Number(amount) || 0 })).filter(p => p.amount > 0);
+                const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
 
-        if (saveAs !== 'quotation' && finalDue > 0.01) {
-            if (!paymentDueDate && !isReturnMode) { setShowValidation(true); addToast('Please select a Payment Due Date for this credit transaction.', 'warning'); return; }
-            if (selectedCustomerData?.creditLimit && wouldExceedCreditLimit(selectedCustomerData.totalDue, finalDue, selectedCustomerData.creditLimit)) {
-                setSaveConfirm({ saveAs, step: 'credit' }); return;
+                if (saveAs !== 'quotation' && finalDue > 0.01) {
+                    if (!validData.paymentDueDate && !isReturnMode) {
+                        setError('paymentDueDate', { type: 'manual', message: 'Required for Due/Credit transactions.' });
+                        setFocusField('paymentDueDate');
+                        addToast('Please select a Payment Due Date for this credit transaction.', 'warning');
+                        return;
+                    }
+                    if (selectedCustomerData?.creditLimit && wouldExceedCreditLimit(selectedCustomerData.totalDue, finalDue, selectedCustomerData.creditLimit)) {
+                        setSaveConfirm({ saveAs, step: 'credit' }); return;
+                    }
+                    setSaveConfirm({ saveAs, step: 'due' }); return;
+                }
+                executeSave(saveAs, finalPayments, finalDue);
+            },
+            (fieldErrors) => {
+                const target = getFirstSalesErrorStep(Object.keys(fieldErrors));
+                if (target) {
+                    if (useWizard && target.step !== wizardStep) {
+                        setWizardStep(target.step);
+                    }
+                    setFocusField(target.field);
+                }
             }
-            setSaveConfirm({ saveAs, step: 'due' }); return;
-        }
-        executeSave(saveAs, finalPayments, finalDue);
+        )();
     };
 
     const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
@@ -762,7 +847,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
             type: isReturn ? 'Return' as const : 'Sale' as const,
             originalTransactionId: transactionToReturn?.id,
-            customerName, customerPhone, customerGst, billingAddress, vehicleNumber, vehicleModel,
+            customerName: customerName.trim(), customerPhone: customerPhone.trim(), customerGst: customerGst.trim().toUpperCase(),
+            billingAddress, vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {
                 ...additionalCharges,
@@ -850,9 +936,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const pendingFinalDue = useMemo(() => Math.abs(total) - payments.reduce((s, p) => s + (Number(p.amount) || 0), 0), [payments, total]);
 
+    // The shortcut list is memoised, so reach the current handler through a ref:
+    // a captured handleSave would record a stale cart and stale payments.
+    const handleSaveRef = useRef(handleSave);
+    handleSaveRef.current = handleSave;
+
     useKeyboardShortcuts(useMemo(() => [
         { key: '/', handler: () => searchInputRef.current?.focus(), enabled: useWizard && wizardStep === 0 && !viewMode },
-        { key: 'Enter', ctrlOrMeta: true, handler: () => handleSave('sale'), enabled: !viewMode },
+        { key: 'Enter', ctrlOrMeta: true, handler: () => handleSaveRef.current('sale'), enabled: !viewMode },
         { key: 'Escape', handler: () => { if (useWizard && wizardStep > 0) setWizardStep(s => (s - 1) as WizardStep); else onClose(); }, enabled: true },
         { key: '1', handler: () => goToStep(0), enabled: useWizard },
         { key: '2', handler: () => goToStep(1), enabled: useWizard },
@@ -879,20 +970,26 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const currencySymbol = activeFirm.financials.currencySymbol;
     const saleCategories = config.preferences.saleCategories ?? [];
-    const customerNameError = showValidation && !customerName.trim() ? 'Customer name is required.' : undefined;
-    const paymentDueDateError = showValidation && amountDue > 0.01 && !paymentDueDate && !isReturnMode
-        ? 'Required for Due/Credit transactions.'
-        : undefined;
+    const saleDateError = errors.saleDate?.message;
+    const customerNameError = errors.customerName?.message;
+    const phoneError = errors.customerPhone?.message ?? '';
+    const customerGstError = errors.customerGst?.message;
+    const paymentDueDateError = errors.paymentDueDate?.message
+        ?? (showValidation && amountDue > 0.01 && !paymentDueDate && !isReturnMode
+            ? 'Required for Due/Credit transactions.'
+            : undefined);
 
     const renderCustomerSection = (compact = false) => (
         <SalesFormCustomerSection
-            saleDate={saleDate} setSaleDate={setSaleDate}
+            saleDate={saleDate} setSaleDate={setSaleDate} saleDateError={saleDateError}
             invoiceNumber={invoiceNumber} setInvoiceNumber={setInvoiceNumber}
             customerName={customerName} customerPhone={customerPhone}
             customerSearchQuery={customerSearchQuery} onCustomerSearchChange={handleCustomerSearchChange}
             onSelectCustomer={applyCustomerRecord} customerSuggestions={customerSuggestions}
             showSuggestions={showCustomerSuggestions} setShowSuggestions={setShowCustomerSuggestions}
-            phoneError={phoneError} customerNameError={customerNameError} saleCategory={saleCategory} setSaleCategory={setSaleCategory}
+            phoneError={phoneError} customerNameError={customerNameError} customerGstError={customerGstError}
+            focusField={focusField} onFocusHandled={handleFocusHandled}
+            saleCategory={saleCategory} setSaleCategory={setSaleCategory}
             saleCategories={saleCategories} categoryLabels={categoryLabels}
             vehicleNumber={vehicleNumber} setVehicleNumber={setVehicleNumber}
             vehicleModel={vehicleModel} setVehicleModel={setVehicleModel}
@@ -932,6 +1029,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             additionalCharges={additionalCharges} setAdditionalCharges={setAdditionalCharges}
             currencySymbol={currencySymbol} viewMode={viewMode} isReturnMode={isReturnMode}
             paymentDueDateError={paymentDueDateError}
+            focusField={focusField} onFocusHandled={handleFocusHandled}
             gstRate={activeFirm.financials.gstRate ?? 0}
             pricingMode={pricingMode} finalPriceLocked={finalPriceLocked}
             finalPriceOverride={finalPriceOverride}
