@@ -14,7 +14,13 @@ import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecor
 import { clearSaleDraft, findHeldBillSerialConflicts, isValidHeldBill } from '../utils/saleDraft.ts';
 import { defaultValidUntilDate, isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { computeEditableMaxStock } from '../utils/quotationLifecycle.ts';
-import { computeSaleTotals, computeBaseBeforeOverallDiscount, deriveOverallDiscountFromFinal } from '../utils/salePricing.ts';
+import {
+    computeSaleTotals,
+    computeBaseBeforeOverallDiscount,
+    deriveOverallDiscountFromFinal,
+    normalizeBreakdownForReturn,
+    normalizeTaxBucketsForReturn,
+} from '../utils/salePricing.ts';
 import { getGstRateForHsn } from '../indianGST.ts';
 import {
     resolveSupplyStateCodes,
@@ -169,6 +175,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setValidUntil(sourceTransaction.validUntil ? sourceTransaction.validUntil.slice(0, 10) : defaultValidUntilDate(sourceTransaction.date));
                 setPointsToRedeem(sourceTransaction.redeemedPoints || 0);
                 setPayments(sourceTransaction.payments.map((p, index) => ({ ...p, id: index })));
+                setPlaceOfSupply(sourceTransaction.placeOfSupply || '');
                 setNotes(sourceTransaction.notes || '');
                 setFinalPriceOverride(sourceTransaction.total);
                 setFinalPriceLocked(true);
@@ -211,6 +218,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                         maxStock: serials.length || item.quantity, isSerialUnit: serialUnit,
                         discount: item.discount || { type: 'fixed', value: 0 },
                         specifications: item.specifications || {}, notes: item.notes || '',
+                        hsnCode: item.hsnCode, gstRate: item.gstRate,
                     }];
                 }
                 const maxStock = computeEditableMaxStock(invItem, item.quantity, isQuotationSource);
@@ -223,6 +231,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     maxStock, isSerialUnit: serialUnit && item.quantity === 1,
                     discount: item.discount || { type: 'fixed', value: 0 },
                     specifications: item.specifications || {}, notes: item.notes || '',
+                    hsnCode: item.hsnCode, gstRate: item.gstRate,
                 }];
             });
             setCart(restoredCart);
@@ -748,6 +757,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const executeSave = (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
+        const flipReturnSign = isReturn && total < 0;
+        const chargeBreakdown = totals.additionalChargeBreakdown
+            ? normalizeBreakdownForReturn(totals.additionalChargeBreakdown, flipReturnSign)
+            : undefined;
         const saleData = {
             firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
             type: isReturn ? 'Return' as const : 'Sale' as const,
@@ -757,23 +770,45 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             additionalCharges: {
                 ...additionalCharges,
                 amount: isReturn ? Math.abs(additionalCharges.amount) : additionalCharges.amount,
+                ...(chargeBreakdown ? {
+                    hsnCode: chargeBreakdown.hsnCode,
+                    gstRate: chargeBreakdown.gstRate,
+                    taxableValue: chargeBreakdown.taxableValue,
+                    cgstAmount: chargeBreakdown.cgstAmount,
+                    sgstAmount: chargeBreakdown.sgstAmount,
+                    igstAmount: chargeBreakdown.igstAmount,
+                    lineTotal: chargeBreakdown.lineTotal,
+                } : {}),
             },
             paymentDueDate: finalStatus === 'Due' ? paymentDueDate : undefined,
             date: new Date(saleDate).toISOString(),
-            items: cart.map(({ itemId, name, quantity, price, purchasePrice, serialNumbers, isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount, buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes, hsnCode, gstRate }) => ({
-                id: itemId, name, quantity,
-                // Canonical storage convention for credit notes: POSITIVE
-                // magnitudes everywhere (total/tax/items/payments). Return mode
-                // negates prices internally to reuse the pricing engine, but
-                // every report helper flips direction off `type === 'Return'`
-                // and assumes positive values — storing negatives made a full
-                // refund INCREASE customer spend/dues and drawer balances.
-                price: isReturn ? Math.abs(price) : price,
-                purchasePrice, serialNumbers: serialNumbers.join(', '),
-                isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount,
-                buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes,
-                hsnCode, gstRate,
-            })),
+            items: cart.map(({ itemId, name, quantity, price, purchasePrice, serialNumbers, isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount, buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes, hsnCode, gstRate }, idx) => {
+                const rawBreakdown = totals.lineBreakdowns?.[idx];
+                const breakdown = rawBreakdown ? normalizeBreakdownForReturn(rawBreakdown, flipReturnSign) : undefined;
+                return {
+                    id: itemId, name, quantity,
+                    // Canonical storage convention for credit notes: POSITIVE
+                    // magnitudes everywhere (total/tax/items/payments). Return mode
+                    // negates prices internally to reuse the pricing engine, but
+                    // every report helper flips direction off `type === 'Return'`
+                    // and assumes positive values — storing negatives made a full
+                    // refund INCREASE customer spend/dues and drawer balances.
+                    price: isReturn ? Math.abs(price) : price,
+                    purchasePrice, serialNumbers: serialNumbers.join(', '),
+                    isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount,
+                    buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes,
+                    hsnCode: breakdown?.hsnCode ?? hsnCode,
+                    gstRate: breakdown?.gstRate ?? gstRate,
+                    cgstRate: breakdown?.cgstRate,
+                    sgstRate: breakdown?.sgstRate,
+                    igstRate: breakdown?.igstRate,
+                    taxableValue: breakdown?.taxableValue,
+                    cgstAmount: breakdown?.cgstAmount,
+                    sgstAmount: breakdown?.sgstAmount,
+                    igstAmount: breakdown?.igstAmount,
+                    lineTotal: breakdown?.lineTotal,
+                };
+            }),
             subtotal: isReturn ? Math.abs(totals.itemsTotal) : totals.itemsTotal,
             discount: overallDiscount, redeemedPoints: pointsToRedeem,
             taxRegime,
@@ -787,6 +822,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             totalCgst: isReturn && totals.totalCgst != null ? Math.abs(totals.totalCgst) : totals.totalCgst,
             totalSgst: isReturn && totals.totalSgst != null ? Math.abs(totals.totalSgst) : totals.totalSgst,
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
+            taxBuckets: totals.taxBuckets ? normalizeTaxBucketsForReturn(totals.taxBuckets, flipReturnSign) : undefined,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
         clearSaleDraft();
