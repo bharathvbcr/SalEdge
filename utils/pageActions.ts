@@ -1,4 +1,4 @@
-import type { Expense, PaymentMethod, ReportPeriodPreference } from '../types.ts';
+import type { Expense, PaymentMethod, PaymentVoucher, ReportPeriodPreference } from '../types.ts';
 import type { ReportPeriod } from './reportPeriods.ts';
 
 const OPEN_SERVICE_JOB_KEY = 'bsms_open_service_job';
@@ -47,7 +47,7 @@ export interface VoucherFormPrefill {
     partyType?: 'Customer' | 'Supplier';
     partyName?: string;
     amount?: number;
-    method?: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
+    method?: PaymentVoucher['method'];
     date?: string;
     referenceNumber?: string;
     notes?: string;

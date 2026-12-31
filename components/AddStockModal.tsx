@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { InventoryItem, ProductType } from '../types.ts';
 import { IconPlus, IconTrash, IconChevronDown } from './icons.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
@@ -81,6 +82,7 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         supplierId: '',
     });
     const [addedCount, setAddedCount] = useState(0);
+    const [batchToDelete, setBatchToDelete] = useState<InventoryItem | null>(null);
     
     const [supplierSearch, setSupplierSearch] = useState('');
     const [showSupplierDropdown, setShowSupplierDropdown] = useState(false);
@@ -140,6 +142,7 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
     );
 
     return (
+        <>
         <Modal onClose={onClose} size="xl" ariaLabel="Manage Stock">
             <ModalHeader title={`Manage Stock: ${productType.brandName} ${productType.name}`} onClose={onClose} />
 
@@ -171,7 +174,10 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
                                                 key={batch.id}
                                                 batch={batch}
                                                 onUpdateDetails={onUpdateBatchDetails}
-                                                onDelete={onDeleteBatch}
+                                                onDelete={(id) => {
+                                                    const found = existingBatches.find(b => b.id === id);
+                                                    if (found) setBatchToDelete(found);
+                                                }}
                                             />
                                         ))}
                                     </tbody>
@@ -257,5 +263,18 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
                     <button type="button" onClick={onClose} className="btn-primary ml-auto">Done</button>
                 </ModalFooter>
         </Modal>
+        {batchToDelete && (
+            <ConfirmationModal
+                title="Delete Stock Record"
+                message={`Are you sure you want to delete this empty stock record${batchToDelete.serialNumber ? ` (Serial: ${batchToDelete.serialNumber})` : ''}? This cannot be undone.`}
+                confirmText="Delete"
+                onConfirm={() => {
+                    onDeleteBatch(batchToDelete.id);
+                    setBatchToDelete(null);
+                }}
+                onCancel={() => setBatchToDelete(null)}
+            />
+        )}
+        </>
     );
 };

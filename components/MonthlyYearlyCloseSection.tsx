@@ -3,6 +3,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { FormField } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { IconLock } from './icons.tsx';
 import { computeMonthlyBreakdownForYear, computePeriodSummary } from '../utils/periodSummary.ts';
 import { filterByDateRange, getReportDateRange } from '../utils/reportPeriods.ts';
@@ -47,6 +48,8 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
     const [notes, setNotes] = useState('');
     const [showMonthModal, setShowMonthModal] = useState(false);
     const [showYearModal, setShowYearModal] = useState(false);
+    const [showReopenMonthConfirm, setShowReopenMonthConfirm] = useState(false);
+    const [showReopenYearConfirm, setShowReopenYearConfirm] = useState(false);
 
     const firmTxns = useMemo(
         () => (firmFilter === 'all' ? transactions : transactions.filter(t => t.firmId === firmFilter)),
@@ -172,7 +175,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     <button type="button" onClick={() => { setNotes(existingMonthClose.notes || ''); setShowMonthModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => reopenMonthlyClose(monthYear, monthNum)} className="btn-secondary text-sm text-amber-600 border-amber-200">
+                                    <button type="button" onClick={() => setShowReopenMonthConfirm(true)} className="btn-secondary text-sm text-amber-600 border-amber-200">
                                         Reopen
                                     </button>
                                 </>
@@ -223,7 +226,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     <button type="button" onClick={() => { setNotes(existingYearClose.notes || ''); setShowYearModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => reopenYearlyClose(yearNum)} className="btn-secondary text-sm text-amber-600 border-amber-200">
+                                    <button type="button" onClick={() => setShowReopenYearConfirm(true)} className="btn-secondary text-sm text-amber-600 border-amber-200">
                                         Reopen
                                     </button>
                                 </>
@@ -309,6 +312,32 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                         </div>
                     </div>
                 </Modal>
+            )}
+
+            {showReopenMonthConfirm && (
+                <ConfirmationModal
+                    title="Reopen Closed Month"
+                    message={`Are you sure you want to reopen ${new Date(monthYear, monthNum - 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}? The saved month-end snapshot will be removed.`}
+                    confirmText="Reopen Month"
+                    onConfirm={() => {
+                        reopenMonthlyClose(monthYear, monthNum);
+                        setShowReopenMonthConfirm(false);
+                    }}
+                    onCancel={() => setShowReopenMonthConfirm(false)}
+                />
+            )}
+
+            {showReopenYearConfirm && (
+                <ConfirmationModal
+                    title="Reopen Closed Year"
+                    message={`Are you sure you want to reopen Year ${yearNum}? The saved year-end snapshot will be removed.`}
+                    confirmText="Reopen Year"
+                    onConfirm={() => {
+                        reopenYearlyClose(yearNum);
+                        setShowReopenYearConfirm(false);
+                    }}
+                    onCancel={() => setShowReopenYearConfirm(false)}
+                />
             )}
         </>
     );

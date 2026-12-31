@@ -7,6 +7,7 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { Supplier } from '../types.ts';
 import { IconPlus, IconTrash, IconTruck } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
+import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { FormField } from './FormField.tsx';
 
@@ -69,6 +70,7 @@ export const SuppliersView: React.FC = () => {
     const { suppliers, addSupplier, updateSupplier, deleteSupplier } = useMasterData();
     const [isFormOpen, setFormOpen] = useState(false);
     const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+    const [supplierToDelete, setSupplierToDelete] = useState<Supplier | null>(null);
 
     const handleSave = (data: Omit<Supplier, 'id'> | Supplier) => {
         if ('id' in data) {
@@ -99,7 +101,7 @@ export const SuppliersView: React.FC = () => {
                             <h3 className="text-lg font-bold text-text-primary">{supplier.name}</h3>
                             <div className="flex gap-2">
                                 <button onClick={() => { setEditingSupplier(supplier); setFormOpen(true); }} className="btn-link text-sm">Edit</button>
-                                <button onClick={() => deleteSupplier(supplier.id)} className="btn-icon text-red-500 hover:text-red-700" aria-label={`Delete ${supplier.name}`}>
+                                <button onClick={() => setSupplierToDelete(supplier)} className="btn-icon text-red-500 hover:text-red-700" aria-label={`Delete ${supplier.name}`}>
                                     <IconTrash className="h-4 w-4" />
                                 </button>
                             </div>
@@ -120,6 +122,18 @@ export const SuppliersView: React.FC = () => {
             </div>
 
             {isFormOpen && <SupplierForm supplier={editingSupplier} onSave={handleSave} onClose={() => setFormOpen(false)} />}
+            {supplierToDelete && (
+                <ConfirmationModal
+                    title="Delete Supplier"
+                    message={`Are you sure you want to delete ${supplierToDelete.name}? This cannot be undone.`}
+                    confirmText="Delete"
+                    onConfirm={() => {
+                        deleteSupplier(supplierToDelete.id);
+                        setSupplierToDelete(null);
+                    }}
+                    onCancel={() => setSupplierToDelete(null)}
+                />
+            )}
         </div>
     );
 };

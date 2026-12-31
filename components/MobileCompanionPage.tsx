@@ -324,6 +324,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     const [purchaseInvoiceNo, setPurchaseInvoiceNo] = useState('');
     const [purchaseNotes, setPurchaseNotes] = useState('');
     const [purchasePreview, setPurchasePreview] = useState<string | null>(null);
+    const [pendingDiscardAction, setPendingDiscardAction] = useState<'saleQueue' | 'purchaseSerials' | 'stockCount' | null>(null);
     const purchaseImageRef = useRef<HTMLInputElement>(null);
     const serialInputRef = useRef<HTMLInputElement>(null);
     const manualInputRef = useRef<HTMLInputElement>(null);
@@ -1148,7 +1149,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     <div className="bg-bg-secondary rounded-xl border border-border-color p-3 space-y-2">
                         <div className="flex justify-between items-center">
                             <h3 className="font-bold text-sm">Sale Queue ({saleQueue.length})</h3>
-                            <button onClick={() => { clearSaleQueue(); setSaleQueue([]); setLastSaleScan(null); }} className="text-xs text-text-muted">Clear</button>
+                            <button type="button" onClick={() => setPendingDiscardAction('saleQueue')} className="text-xs text-text-muted">Clear</button>
                         </div>
                         {lastSaleScan && (
                             <p className="text-xs text-status-green-text bg-status-green-bg/40 rounded-lg px-3 py-2 truncate">
@@ -1244,7 +1245,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                             <div className="bg-bg-tertiary rounded-lg p-3 space-y-2">
                                 <div className="flex items-center justify-between">
                                     <h4 className="text-sm font-bold">Scanned Serials ({purchaseSerials.length})</h4>
-                                    <button type="button" onClick={() => setPurchaseSerials([])} className="text-xs text-text-muted">Clear</button>
+                                    <button type="button" onClick={() => setPendingDiscardAction('purchaseSerials')} className="text-xs text-text-muted">Clear</button>
                                 </div>
                                 <div className="max-h-32 overflow-y-auto space-y-1">
                                     {purchaseSerials.map((serial, idx) => (
@@ -1407,7 +1408,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                                     </tbody>
                                 </table>
                                 <div className="p-3 flex gap-2">
-                                    <button onClick={() => setCountMap({})} className="flex-1 btn-secondary py-2 text-sm">Reset</button>
+                                    <button type="button" onClick={() => setPendingDiscardAction('stockCount')} className="flex-1 btn-secondary py-2 text-sm">Reset</button>
                                     <button onClick={handleApplyCount} className="flex-1 btn-primary py-2 text-sm">Apply</button>
                                 </div>
                             </div>
@@ -1486,6 +1487,47 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     variant="default"
                     onConfirm={() => { setQuickSaleConfirm(null); executeQuickSale(); }}
                     onCancel={() => setQuickSaleConfirm(null)}
+                />
+            )}
+
+            {pendingDiscardAction === 'saleQueue' && (
+                <ConfirmationModal
+                    title="Clear Sale Queue"
+                    message={`Remove all ${saleQueue.length} item(s) from the sale queue?`}
+                    confirmText="Clear Queue"
+                    onConfirm={() => {
+                        clearSaleQueue();
+                        setSaleQueue([]);
+                        setLastSaleScan(null);
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
+                />
+            )}
+
+            {pendingDiscardAction === 'purchaseSerials' && (
+                <ConfirmationModal
+                    title="Clear Scanned Serials"
+                    message={`Discard all ${purchaseSerials.length} scanned serial number(s)?`}
+                    confirmText="Clear Serials"
+                    onConfirm={() => {
+                        setPurchaseSerials([]);
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
+                />
+            )}
+
+            {pendingDiscardAction === 'stockCount' && (
+                <ConfirmationModal
+                    title="Reset Stock Count"
+                    message={`Discard all ${countRows.length} counted item(s) and reset the current stock count?`}
+                    confirmText="Reset Count"
+                    onConfirm={() => {
+                        setCountMap({});
+                        setPendingDiscardAction(null);
+                    }}
+                    onCancel={() => setPendingDiscardAction(null)}
                 />
             )}
 

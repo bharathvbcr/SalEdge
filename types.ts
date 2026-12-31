@@ -306,7 +306,7 @@ export interface PaymentVoucher {
     partyId?: string; // ID for Supplier, or "Name|Phone" for Customer
     partyName: string; // Display Name
     amount: number;
-    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
+    method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer' | 'Cheque';
     referenceNumber?: string; // Cheque No / UPI Ref
     notes?: string;
 }

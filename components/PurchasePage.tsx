@@ -999,6 +999,7 @@ export const PurchasePage: React.FC = () => {
     const [isModalOpen, setModalOpen] = useState(false);
     const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
     const [purchaseToDelete, setPurchaseToDelete] = useState<Purchase | null>(null);
+    const [uploadToDelete, setUploadToDelete] = useState<PurchaseInvoiceUpload | null>(null);
     const [importFormat, setImportFormat] = useState<'csv' | 'json' | null>(null);
     const [pendingUpload, setPendingUpload] = useState<PurchaseInvoiceUpload | null>(null);
     const [viewingImage, setViewingImage] = useState<string | null>(null);
@@ -1314,7 +1315,7 @@ export const PurchasePage: React.FC = () => {
                                             >
                                                 Attach to Bill
                                             </button>
-                                            <button onClick={() => removePurchaseInvoiceUpload(upload.id)} className="btn-secondary btn-sm w-full text-red-600">Delete</button>
+                                            <button onClick={() => setUploadToDelete(upload)} className="btn-secondary btn-sm w-full text-red-600">Delete</button>
                                         </div>
                                     </div>
                                 </div>
@@ -1530,6 +1531,19 @@ export const PurchasePage: React.FC = () => {
                         setPurchaseToDelete(null);
                     }}
                     onCancel={() => setPurchaseToDelete(null)}
+                />
+            )}
+
+            {uploadToDelete && (
+                <ConfirmationModal
+                    title="Delete Invoice Photo"
+                    message={`Are you sure you want to delete this pending invoice photo${uploadToDelete.supplierInvoiceNumber ? ` (${uploadToDelete.supplierInvoiceNumber})` : ''}? This cannot be undone.`}
+                    confirmText="Delete"
+                    onConfirm={() => {
+                        removePurchaseInvoiceUpload(uploadToDelete.id);
+                        setUploadToDelete(null);
+                    }}
+                    onCancel={() => setUploadToDelete(null)}
                 />
             )}
         </div>

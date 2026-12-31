@@ -72,14 +72,11 @@ export const VoucherForm: React.FC<{
         const handleClickOutside = (event: MouseEvent) => {
             if (searchWrapperRef.current && !searchWrapperRef.current.contains(event.target as Node)) {
                 setShowSuggestions(false);
-                if (!formData.partyId) {
-                    setSearchTerm('');
-                }
             }
         };
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, [formData.partyId]);
+    }, []);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -195,7 +192,8 @@ export const VoucherForm: React.FC<{
                             <option value="Cash">Cash</option>
                             <option value="Bank Transfer">Bank Transfer</option>
                             <option value="UPI">UPI</option>
-                            <option value="Card">Cheque</option>
+                            <option value="Card">Card</option>
+                            <option value="Cheque">Cheque</option>
                         </select>
                     </div>
                     <div>

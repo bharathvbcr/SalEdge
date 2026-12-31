@@ -30,7 +30,7 @@ export const ShortcutsCheatsheet: React.FC = () => {
                     <div aria-hidden="true" className="fixed inset-0 z-40" onClick={closeSheet} />
                     <div
                         {...dialogProps}
-                        className="absolute bottom-full right-0 mb-2 z-50 w-56 bg-bg-secondary border border-border-color rounded-lg shadow-xl p-3 text-sm"
+                        className="absolute top-full right-0 mt-2 z-50 w-56 bg-bg-secondary border border-border-color rounded-lg shadow-xl p-3 text-sm"
                     >
                         <p className="font-bold text-text-primary mb-2">Keyboard Shortcuts</p>
                         <ul className="space-y-1">
