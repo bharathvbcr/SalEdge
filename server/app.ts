@@ -169,6 +169,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const auditReadRateLimiter = perUser(60 * 1000, 60);
     const auditWriteRateLimiter = perUser(60 * 1000, 30);
     const backupCreateRateLimiter = perUser(15 * 60 * 1000, 10);
+    const restoreRateLimiter = perUser(15 * 60 * 1000, 10);
     const backupListRateLimiter = perUser(60 * 1000, 30);
     const aiExtractRateLimiter = perUser(60 * 1000, 20);
     const aiInsightsRateLimiter = perUser(60 * 1000, 20);
@@ -210,6 +211,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.patch('/api/users/:id', auth.authMiddleware, auth.adminMiddleware, usersRoutes.updateUserHandler);
 
     app.get('/api/data', auth.authMiddleware, dataRoutes.getAllDataHandler);
+    app.get('/api/data/snapshots', auth.authMiddleware, auth.adminMiddleware, dataRoutes.listSnapshotsHandler);
+    app.post('/api/data/snapshots/:key/restore', auth.authMiddleware, auth.adminMiddleware, restoreRateLimiter, dataRoutes.restoreSnapshotHandler);
     app.get('/api/data/:key', auth.authMiddleware, dataRoutes.getDataHandler);
     app.put('/api/data/:key', auth.authMiddleware, dataRoutes.putDataHandler);
     app.post('/api/data/import', auth.authMiddleware, auth.adminMiddleware, dataRoutes.bulkImportHandler);
@@ -231,6 +234,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
     app.post('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupCreateRateLimiter, dataRoutes.createBackupHandler);
     app.get('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupListRateLimiter, dataRoutes.listBackupsHandler);
+    app.get('/api/backup/:name', auth.authMiddleware, auth.adminMiddleware, backupListRateLimiter, dataRoutes.downloadBackupHandler);
+    app.post('/api/backup/:name/stage-restore', auth.authMiddleware, auth.adminMiddleware, restoreRateLimiter, dataRoutes.stageRestoreHandler);
 
     app.post('/api/ai/extract-purchase-invoice', auth.authMiddleware, auth.adminMiddleware, aiExtractRateLimiter, aiRoutes.extractPurchaseInvoiceHandler);
     app.post('/api/ai/insights', auth.authMiddleware, auth.adminMiddleware, aiInsightsRateLimiter, aiRoutes.insightsHandler);

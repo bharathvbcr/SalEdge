@@ -345,7 +345,9 @@ fn stop_api_server(handle: &tauri::AppHandle) {
 /// checkpoint, then fall back to SIGKILL / TerminateProcess if it refuses to
 /// exit within the grace period.
 fn terminate_gracefully(child: &mut Child) {
-    terminate_gracefully_with_timeout(child, 40, Duration::from_millis(100));
+    // Longer than the server's own 10 s limit for draining requests and writing
+    // the shutdown backup.
+    terminate_gracefully_with_timeout(child, 110, Duration::from_millis(100));
 }
 
 fn terminate_gracefully_with_timeout(child: &mut Child, max_polls: usize, poll_interval: Duration) {

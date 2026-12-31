@@ -1,3 +1,5 @@
+import type Database from 'better-sqlite3';
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -26,4 +28,28 @@ export function stripConfigSecrets(value: unknown): unknown {
             aiSettings: cleanAiSettings,
         },
     };
+}
+
+/** Removes a config Gemini key from a stored `config` or `_snapshot_*` payload. */
+function stripStoredSecrets(key: string, value: unknown): unknown {
+    if (!key.startsWith('_snapshot_')) return stripConfigSecrets(value);
+    const snapshot = value as { data?: Record<string, unknown> } | null;
+    if (!snapshot?.data || !('config' in snapshot.data)) return value;
+    return { ...snapshot, data: { ...snapshot.data, config: stripConfigSecrets(snapshot.data.config) } };
+}
+
+/** Deletes every plaintext credential from an open database handle. */
+export function purgeSecrets(handle: Database.Database): void {
+    const update = handle.prepare('UPDATE app_data SET value = ? WHERE key = ?');
+    const purge = handle.transaction(() => {
+        handle.prepare(`DELETE FROM app_data WHERE key = '_secrets'`).run();
+        const rows = handle.prepare(`
+            SELECT key, value FROM app_data
+            WHERE (key = 'config' OR key LIKE '\\_snapshot\\_%' ESCAPE '\\') AND value LIKE '%geminiApiKey%'
+        `).all() as { key: string; value: string }[];
+        for (const row of rows) {
+            update.run(JSON.stringify(stripStoredSecrets(row.key, JSON.parse(row.value))), row.key);
+        }
+    });
+    purge();
 }

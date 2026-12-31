@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureSecureDir, ensureSecureFile, getDefaultDb, type DbStore } from '../db.js';
+import { getDefaultDb, type DbStore } from '../db.js';
+import { ensureSecureDir, ensureSecureFile } from '../security/fileModes.js';
 
 export const KNOWN_SECRET_NAMES = ['geminiApiKey', 'eInvoiceApiKey', 'eInvoiceGspUrl'] as const;
 export type SecretName = (typeof KNOWN_SECRET_NAMES)[number];

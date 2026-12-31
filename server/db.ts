@@ -3,70 +3,22 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './passwords.js';
-import { readConfigGeminiKey, stripConfigSecrets } from './security/configSecrets.js';
+import {
+    createBackupStore,
+    type BackupListItem,
+    type BackupManifest,
+    type BackupStore,
+    type BackupTier,
+} from './backups.js';
+import { purgeSecrets, readConfigGeminiKey, stripConfigSecrets } from './security/configSecrets.js';
+import { ensureSecureDir, ensureSecureFile } from './security/fileModes.js';
 
-const MAX_BACKUPS = 10;
+export { computeFileSha256, verifySqliteFile } from './backups.js';
+
 const MAX_SNAPSHOTS = 5;
+const SAFE_SNAPSHOT_KEY_RE = /^_snapshot_[A-Za-z0-9:._-]+$/;
 const SESSION_PRUNE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_PRUNE_BATCH_SIZE = 500;
-
-export function ensureSecureDir(dirPath: string): void {
-    if (!fs.existsSync(dirPath)) {
-        fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
-    }
-    try {
-        fs.chmodSync(dirPath, 0o700);
-    } catch { /* best-effort on non-POSIX filesystems */ }
-}
-
-export function ensureSecureFile(filePath: string): void {
-    try {
-        if (fs.existsSync(filePath)) {
-            fs.chmodSync(filePath, 0o600);
-        }
-    } catch { /* best-effort on non-POSIX filesystems */ }
-}
-
-/** Removes a config Gemini key from a stored `config` or `_snapshot_*` payload. */
-function stripStoredSecrets(key: string, value: unknown): unknown {
-    if (!key.startsWith('_snapshot_')) return stripConfigSecrets(value);
-    const snapshot = value as { data?: Record<string, unknown> } | null;
-    if (!snapshot?.data || !('config' in snapshot.data)) return value;
-    return { ...snapshot, data: { ...snapshot.data, config: stripConfigSecrets(snapshot.data.config) } };
-}
-
-/** Deletes every plaintext credential from an open database handle. */
-function purgeSecrets(handle: Database.Database): void {
-    const update = handle.prepare('UPDATE app_data SET value = ? WHERE key = ?');
-    const purge = handle.transaction(() => {
-        handle.prepare(`DELETE FROM app_data WHERE key = '_secrets'`).run();
-        const rows = handle.prepare(`
-            SELECT key, value FROM app_data
-            WHERE (key = 'config' OR key LIKE '\\_snapshot\\_%' ESCAPE '\\') AND value LIKE '%geminiApiKey%'
-        `).all() as { key: string; value: string }[];
-        for (const row of rows) {
-            update.run(JSON.stringify(stripStoredSecrets(row.key, JSON.parse(row.value))), row.key);
-        }
-    });
-    purge();
-}
-
-/**
- * Backups leave the machine, so they carry no credentials and no login sessions
- * (restoring one must not revive a revoked session). VACUUM rewrites the file:
- * a plain DELETE leaves the old bytes readable in free pages.
- */
-function scrubBackupFile(filePath: string): void {
-    const copy = new Database(filePath);
-    try {
-        copy.pragma('journal_mode = DELETE');
-        purgeSecrets(copy);
-        copy.exec('DELETE FROM sessions');
-        copy.exec('VACUUM');
-    } finally {
-        copy.close();
-    }
-}
 
 export interface DbOptions {
     dataDir?: string;
@@ -287,16 +239,23 @@ export interface EInvoiceLedgerPatch {
     clearLastError?: boolean;
 }
 
+export interface DataSnapshotSummary {
+    key: string;
+    reason: string;
+    at: string;
+    collectionCount: number;
+    collections: string[];
+}
+
 export interface BulkVersionConflict {
     key: string;
     expected: number | undefined;
     actual: number;
 }
 
-export interface DbStore {
+export interface DbStore extends BackupStore {
     readonly dataDir: string;
     readonly dbPath: string;
-    readonly backupDir: string;
     init(): void;
     close(): void;
     seedUsersIfEmpty(): void;
@@ -371,9 +330,14 @@ export interface DbStore {
     }): { rows: AuditLogRow[]; total: number };
     iterateAuditLogs(filters?: AuditLogFilters): IterableIterator<AuditLogRow>;
     verifyAuditChain(): AuditChainVerification;
-    backupDatabase(label?: string): Promise<string>;
-    listBackups(): { name: string; sizeBytes: number; createdAt: string }[];
     createDataSnapshot(reason: string): string;
+    listDataSnapshots(): DataSnapshotSummary[];
+    restoreDataSnapshot(
+        key: string,
+        allowedKeys: Set<string>,
+        actor: string
+    ): { ok: true; restoredKey: string; restoredCollections: string[]; safetySnapshotKey: string }
+        | { ok: false; status: 400 | 404; error: string };
     readLegacySecretsRow(): Record<string, string> | null;
     deleteLegacySecretsRow(): void;
 }
@@ -394,7 +358,6 @@ export function createDb(options: DbOptions = {}): DbStore {
             ? path.join(dataDir, 'bsms.sqlite')
             : (process.env.DATABASE_PATH || path.join(dataDir, 'bsms.sqlite')));
     const legacyStorePath = path.join(dataDir, 'store.json');
-    const backupDir = path.join(dataDir, 'backups');
 
     let db: Database.Database | undefined;
 
@@ -514,18 +477,12 @@ export function createDb(options: DbOptions = {}): DbStore {
         return { archivePath, manifestPath };
     }
 
-    function pruneBackups(): void {
-        const files = fs.readdirSync(backupDir)
-            .filter(f => f.endsWith('.sqlite'))
-            .map(f => ({ f, mtime: fs.statSync(path.join(backupDir, f)).mtimeMs }))
-            .sort((a, b) => b.mtime - a.mtime);
-        for (const old of files.slice(MAX_BACKUPS)) {
-            const stem = old.f.slice(0, -'.sqlite'.length);
-            for (const candidate of [old.f, `${stem}.audit.jsonl`, `${stem}.audit.sha256.json`]) {
-                try { fs.unlinkSync(path.join(backupDir, candidate)); } catch { /* best effort */ }
-            }
-        }
-    }
+    const { applyPendingRestoreIfPresent, ...backupStore } = createBackupStore({
+        dataDir,
+        dbPath,
+        requireDb,
+        writeAuditArchive: writeAuditArchiveForBackup,
+    });
 
     function pruneSnapshots(): void {
         const handle = requireDb();
@@ -539,7 +496,7 @@ export function createDb(options: DbOptions = {}): DbStore {
     const storeApi: DbStore = {
         dataDir,
         dbPath,
-        backupDir,
+        ...backupStore,
 
         init(): void {
             ensureSecureDir(dataDir);
@@ -547,6 +504,8 @@ export function createDb(options: DbOptions = {}): DbStore {
             if (!fs.existsSync(dbDir)) {
                 fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
             }
+
+            const appliedRestore = applyPendingRestoreIfPresent();
 
             db = new Database(dbPath);
             db.pragma('journal_mode = WAL');
@@ -633,6 +592,24 @@ export function createDb(options: DbOptions = {}): DbStore {
 
             migrateSchema();
             migrateFromLegacyJson();
+
+            if (appliedRestore) {
+                // Everyone signs in again: the copy may hold sessions revoked since.
+                db.exec('DELETE FROM sessions');
+                try {
+                    storeApi.appendAuditLog({
+                        username: appliedRestore.stagedBy || 'system',
+                        role: 'admin',
+                        action: 'BACKUP_RESTORE_APPLIED',
+                        entityType: 'Database',
+                        entityId: appliedRestore.backupName,
+                        details: `Applied staged restore from ${appliedRestore.backupName}`
+                            + (appliedRestore.preRestoreBackup ? ` (pre-restore safety copy: ${appliedRestore.preRestoreBackup})` : ''),
+                    });
+                } catch (err) {
+                    console.warn('[restore] Failed to write restore audit entry:', err instanceof Error ? err.message : err);
+                }
+            }
         },
 
         close(): void {
@@ -1330,38 +1307,6 @@ export function createDb(options: DbOptions = {}): DbStore {
             };
         },
 
-        async backupDatabase(label = 'manual'): Promise<string> {
-            ensureSecureDir(backupDir);
-            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const basePath = path.join(backupDir, `bsms-${stamp}-${label}`);
-            const dest = `${basePath}.sqlite`;
-
-            const staged = `${dest}.tmp`;
-            try {
-                await requireDb().backup(staged);
-                ensureSecureFile(staged);
-                scrubBackupFile(staged);
-                fs.renameSync(staged, dest);
-            } catch (err) {
-                fs.rmSync(staged, { force: true });
-                throw err;
-            }
-            writeAuditArchiveForBackup(basePath);
-            pruneBackups();
-            return dest;
-        },
-
-        listBackups(): { name: string; sizeBytes: number; createdAt: string }[] {
-            if (!fs.existsSync(backupDir)) return [];
-            return fs.readdirSync(backupDir)
-                .filter(f => f.endsWith('.sqlite'))
-                .map(f => {
-                    const stat = fs.statSync(path.join(backupDir, f));
-                    return { name: f, sizeBytes: stat.size, createdAt: stat.mtime.toISOString() };
-                })
-                .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        },
-
         createDataSnapshot(reason: string): string {
             const stamp = new Date().toISOString();
             // Millisecond timestamps collide when several destructive ops run in one
@@ -1373,6 +1318,89 @@ export function createDb(options: DbOptions = {}): DbStore {
 
             pruneSnapshots();
             return snapKey;
+        },
+
+        listDataSnapshots(): DataSnapshotSummary[] {
+            const rows = requireDb().prepare(`SELECT key, value, updated_at FROM app_data WHERE key LIKE '_snapshot_%' ORDER BY key DESC`).all() as
+                { key: string; value: string; updated_at: string }[];
+            const snapshots: DataSnapshotSummary[] = [];
+            for (const row of rows) {
+                try {
+                    const parsed = JSON.parse(row.value) as { reason?: string; at?: string; data?: Record<string, unknown> };
+                    const collections = parsed?.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+                        ? Object.keys(parsed.data)
+                        : [];
+                    snapshots.push({
+                        key: row.key,
+                        reason: typeof parsed?.reason === 'string' ? parsed.reason : 'snapshot',
+                        at: typeof parsed?.at === 'string' ? parsed.at : row.updated_at,
+                        collectionCount: collections.length,
+                        collections,
+                    });
+                } catch {
+                    // Skip malformed snapshot rows without failing the listing.
+                }
+            }
+            return snapshots;
+        },
+
+        restoreDataSnapshot(
+            key: string,
+            allowedKeys: Set<string>,
+            actor: string
+        ): { ok: true; restoredKey: string; restoredCollections: string[]; safetySnapshotKey: string }
+            | { ok: false; status: 400 | 404; error: string } {
+            if (typeof key !== 'string' || !SAFE_SNAPSHOT_KEY_RE.test(key)) {
+                return { ok: false, status: 400, error: 'Invalid snapshot key.' };
+            }
+
+            const row = requireDb().prepare('SELECT value FROM app_data WHERE key = ?').get(key) as { value: string } | undefined;
+            if (!row) {
+                return { ok: false, status: 404, error: 'Snapshot not found.' };
+            }
+
+            let parsed: { data?: unknown };
+            try {
+                parsed = JSON.parse(row.value) as { data?: unknown };
+            } catch {
+                return { ok: false, status: 400, error: 'Snapshot data is corrupt.' };
+            }
+
+            if (!parsed?.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
+                return { ok: false, status: 400, error: 'Snapshot contains invalid data payload.' };
+            }
+
+            const filtered: Record<string, unknown> = {};
+            for (const [colKey, value] of Object.entries(parsed.data as Record<string, unknown>)) {
+                if (allowedKeys.has(colKey)) {
+                    filtered[colKey] = colKey === 'config' ? stripConfigSecrets(value) : value;
+                }
+            }
+
+            // Take a safety snapshot AFTER reading the target snapshot so pruning cannot
+            // evict the snapshot currently being restored.
+            const safetySnapshotKey = storeApi.createDataSnapshot(`pre-snapshot-restore by ${actor}`);
+
+            const apply = requireDb().transaction((entries: [string, unknown][]) => {
+                // Overwrite in place so versions keep rising: recreating the rows at
+                // version 1 would let a stale client pass the concurrency check.
+                for (const existing of Object.keys(storeApi.getAllDataVersions())) {
+                    if (!(existing in filtered)) {
+                        requireDb().prepare('DELETE FROM app_data WHERE key = ?').run(existing);
+                    }
+                }
+                for (const [colKey, value] of entries) {
+                    storeApi.setData(colKey, value);
+                }
+            });
+            apply(Object.entries(filtered));
+
+            return {
+                ok: true,
+                restoredKey: key,
+                restoredCollections: Object.keys(filtered),
+                safetySnapshotKey,
+            };
         },
 
         /**
@@ -1430,6 +1458,7 @@ export function getDefaultDb(): DbStore {
 
 export const DATA_DIR = resolveDefaultDataDir();
 export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+export const BACKUP_MANIFEST_PATH = path.join(BACKUP_DIR, 'manifest.json');
 
 export function initDb(options?: DbOptions): void {
     if (options) {
@@ -1618,12 +1647,28 @@ export function verifyAuditChain(): AuditChainVerification {
     return getDefaultDb().verifyAuditChain();
 }
 
-export async function backupDatabase(label = 'manual'): Promise<string> {
+export async function backupDatabase(label?: BackupTier | string): Promise<string> {
     return getDefaultDb().backupDatabase(label);
 }
 
-export function listBackups(): { name: string; sizeBytes: number; createdAt: string }[] {
+export function listBackups(): BackupListItem[] {
     return getDefaultDb().listBackups();
+}
+
+export function readBackupManifest(): BackupManifest {
+    return getDefaultDb().readBackupManifest();
+}
+
+export function resolveBackupFilePath(name: string): string | null {
+    return getDefaultDb().resolveBackupFilePath(name);
+}
+
+export function getBackupStatus(): ReturnType<BackupStore['getBackupStatus']> {
+    return getDefaultDb().getBackupStatus();
+}
+
+export function scrubLegacyBackups(): number {
+    return getDefaultDb().scrubLegacyBackups();
 }
 
 export function createDataSnapshot(reason: string): string {

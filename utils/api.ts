@@ -355,11 +355,62 @@ export const api = {
 
     /** Creates a server-side SQLite backup and returns its filename (no filesystem path). */
     createBackup() {
-        return request<{ ok: boolean; file: string }>('/api/backup', { method: 'POST' });
+        return request<{
+            ok: boolean;
+            file: string;
+            backup?: BackupItem | null;
+            exportStatus?: BackupExportStatus;
+        }>('/api/backup', { method: 'POST' });
     },
 
     listBackups() {
-        return request<{ backups: { name: string; sizeBytes: number; createdAt: string }[] }>('/api/backup');
+        return request<BackupStatusResponse>('/api/backup');
+    },
+
+    async downloadBackup(name: string): Promise<Blob> {
+        const token = getToken();
+        const headers: Record<string, string> = {};
+        if (token) {
+            headers.Authorization = `Bearer ${token}`;
+        }
+        const res = await fetch(`/api/backup/${encodeURIComponent(name)}`, {
+            method: 'GET',
+            headers,
+            credentials: 'include',
+            signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+            let message = `Download failed (${res.status})`;
+            try {
+                const body = await res.json();
+                if (body.error) message = body.error;
+            } catch { /* ignore */ }
+            if (res.status === 401) {
+                notifyUnauthorized();
+            }
+            throw new ApiError(message, res.status);
+        }
+        return res.blob();
+    },
+
+    stageRestore(name: string) {
+        return request<{ ok: boolean; pendingRestore: PendingRestoreInfo; message: string }>(
+            `/api/backup/${encodeURIComponent(name)}/stage-restore`,
+            { method: 'POST' }
+        );
+    },
+
+    listSnapshots() {
+        return request<{ snapshots: DataSnapshotItem[] }>('/api/data/snapshots');
+    },
+
+    restoreSnapshot(key: string) {
+        return request<{
+            ok: boolean;
+            restoredKey: string;
+            restoredCollections: string[];
+            safetySnapshotKey: string;
+        }>(`/api/data/snapshots/${encodeURIComponent(key)}/restore`, { method: 'POST' });
     },
 
     /** Server-side GSP proxy — credentials never reach the browser. */
@@ -419,6 +470,62 @@ export const api = {
         return request(`/api/einvoice/status/${encodeURIComponent(transactionId)}`);
     },
 };
+
+export type BackupTier = 'manual' | 'scheduled' | 'shutdown' | 'pre-restore';
+
+export interface BackupExportRecord {
+    ok: boolean;
+    destination?: string;
+    exportedAt: string;
+    error?: string;
+}
+
+export interface BackupItem {
+    name: string;
+    sizeBytes: number;
+    createdAt: string;
+    label: BackupTier;
+    sha256: string | null;
+    integrityCheck: 'ok' | 'unverified';
+    verified: boolean;
+    verifiedAt: string | null;
+    exported?: BackupExportRecord;
+}
+
+export interface BackupExportStatus {
+    enabled: boolean;
+    exportDir: string | null;
+    lastAttemptAt: string | null;
+    lastSuccessAt: string | null;
+    lastStatus: 'disabled' | 'idle' | 'ok' | 'error';
+    lastError: string | null;
+    lastExportedFile: string | null;
+}
+
+export interface PendingRestoreInfo {
+    backupName: string;
+    sha256: string;
+    stagedAt: string;
+    stagedBy: string;
+    status: 'pending' | 'failed';
+    failedAt?: string;
+    error?: string;
+}
+
+export interface BackupStatusResponse {
+    backups: BackupItem[];
+    exportStatus: BackupExportStatus;
+    pendingRestore: PendingRestoreInfo | null;
+    retention?: Record<BackupTier, number>;
+}
+
+export interface DataSnapshotItem {
+    key: string;
+    reason: string;
+    at: string;
+    collectionCount: number;
+    collections: string[];
+}
 
 export interface AuditLogEntry {
     id: string;

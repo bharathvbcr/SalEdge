@@ -102,7 +102,7 @@ A production-grade, multi-user ERP and shop management system custom-built for m
 * **Session Guard:** Automatic logout and lock-screen engagement after 30 minutes of inactivity.
 * **Optimistic Concurrency Control:** Every write carries the collection version it was read at; the API rejects stale or version-less overwrites with a `409` status code, prompting staff to refresh before saving.
 * **Immutable Audit Trails:** Deletions, imports/resets, backups and e-invoice actions are written to a server-side **append-only** audit table enforced by database triggers (UPDATE/DELETE are aborted). The trail survives app resets.
-* **Backups:** On-demand server-side SQLite backups (Settings ➔ Data & Backups, newest 10 kept in `data/backups/` with `0600` permissions), an automatic snapshot before every import/reset, and a final backup on production shutdown. **Note:** API keys and GSP credentials are intentionally excluded from `bsms.sqlite` backups and must be re-entered when restoring on a new machine.
+* **Backups:** Integrity-verified SQLite backups in `data/backups/` (`0600`), on demand (Settings ➔ Data & Backups), every 6 hours and on production shutdown, each with its own retention cap (`BACKUP_RETENTION_*`) and optional off-host copy (`BACKUP_EXPORT_DIR`). Restores are staged and applied on the next start after a safety copy; a snapshot is also taken before every import/reset. **Note:** API keys and GSP credentials are intentionally excluded from `bsms.sqlite` backups and must be re-entered when restoring on a new machine; login sessions are excluded too, so everyone signs in again after a restore.
 
 ---
 
