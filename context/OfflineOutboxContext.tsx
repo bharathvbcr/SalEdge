@@ -3,7 +3,6 @@ import { useAuth } from './AuthContext.tsx';
 import { useToast } from './ToastContext.tsx';
 import { api, ApiError } from '../utils/api.ts';
 import {
-    clearUserOutbox,
     dispatchOutboxReconciled,
     getCollectionLabel,
     getOutboxConfig,
@@ -107,8 +106,7 @@ export const OfflineOutboxProvider: React.FC<{ children: ReactNode }> = ({ child
         try {
             const summary = await replayOutboxEntries({
                 userId,
-                // Base version 0 means the key did not exist, which is an unversioned create.
-                putData: (key, value, version) => api.putData(key, value, version || undefined),
+                putData: (key, value, version, workspace) => api.putData(key, value, version ?? 0, workspace),
             });
 
             for (const synced of summary.syncedResults) {
@@ -258,7 +256,7 @@ export const OfflineOutboxProvider: React.FC<{ children: ReactNode }> = ({ child
     const discardAll = useCallback(async () => {
         if (userId === null) return;
         const keys = (await listUserOutbox(userId)).map(e => e.key);
-        await clearUserOutbox(userId);
+        for (const key of keys) await removeOutboxEntry(userId, key);
         setConflicts([]);
         setConflictModalOpen(false);
         setLastSyncError(null);

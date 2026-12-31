@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
-import { api, ApiError } from '../utils/api.ts';
+import { api, ApiError, getActiveWorkspaceId, notifyWorkspaceChanged } from '../utils/api.ts';
+import type { WorkspaceId } from '../types.ts';
 import {
     enqueueOutboxWrite,
     findRestorableEntry,
@@ -72,6 +73,7 @@ interface SyncMessage {
     key: string;
     version: number;
     tabId: string;
+    workspace: WorkspaceId;
 }
 
 const tabId = Math.random().toString(36).slice(2);
@@ -101,6 +103,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     const versionRef = useRef<number | undefined>(undefined);
     const storedValueRef = useRef(storedValue);
     storedValueRef.current = storedValue;
+    const workspaceRef = useRef<WorkspaceId>(getActiveWorkspaceId());
 
     // One in-flight/queued write at a time; retries replace the queue.
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -141,6 +144,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         const op = outboxOpRef.current.then(() => enqueueOutboxWrite({
             key,
             value,
+            workspace: workspaceRef.current,
             baseVersion,
             lastError: err instanceof Error ? err.message : 'Unable to reach server',
             keepUnrelated: !outboxedRef.current,
@@ -158,7 +162,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         outboxOpRef.current = outboxOpRef.current.then(async () => {
             if (activeUser === null || !outboxedRef.current) return;
             outboxedRef.current = false;
-            await removeOutboxEntry(activeUser, key);
+            await removeOutboxEntry(activeUser, key, workspaceRef.current);
         }).catch(() => { /* ignore */ });
     }, [key]);
 
@@ -168,6 +172,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
         try {
             const fresh = await api.refetchData<T>(key);
+            if (fresh?.workspace && fresh.workspace !== workspaceRef.current) {
+                notifyWorkspaceChanged();
+                return;
+            }
             if (fresh) adoptServerValue(fresh.data, fresh.version);
         } catch { /* ignore */ }
     }, [key, adoptServerValue]);
@@ -175,8 +183,8 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     const attemptSave = useCallback((value: T): Promise<boolean> => {
         if (!isReady.current) return Promise.resolve(false);
         writingRef.current = true;
-        // Version 0 means the key does not exist yet, which the server only accepts unversioned.
-        return api.putData(key, value, versionRef.current || undefined)
+        const targetWorkspace = workspaceRef.current;
+        return api.putData(key, value, versionRef.current, targetWorkspace)
             .then(result => {
                 writingRef.current = false;
                 versionRef.current = result.version;
@@ -185,7 +193,12 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                 clearQueuedCopy();
 
                 const channel = getSyncChannel();
-                channel?.postMessage({ key, version: result.version, tabId } satisfies SyncMessage);
+                channel?.postMessage({
+                    key,
+                    version: result.version,
+                    tabId,
+                    workspace: targetWorkspace,
+                } satisfies SyncMessage);
 
                 if (hasFailedSaveRef.current) {
                     hasFailedSaveRef.current = false;
@@ -195,6 +208,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             })
             .catch(err => {
                 writingRef.current = false;
+                if (err instanceof ApiError && err.code === 'workspace_mismatch') {
+                    globalConflictHandler?.(err.message);
+                    return true; // the workspace provider remounts the app
+                }
                 if (err instanceof ApiError && err.status === 409) {
                     void handleConflict();
                     return true; // conflict resolved via reload; stop retrying
@@ -263,8 +280,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
 
         api.getData<T>(key)
             .then(async envelope => {
-                const queued = await findRestorableEntry(key, envelope?.version ?? 0).catch(() => null);
+                const workspace = envelope?.workspace ?? getActiveWorkspaceId();
+                const queued = await findRestorableEntry(key, envelope?.version ?? 0, workspace).catch(() => null);
                 if (cancelled) return;
+                workspaceRef.current = workspace;
                 versionRef.current = envelope?.version ?? 0;
                 if (queued) {
                     // Edits from before the reload, on an unchanged server copy: show
@@ -280,6 +299,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                     skipNextSave.current = false;
                 }
                 isReady.current = true;
+                hydrationFailedRef.current = false;
                 markHydrationRecovered(key);
             })
             .catch(err => {
@@ -322,6 +342,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         try {
             const fresh = await api.refetchData<T>(key);
             if (saveTimerRef.current || retryTimerRef.current || writingRef.current) return;
+            if (fresh?.workspace && fresh.workspace !== workspaceRef.current) {
+                notifyWorkspaceChanged();
+                return;
+            }
             if (fresh) {
                 if (!isReady.current || versionRef.current === undefined || fresh.version > versionRef.current) {
                     // Queued edits stay in the outbox and go through conflict review.
@@ -368,6 +392,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             const onMessage = (event: MessageEvent<SyncMessage>) => {
                 const msg = event.data as SyncMessage;
                 if (!msg || msg.key !== key || msg.tabId === tabId) return;
+                if (msg.workspace !== workspaceRef.current) return;
                 if (versionRef.current === undefined || msg.version > versionRef.current) {
                     void refreshIfStale();
                 }

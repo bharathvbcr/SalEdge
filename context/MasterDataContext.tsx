@@ -2,7 +2,6 @@
 import React, { createContext, useContext, ReactNode, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { ProductType, Supplier, CustomerProfile, CustomerMaster } from '../types.ts';
-import { INITIAL_PRODUCT_TYPES } from '../constants.ts';
 import { useToast } from './ToastContext.tsx';
 import { findMatchingCustomer, generateCustomerId, isWalkInName, normalizeCustomerPhone } from '../utils/customerMigration.ts';
 
@@ -37,7 +36,7 @@ const MasterDataContext = createContext<MasterDataContextType | undefined>(undef
 
 export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
-    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', INITIAL_PRODUCT_TYPES);
+    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', []);
     const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>('suppliers', []);
     const [customerRecords, setCustomers, custLoading] = useApiStorage<CustomerMaster[]>('customers', []);
     const customers = useMemo(() => customerRecords.filter(c => !c.deletedAt), [customerRecords]);

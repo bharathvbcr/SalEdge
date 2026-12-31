@@ -205,9 +205,15 @@ export interface Transaction {
     eInvoiceAckNo?: string; // E-invoice acknowledgement number
     eInvoiceAckDate?: string; // E-invoice acknowledgement date (ISO)
     eInvoiceStatus?: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    eInvoiceCancelReason?: string;
+    eInvoiceCancelRemarks?: string;
+    eInvoiceCancelledAt?: string;
     eWayBillNo?: string; // E-way bill number (goods > 50k)
     eWayBillDate?: string; // E-way bill valid-from date (ISO)
     eWayBillStatus?: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    eWayBillCancelReason?: string;
+    eWayBillCancelRemarks?: string;
+    eWayBillCancelledAt?: string;
 
     items: {
         id: string; // This will be the inventoryId for stock items
@@ -630,6 +636,8 @@ export interface ShopDetails {
     phone: string;
     email: string;
     gstin: string;
+    stateCode?: string;
+    invoicePrefix?: string;
     logo?: string;
     invoiceTerms?: string; // New: Custom terms for invoice footer
 }
@@ -638,7 +646,42 @@ export interface FinancialSettings {
     taxRegime: 'Regular' | 'Composition';
     gstRate: number;
     currencySymbol: string;
+    financialYearStart?: string;
     upiId?: string; // New: For QR Code generation
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    bankBranch?: string;
+}
+
+export type WorkspaceId = 'live' | 'demo';
+
+export interface WorkspaceStatus {
+    provisioned: boolean;
+    activeMode: WorkspaceId;
+    provisionedAt?: string;
+    financialYearStart?: string;
+    setupChecklistDismissed?: boolean;
+    demoSeededAt?: string;
+}
+
+export interface WorkspaceProvisionInput {
+    legalName: string;
+    gstin?: string;
+    stateCode: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    taxRegime?: 'Regular' | 'Composition';
+    gstRate?: number;
+    financialYearStart?: string;
+    invoicePrefix?: string;
+    invoiceTerms?: string;
+    upiId?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    bankBranch?: string;
 }
 
 export type InvoiceTheme = 'classic-gst' | 'compact-modern' | 'thermal-80mm' | 'thermal-58mm';
@@ -936,6 +979,40 @@ export interface ReminderLog {
     sentByRole: UserRole;
 }
 
+export type GspProviderId = 'generic' | 'nic-direct' | 'cleartax';
+
+export interface EInvoiceErrorDetail {
+    code: string;
+    message: string;
+    httpStatus?: number;
+    provider?: string;
+    operation?: string;
+    details?: Array<{ code: string; message: string }>;
+    timestamp: string;
+}
+
+export interface EInvoiceComplianceRecord {
+    transactionId: string;
+    irn: string | null;
+    ackNo: string | null;
+    ackDate: string | null;
+    eInvoiceStatus: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    eWayBillNo: string | null;
+    eWayBillDate: string | null;
+    eWayBillStatus: 'Not Generated' | 'Pending' | 'Generated' | 'MockGenerated' | 'Cancelled' | 'Failed';
+    cancelReasonCode: string | null;
+    cancelRemarks: string | null;
+    cancelledAt: string | null;
+    eWayCancelReasonCode: string | null;
+    eWayCancelRemarks: string | null;
+    eWayCancelledAt: string | null;
+    gspProvider: string | null;
+    lastError: EInvoiceErrorDetail | null;
+    errorHistory: EInvoiceErrorDetail[];
+    createdAt: string;
+    updatedAt: string;
+}
+
 export interface AppPreferences {
     defaultDashboardView: ReportPeriodPreference;
     defaultLowStockAlert: number;
@@ -948,6 +1025,8 @@ export interface AppPreferences {
      * (never in the shared config blob readable by every staff account).
      */
     eInvoiceMode?: 'mock' | 'live';
+    /** Selected GSP provider adapter profile for live filing. */
+    eInvoiceGspProvider?: GspProviderId;
     /** True when the firm's aggregate turnover crosses the e-invoicing mandate threshold. */
     eInvoiceMandateApplied?: boolean;
     aiSettings?: AiSettings;
@@ -980,14 +1059,17 @@ export interface InventoryLog {
 export interface AuditLog {
     id: string;
     date: string;
-    action: 'DELETE' | 'UPDATE' | 'CREATE' | 'CANCEL' | 'RESTORE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'PaymentVoucher' | 'ServiceJob' | 'WarrantyClaim' | 'AppData' | 'Database';
+    action: string;
+    source?: 'server' | 'client';
+    entityType: string;
     entityId: string;
-    userRole: UserRole;
+    userRole: UserRole | string;
     username?: string;
     details: string;
     snapshot?: string; // JSON snapshot of deleted entity
     hasSnapshot?: boolean;
+    prevHash?: string | null;
+    entryHash?: string | null;
 }
 
 export interface AppNotification {

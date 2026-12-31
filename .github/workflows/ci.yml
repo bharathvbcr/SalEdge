@@ -65,7 +65,9 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
-      # One project script: typecheck, client build, server bundle, runtime staging, tests, cargo check.
+      # One project script: typecheck, client build, server bundle, runtime staging,
+      # coverage-enforced unit & in-process API tests (--test-coverage-lines=70,
+      # --test-coverage-branches=70), built-bundle stress smoke tests, and cargo checks.
       # Tests boot dist-server/index.cjs, so the script builds before it tests.
-      - name: Typecheck, build, test, and cargo check
+      - name: Typecheck, build, test (with coverage), and cargo check
         run: bun run ci:local

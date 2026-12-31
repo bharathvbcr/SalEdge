@@ -654,6 +654,17 @@ describe('non-counting transaction statuses', () => {
 // Live Express Server HTTP Integration Tests
 // ---------------------------------------------------------------------------
 
+/** Seeded accounts only reach business endpoints after rotating their password. */
+async function rotatePassword(base: string, token: string, currentPassword: string): Promise<string> {
+    const res = await fetch(`${base}/api/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ currentPassword, newPassword: `${currentPassword}-Rotated1!` }),
+    });
+    assert.equal(res.status, 200);
+    return ((await res.json()) as { token: string }).token;
+}
+
 describe('export API HTTP integration (auth, RBAC, PDF/CSV/XLSX/XML)', () => {
     const PORT = String(3910 + Math.floor(Math.random() * 30));
     const BASE = `http://127.0.0.1:${PORT}`;
@@ -699,6 +710,7 @@ describe('export API HTTP integration (auth, RBAC, PDF/CSV/XLSX/XML)', () => {
         });
         assert.equal(adminLogin.status, 200);
         adminToken = ((await adminLogin.json()) as { token: string }).token;
+        adminToken = await rotatePassword(BASE, adminToken, 'admin123');
 
         const staffLogin = await fetch(`${BASE}/api/auth/login`, {
             method: 'POST',
@@ -707,6 +719,7 @@ describe('export API HTTP integration (auth, RBAC, PDF/CSV/XLSX/XML)', () => {
         });
         assert.equal(staffLogin.status, 200);
         staffToken = ((await staffLogin.json()) as { token: string }).token;
+        staffToken = await rotatePassword(BASE, staffToken, 'staff123');
 
         // Seed realistic business data via bulk import
         const seedRes = await fetch(`${BASE}/api/data/import`, {
@@ -732,6 +745,10 @@ describe('export API HTTP integration (auth, RBAC, PDF/CSV/XLSX/XML)', () => {
                 purchases: SAMPLE_PURCHASES,
                 paymentVouchers: SAMPLE_VOUCHERS,
                 expenses: SAMPLE_EXPENSES,
+                expectedVersions: {
+                    config: 0, suppliers: 0, productTypes: 0, inventory: 0,
+                    transactions: 0, purchases: 0, paymentVouchers: 0, expenses: 0,
+                },
             }),
         });
         assert.equal(seedRes.status, 200);

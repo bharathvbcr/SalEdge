@@ -354,6 +354,17 @@ describe('audit snapshot parsing and restore validation', () => {
     });
 });
 
+/** Seeded accounts only reach business endpoints after rotating their password. */
+async function rotatePassword(base: string, token: string, currentPassword: string): Promise<string> {
+    const res = await fetch(`${base}/api/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ currentPassword, newPassword: `${currentPassword}-Rotated1!` }),
+    });
+    assert.equal(res.status, 200);
+    return ((await res.json()) as { token: string }).token;
+}
+
 describe('HTTP API: lazy audit snapshot endpoint (/api/audit/:id)', () => {
     const PORT = String(3990 + Math.floor(Math.random() * 40));
     const BASE = `http://127.0.0.1:${PORT}`;
@@ -396,6 +407,7 @@ describe('HTTP API: lazy audit snapshot endpoint (/api/audit/:id)', () => {
         });
         assert.equal(adminLogin.status, 200);
         adminToken = ((await adminLogin.json()) as { token: string }).token;
+        adminToken = await rotatePassword(BASE, adminToken, 'admin123');
 
         const staffLogin = await fetch(`${BASE}/api/auth/login`, {
             method: 'POST',
@@ -404,6 +416,7 @@ describe('HTTP API: lazy audit snapshot endpoint (/api/audit/:id)', () => {
         });
         assert.equal(staffLogin.status, 200);
         staffToken = ((await staffLogin.json()) as { token: string }).token;
+        staffToken = await rotatePassword(BASE, staffToken, 'staff123');
     });
 
     after(async () => {

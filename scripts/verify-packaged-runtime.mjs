@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -155,20 +156,29 @@ try {
     const me = await meRes.json();
     assert.equal(me.user?.username, 'admin');
 
+    // The seeded password must be replaced before the server accepts any business request
+    const changeRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ currentPassword: seededPass, newPassword: randomBytes(18).toString('base64url') }),
+    });
+    assert.equal(changeRes.status, 200, 'First-login password change must succeed');
+    const { token: sessionToken } = await changeRes.json();
+
     // Exercise SQLite read/write round-trip
     const payload = { ok: true, checkedAt: new Date().toISOString() };
     const putRes = await fetch(`${baseUrl}/api/data/config`, {
         method: 'PUT',
         headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ value: payload }),
+        body: JSON.stringify({ value: payload, version: 0 }),
     });
     assert.equal(putRes.status, 200, 'SQLite PUT /api/data/config must succeed');
 
     const getRes = await fetch(`${baseUrl}/api/data/config`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sessionToken}` },
     });
     assert.equal(getRes.status, 200, 'SQLite GET /api/data/config must succeed');
     const stored = await getRes.json();

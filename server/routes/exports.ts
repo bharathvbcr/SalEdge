@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { getData } from '../db.js';
+import { getDefaultDb, type DbStore } from '../db.js';
 import type {
     AppConfig,
     Expense,
@@ -52,16 +52,6 @@ const VALID_PERIODS = new Set<ReportPeriod>([
     'this_year',
     'prev_year',
 ]);
-
-function readArray<T>(key: string): T[] {
-    const env = getData<T[]>(key);
-    return Array.isArray(env?.value) ? env.value : [];
-}
-
-function readConfig(): AppConfig | null {
-    const env = getData<AppConfig>('config');
-    return env?.value ?? null;
-}
 
 /** Rejects a request whose parameters would otherwise yield a mislabelled export. */
 class BadRequest extends Error {}
@@ -136,164 +126,196 @@ function resolveExportDateRange(query: Request['query']): { range: DateRange; pe
     return { range: getReportDateRange(period as ReportPeriod), periodLabel: period };
 }
 
-const readActiveCustomers = () => readArray<CustomerMaster>('customers').filter(c => !c.deletedAt);
-
 const withoutOpeningBalances = (suppliers: Supplier[]) =>
     suppliers.map(s => ({ ...s, openingBalance: undefined }));
 
-// ---------------------------------------------------------------------------
-// GET /api/exports/party-statement
-// ---------------------------------------------------------------------------
-
-export const partyStatementHandler = withBadRequest((req, res) => {
-    const partyTypeRaw = typeof req.query.partyType === 'string' ? req.query.partyType.trim() : '';
-    const partyId = typeof req.query.partyId === 'string' ? req.query.partyId.trim() : '';
-    const format = (typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'json') as
-        | 'json'
-        | 'csv'
-        | 'pdf';
-
-    if (partyTypeRaw !== 'Customer' && partyTypeRaw !== 'Supplier') {
-        res.status(400).json({ error: 'partyType must be "Customer" or "Supplier"' });
-        return;
-    }
-    if (!partyId) {
-        res.status(400).json({ error: 'partyId is required' });
-        return;
-    }
-    if (format !== 'json' && format !== 'csv' && format !== 'pdf') {
-        res.status(400).json({ error: 'format must be "json", "csv", or "pdf"' });
-        return;
+export function createExportRoutes(db: DbStore = getDefaultDb()) {
+    function readArray<T>(key: string): T[] {
+        const env = db.getData<T[]>(key);
+        return Array.isArray(env?.value) ? env.value : [];
     }
 
-    const { from, to } = readDateBounds(req.query);
-    const config = readConfig();
-    const firmId = readFirmId(req.query, config);
-    const firm = resolveFirm(config, firmId);
-    const currencySymbol = firm?.financials.currencySymbol || '₹';
-    const firmName = firm?.shopDetails.name || 'SalEdge';
-    const paymentVouchers = readArray<PaymentVoucher>('paymentVouchers');
+    function readConfig(): AppConfig | null {
+        const env = db.getData<AppConfig>('config');
+        return env?.value ?? null;
+    }
 
-    let statement;
-    if (partyTypeRaw === 'Customer') {
-        const transactions = readArray<Transaction>('transactions');
-        const customer = readArray<CustomerMaster>('customers').find(c => c.id === partyId);
-        statement = computeCustomerStatement({
-            customerId: partyId,
-            customerName: customer?.name,
-            customerPhone: customer?.phone,
-            openingBalance: customer?.openingBalance,
-            openingBalanceDate: customer?.openingBalanceDate,
-            transactions,
-            paymentVouchers,
-            from,
-            to,
-            firmId,
-            firmName,
-            currencySymbol,
-        });
-    } else {
-        const suppliers = readArray<Supplier>('suppliers');
-        const supplier = suppliers.find(s => s.id === partyId);
-        if (!supplier) {
-            res.status(404).json({ error: 'Supplier not found' });
+    const readActiveCustomers = () => readArray<CustomerMaster>('customers').filter(c => !c.deletedAt);
+
+    // ---------------------------------------------------------------------------
+    // GET /api/exports/party-statement
+    // ---------------------------------------------------------------------------
+
+    const partyStatementHandler = withBadRequest((req, res) => {
+        const partyTypeRaw = typeof req.query.partyType === 'string' ? req.query.partyType.trim() : '';
+        const partyId = typeof req.query.partyId === 'string' ? req.query.partyId.trim() : '';
+        const format = (typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'json') as
+            | 'json'
+            | 'csv'
+            | 'pdf';
+
+        if (partyTypeRaw !== 'Customer' && partyTypeRaw !== 'Supplier') {
+            res.status(400).json({ error: 'partyType must be "Customer" or "Supplier"' });
             return;
         }
-        const purchases = readArray<Purchase>('purchases');
-        statement = computeSupplierStatement({
-            supplier,
-            purchases,
-            paymentVouchers,
-            from,
-            to,
-            firmId,
-            firmName,
-            currencySymbol,
-        });
-    }
+        if (!partyId) {
+            res.status(400).json({ error: 'partyId is required' });
+            return;
+        }
+        if (format !== 'json' && format !== 'csv' && format !== 'pdf') {
+            res.status(400).json({ error: 'format must be "json", "csv", or "pdf"' });
+            return;
+        }
 
-    const stamp = toLocalDateKey();
-    const baseName = `${partyTypeRaw.toLowerCase()}-statement-${safeFilenamePart(statement.partyName)}-${stamp}`;
+        const { from, to } = readDateBounds(req.query);
+        const config = readConfig();
+        const firmId = readFirmId(req.query, config);
+        const firm = resolveFirm(config, firmId);
+        const currencySymbol = firm?.financials.currencySymbol || '₹';
+        const firmName = firm?.shopDetails.name || 'SalEdge';
+        const paymentVouchers = readArray<PaymentVoucher>('paymentVouchers');
 
-    if (format === 'json') {
-        res.json({ statement });
-        return;
-    }
+        let statement;
+        if (partyTypeRaw === 'Customer') {
+            const transactions = readArray<Transaction>('transactions');
+            const customer = readArray<CustomerMaster>('customers').find(c => c.id === partyId);
+            statement = computeCustomerStatement({
+                customerId: partyId,
+                customerName: customer?.name,
+                customerPhone: customer?.phone,
+                openingBalance: customer?.openingBalance,
+                openingBalanceDate: customer?.openingBalanceDate,
+                transactions,
+                paymentVouchers,
+                from,
+                to,
+                firmId,
+                firmName,
+                currencySymbol,
+            });
+        } else {
+            const suppliers = readArray<Supplier>('suppliers');
+            const supplier = suppliers.find(s => s.id === partyId);
+            if (!supplier) {
+                res.status(404).json({ error: 'Supplier not found' });
+                return;
+            }
+            const purchases = readArray<Purchase>('purchases');
+            statement = computeSupplierStatement({
+                supplier,
+                purchases,
+                paymentVouchers,
+                from,
+                to,
+                firmId,
+                firmName,
+                currencySymbol,
+            });
+        }
 
-    if (format === 'csv') {
-        const csv = formatStatementCsv(statement);
+        const stamp = toLocalDateKey();
+        const baseName = `${partyTypeRaw.toLowerCase()}-statement-${safeFilenamePart(statement.partyName)}-${stamp}`;
+
+        if (format === 'json') {
+            res.json({ statement });
+            return;
+        }
+
+        if (format === 'csv') {
+            const csv = formatStatementCsv(statement);
+            res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+            res.setHeader('Content-Disposition', `attachment; filename="${baseName}.csv"`);
+            res.send(csv);
+            return;
+        }
+
+        const pdfBuffer = generatePartyStatementPdf(statement, firm);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.pdf"`);
+        res.send(pdfBuffer);
+    });
+
+    // ---------------------------------------------------------------------------
+    // GET /api/exports/stock-valuation
+    // ---------------------------------------------------------------------------
+
+    function stockValuationHandler(req: Request, res: Response): void {
+        const format = (typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'json') as
+            | 'json'
+            | 'csv';
+
+        if (format !== 'json' && format !== 'csv') {
+            res.status(400).json({ error: 'format must be "json" or "csv"' });
+            return;
+        }
+
+        const inventory = readArray<InventoryItem>('inventory');
+        const productTypes = readArray<ProductType>('productTypes');
+        const valuation = computeStockValuation(inventory, productTypes);
+
+        if (format === 'json') {
+            res.json({ valuation });
+            return;
+        }
+
+        const stamp = toLocalDateKey();
+        const csv = formatStockValuationCsv(valuation);
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.csv"`);
+        res.setHeader('Content-Disposition', `attachment; filename="stock-valuation-${stamp}.csv"`);
         res.send(csv);
-        return;
     }
 
-    const pdfBuffer = generatePartyStatementPdf(statement, firm);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${baseName}.pdf"`);
-    res.send(pdfBuffer);
-});
+    // ---------------------------------------------------------------------------
+    // GET /api/exports/aging
+    // ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// GET /api/exports/stock-valuation
-// ---------------------------------------------------------------------------
+    const agingExportHandler = withBadRequest((req, res) => {
+        const type = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : '';
+        const firmId = readFirmId(req.query, readConfig());
+        const format = (typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'json') as
+            | 'json'
+            | 'csv';
 
-export function stockValuationHandler(req: Request, res: Response): void {
-    const format = (typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'json') as
-        | 'json'
-        | 'csv';
+        if (type !== 'receivables' && type !== 'payables') {
+            res.status(400).json({ error: 'type must be "receivables" or "payables"' });
+            return;
+        }
+        if (format !== 'json' && format !== 'csv') {
+            res.status(400).json({ error: 'format must be "json" or "csv"' });
+            return;
+        }
 
-    if (format !== 'json' && format !== 'csv') {
-        res.status(400).json({ error: 'format must be "json" or "csv"' });
-        return;
-    }
+        const stamp = toLocalDateKey();
 
-    const inventory = readArray<InventoryItem>('inventory');
-    const productTypes = readArray<ProductType>('productTypes');
-    const valuation = computeStockValuation(inventory, productTypes);
+        if (type === 'receivables') {
+            const allTransactions = readArray<Transaction>('transactions');
+            const scoped = firmId === 'all' ? allTransactions : allTransactions.filter(t => t.firmId === firmId);
+            // Opening balances belong to the party, not to one firm.
+            const report = computePartyReceivablesAging(
+                scoped,
+                undefined,
+                firmId === 'all' ? readActiveCustomers() : [],
+                readArray<PaymentVoucher>('paymentVouchers'),
+            );
 
-    if (format === 'json') {
-        res.json({ valuation });
-        return;
-    }
+            if (format === 'json') {
+                res.json({ type, firmId, report });
+                return;
+            }
+            const csv = formatPartyAgingCsv(report, 'Customer');
+            res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+            res.setHeader('Content-Disposition', `attachment; filename="receivables-aging-${stamp}.csv"`);
+            res.send(csv);
+            return;
+        }
 
-    const stamp = toLocalDateKey();
-    const csv = formatStockValuationCsv(valuation);
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="stock-valuation-${stamp}.csv"`);
-    res.send(csv);
-}
-
-// ---------------------------------------------------------------------------
-// GET /api/exports/aging
-// ---------------------------------------------------------------------------
-
-export const agingExportHandler = withBadRequest((req, res) => {
-    const type = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : '';
-    const firmId = readFirmId(req.query, readConfig());
-    const format = (typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'json') as
-        | 'json'
-        | 'csv';
-
-    if (type !== 'receivables' && type !== 'payables') {
-        res.status(400).json({ error: 'type must be "receivables" or "payables"' });
-        return;
-    }
-    if (format !== 'json' && format !== 'csv') {
-        res.status(400).json({ error: 'format must be "json" or "csv"' });
-        return;
-    }
-
-    const stamp = toLocalDateKey();
-
-    if (type === 'receivables') {
-        const allTransactions = readArray<Transaction>('transactions');
-        const scoped = firmId === 'all' ? allTransactions : allTransactions.filter(t => t.firmId === firmId);
-        // Opening balances belong to the party, not to one firm.
-        const report = computePartyReceivablesAging(
+        const allPurchases = readArray<Purchase>('purchases');
+        const suppliers = readArray<Supplier>('suppliers');
+        const scoped = firmId === 'all' ? allPurchases : allPurchases.filter(p => p.firmId === firmId);
+        const report = computePartyPayablesAging(
             scoped,
+            firmId === 'all' ? suppliers : withoutOpeningBalances(suppliers),
             undefined,
-            firmId === 'all' ? readActiveCustomers() : [],
             readArray<PaymentVoucher>('paymentVouchers'),
         );
 
@@ -301,132 +323,114 @@ export const agingExportHandler = withBadRequest((req, res) => {
             res.json({ type, firmId, report });
             return;
         }
-        const csv = formatPartyAgingCsv(report, 'Customer');
+        const csv = formatPartyAgingCsv(report, 'Supplier');
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="receivables-aging-${stamp}.csv"`);
+        res.setHeader('Content-Disposition', `attachment; filename="payables-aging-${stamp}.csv"`);
         res.send(csv);
-        return;
-    }
-
-    const allPurchases = readArray<Purchase>('purchases');
-    const suppliers = readArray<Supplier>('suppliers');
-    const scoped = firmId === 'all' ? allPurchases : allPurchases.filter(p => p.firmId === firmId);
-    const report = computePartyPayablesAging(
-        scoped,
-        firmId === 'all' ? suppliers : withoutOpeningBalances(suppliers),
-        undefined,
-        readArray<PaymentVoucher>('paymentVouchers'),
-    );
-
-    if (format === 'json') {
-        res.json({ type, firmId, report });
-        return;
-    }
-    const csv = formatPartyAgingCsv(report, 'Supplier');
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="payables-aging-${stamp}.csv"`);
-    res.send(csv);
-});
-
-// ---------------------------------------------------------------------------
-// GET /api/exports/ca-pack
-// ---------------------------------------------------------------------------
-
-export const caPackExportHandler = withBadRequest((req, res) => {
-    const format = typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : '';
-
-    if (format !== 'xlsx' && format !== 'tally-xml') {
-        res.status(400).json({ error: 'format must be "xlsx" or "tally-xml"' });
-        return;
-    }
-
-    const { range, periodLabel } = resolveExportDateRange(req.query);
-    const config = readConfig();
-    const firms = config?.firms ?? [];
-    const firmId = readFirmId(req.query, config);
-    if (format === 'tally-xml' && firmId === 'all' && firms.length > 1) {
-        // Each GSTIN is its own Tally company; one file would merge their books.
-        throw new BadRequest('Select a single firm for the Tally export');
-    }
-    const activeFirm = resolveFirm(config, firmId);
-    const firmName = firmId === 'all' ? 'All Firms (Consolidated)' : (activeFirm?.shopDetails.name || 'SalEdge');
-
-    const allTransactions = readArray<Transaction>('transactions');
-    const allPurchases = readArray<Purchase>('purchases');
-    const allExpenses = readArray<Expense>('expenses');
-    const allVouchers = readArray<PaymentVoucher>('paymentVouchers');
-    const inventory = readArray<InventoryItem>('inventory');
-    const productTypes = readArray<ProductType>('productTypes');
-    const suppliers = readArray<Supplier>('suppliers');
-
-    const firmTransactions = firmId === 'all' ? allTransactions : allTransactions.filter(t => t.firmId === firmId);
-    const firmPurchases = firmId === 'all' ? allPurchases : allPurchases.filter(p => p.firmId === firmId);
-    const firmVouchers = firmId === 'all' ? allVouchers : allVouchers.filter(v => v.firmId === firmId);
-
-    const periodTransactions = filterByDateRange(firmTransactions, range);
-    const periodPurchases = filterByDateRange(firmPurchases, range);
-    const periodExpenses = filterByDateRange(allExpenses, range);
-    const periodVouchers = filterByDateRange(firmVouchers, range);
-
-    const gstLookup = buildGstLookup(firms, suppliers);
-    const stamp = toLocalDateKey();
-    const firmSlug = safeFilenamePart(firmId === 'all' ? 'all-firms' : firmName);
-
-    if (format === 'xlsx') {
-        const profitLoss = computeProfitLoss(periodTransactions, periodExpenses);
-        const gstReturns = firms
-            .filter(f => firmId === 'all' || f.id === firmId)
-            .map(f => buildFirmGstReturns(f, periodTransactions, periodPurchases, productTypes, gstLookup));
-        const receivablesAging = computePartyReceivablesAging(
-            firmTransactions,
-            undefined,
-            firmId === 'all' ? readActiveCustomers() : [],
-            allVouchers,
-        );
-        const payablesAging = computePartyPayablesAging(
-            firmPurchases,
-            firmId === 'all' ? suppliers : withoutOpeningBalances(suppliers),
-            undefined,
-            allVouchers,
-        );
-        const stockValuation = computeStockValuation(inventory, productTypes);
-
-        const buffer = buildCaWorkbookXlsx({
-            firmName,
-            periodLabel,
-            profitLoss,
-            gstReturns,
-            receivablesAging,
-            payablesAging,
-            stockValuation,
-        });
-
-        res.setHeader(
-            'Content-Type',
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        );
-        res.setHeader(
-            'Content-Disposition',
-            `attachment; filename="SalEdge-CA-Pack-${firmSlug}-${safeFilenamePart(periodLabel)}-${stamp}.xlsx"`
-        );
-        res.send(buffer);
-        return;
-    }
-
-    const { xml } = buildTallyPrimeXml({
-        companyName: activeFirm?.shopDetails.name || 'SalEdge',
-        transactions: periodTransactions,
-        purchases: periodPurchases,
-        suppliers,
-        paymentVouchers: periodVouchers,
-        expenses: periodExpenses,
-        gstLookup,
     });
 
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="SalEdge-TallyPrime-${firmSlug}-${safeFilenamePart(periodLabel)}-${stamp}.xml"`
-    );
-    res.send(xml);
-});
+    // ---------------------------------------------------------------------------
+    // GET /api/exports/ca-pack
+    // ---------------------------------------------------------------------------
+
+    const caPackExportHandler = withBadRequest((req, res) => {
+        const format = typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : '';
+
+        if (format !== 'xlsx' && format !== 'tally-xml') {
+            res.status(400).json({ error: 'format must be "xlsx" or "tally-xml"' });
+            return;
+        }
+
+        const { range, periodLabel } = resolveExportDateRange(req.query);
+        const config = readConfig();
+        const firms = config?.firms ?? [];
+        const firmId = readFirmId(req.query, config);
+        if (format === 'tally-xml' && firmId === 'all' && firms.length > 1) {
+            // Each GSTIN is its own Tally company; one file would merge their books.
+            throw new BadRequest('Select a single firm for the Tally export');
+        }
+        const activeFirm = resolveFirm(config, firmId);
+        const firmName = firmId === 'all' ? 'All Firms (Consolidated)' : (activeFirm?.shopDetails.name || 'SalEdge');
+
+        const allTransactions = readArray<Transaction>('transactions');
+        const allPurchases = readArray<Purchase>('purchases');
+        const allExpenses = readArray<Expense>('expenses');
+        const allVouchers = readArray<PaymentVoucher>('paymentVouchers');
+        const inventory = readArray<InventoryItem>('inventory');
+        const productTypes = readArray<ProductType>('productTypes');
+        const suppliers = readArray<Supplier>('suppliers');
+
+        const firmTransactions = firmId === 'all' ? allTransactions : allTransactions.filter(t => t.firmId === firmId);
+        const firmPurchases = firmId === 'all' ? allPurchases : allPurchases.filter(p => p.firmId === firmId);
+        const firmVouchers = firmId === 'all' ? allVouchers : allVouchers.filter(v => v.firmId === firmId);
+
+        const periodTransactions = filterByDateRange(firmTransactions, range);
+        const periodPurchases = filterByDateRange(firmPurchases, range);
+        const periodExpenses = filterByDateRange(allExpenses, range);
+        const periodVouchers = filterByDateRange(firmVouchers, range);
+
+        const gstLookup = buildGstLookup(firms, suppliers);
+        const stamp = toLocalDateKey();
+        const firmSlug = safeFilenamePart(firmId === 'all' ? 'all-firms' : firmName);
+
+        if (format === 'xlsx') {
+            const profitLoss = computeProfitLoss(periodTransactions, periodExpenses);
+            const gstReturns = firms
+                .filter(f => firmId === 'all' || f.id === firmId)
+                .map(f => buildFirmGstReturns(f, periodTransactions, periodPurchases, productTypes, gstLookup));
+            const receivablesAging = computePartyReceivablesAging(
+                firmTransactions,
+                undefined,
+                firmId === 'all' ? readActiveCustomers() : [],
+                allVouchers,
+            );
+            const payablesAging = computePartyPayablesAging(
+                firmPurchases,
+                firmId === 'all' ? suppliers : withoutOpeningBalances(suppliers),
+                undefined,
+                allVouchers,
+            );
+            const stockValuation = computeStockValuation(inventory, productTypes);
+
+            const buffer = buildCaWorkbookXlsx({
+                firmName,
+                periodLabel,
+                profitLoss,
+                gstReturns,
+                receivablesAging,
+                payablesAging,
+                stockValuation,
+            });
+
+            res.setHeader(
+                'Content-Type',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            );
+            res.setHeader(
+                'Content-Disposition',
+                `attachment; filename="SalEdge-CA-Pack-${firmSlug}-${safeFilenamePart(periodLabel)}-${stamp}.xlsx"`
+            );
+            res.send(buffer);
+            return;
+        }
+
+        const { xml } = buildTallyPrimeXml({
+            companyName: activeFirm?.shopDetails.name || 'SalEdge',
+            transactions: periodTransactions,
+            purchases: periodPurchases,
+            suppliers,
+            paymentVouchers: periodVouchers,
+            expenses: periodExpenses,
+            gstLookup,
+        });
+
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="SalEdge-TallyPrime-${firmSlug}-${safeFilenamePart(periodLabel)}-${stamp}.xml"`
+        );
+        res.send(xml);
+    });
+
+    return { partyStatementHandler, stockValuationHandler, agingExportHandler, caPackExportHandler };
+}

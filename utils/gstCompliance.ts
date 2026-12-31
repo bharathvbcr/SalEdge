@@ -116,31 +116,28 @@ export function isBillOfSupply(
 export { getReceiptDocumentTitle };
 
 /**
- * Composition dealers are exempt from E-Invoicing (IRN) under CGST Rule 48(4).
+ * E-invoicing (IRN) applies only to non-quotation B2B Sale/Return documents
+ * under the Regular GST regime with a non-empty customer GSTIN.
+ * Composition dealers are exempt under CGST Rule 48(4).
  */
 export function isEInvoiceEligible(
-    transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status'>
+    transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status' | 'customerGst'>
 ): boolean {
-    return (
-        transaction.taxRegime !== 'Composition' &&
-        transaction.type === 'Sale' &&
-        !isExcludedFromTotals(transaction)
-    );
+    if (isNonSaleStatus(transaction.status)) return false;
+    if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
+    if (transaction.taxRegime !== 'Regular') return false;
+    return Boolean(transaction.customerGst?.trim());
 }
 
 /**
- * E-Invoice (IRN) is required only for eligible Regular B2B sales when the
- * turnover mandate is enabled.
+ * E-Invoice (IRN) is required only for eligible Regular B2B sales/returns
+ * when the turnover mandate is enabled.
  */
 export function isEInvoiceRequired(
     transaction: Pick<Transaction, 'taxRegime' | 'type' | 'status' | 'customerGst'>,
     mandateApplied = false
 ): boolean {
-    return Boolean(
-        mandateApplied &&
-        isEInvoiceEligible(transaction) &&
-        transaction.customerGst?.trim()
-    );
+    return Boolean(mandateApplied && isEInvoiceEligible(transaction));
 }
 
 /**

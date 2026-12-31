@@ -1,9 +1,12 @@
-import { ApiError } from './api.ts';
+import { ApiError, getActiveWorkspaceId } from './api.ts';
+import type { WorkspaceId } from '../types.ts';
 
 export interface OutboxEntry {
     id: string;
     userId: number;
     key: string;
+    /** Books the edit belongs to; entries saved before workspaces existed are live. */
+    workspace?: WorkspaceId;
     value: unknown;
     baseVersion?: number;
     timestamp: number;
@@ -98,8 +101,8 @@ export function getCollectionLabel(key: string): string {
     return COLLECTION_LABELS[key] ?? key;
 }
 
-export function makeOutboxId(userId: number, key: string): string {
-    return `${userId}:${key}`;
+export function makeOutboxId(userId: number, key: string, workspace: WorkspaceId = 'live'): string {
+    return workspace === 'live' ? `${userId}:${key}` : `${userId}:${workspace}:${key}`;
 }
 
 export function estimatePayloadBytes(value: unknown): number {
@@ -271,10 +274,14 @@ export function getOutboxConfig(): OutboxConfig {
     return { ...outboxConfig };
 }
 
-export async function listUserOutbox(userId: number): Promise<OutboxEntry[]> {
+/** Queued edits for one set of books: demo edits must never replay into live books, or the reverse. */
+export async function listUserOutbox(
+    userId: number,
+    workspace: WorkspaceId = getActiveWorkspaceId(),
+): Promise<OutboxEntry[]> {
     const all = await adapter.getAll();
     return all
-        .filter(entry => entry.userId === userId)
+        .filter(entry => entry.userId === userId && (entry.workspace ?? 'live') === workspace)
         .sort((a, b) => a.timestamp - b.timestamp);
 }
 
@@ -315,6 +322,7 @@ export async function enqueueOutboxWrite(params: {
     userId?: number | null;
     key: string;
     value: unknown;
+    workspace?: WorkspaceId;
     baseVersion?: number;
     lastError?: string;
     timestamp?: number;
@@ -335,7 +343,8 @@ export async function enqueueOutboxWrite(params: {
         };
     }
 
-    const id = makeOutboxId(userId, params.key);
+    const workspace = params.workspace ?? getActiveWorkspaceId();
+    const id = makeOutboxId(userId, params.key, workspace);
     const allEntries = await adapter.getAll();
     const existing = allEntries.find(e => e.id === id);
 
@@ -357,6 +366,7 @@ export async function enqueueOutboxWrite(params: {
         id,
         userId,
         key: params.key,
+        workspace,
         value: params.value,
         baseVersion: preservedBaseVersion,
         timestamp: params.timestamp ?? Date.now(),
@@ -408,9 +418,13 @@ export async function enqueueOutboxWrite(params: {
  * Unsynced edits that can go straight back on screen after a reload: the server
  * has not moved since they were made. Anything else needs conflict review.
  */
-export async function findRestorableEntry(key: string, serverVersion: number): Promise<OutboxEntry | null> {
+export async function findRestorableEntry(
+    key: string,
+    serverVersion: number,
+    workspace: WorkspaceId = getActiveWorkspaceId(),
+): Promise<OutboxEntry | null> {
     if (activeUserId === null) return null;
-    const entry = (await listUserOutbox(activeUserId)).find(e => e.key === key);
+    const entry = (await listUserOutbox(activeUserId, workspace)).find(e => e.key === key);
     return entry && (entry.baseVersion ?? 0) === serverVersion ? entry : null;
 }
 
@@ -426,8 +440,12 @@ export function mergeOfflineValue(server: unknown, local: unknown): unknown {
     return [...local, ...server.filter(row => !localIds.has(row.id))];
 }
 
-export async function removeOutboxEntry(userId: number, key: string): Promise<void> {
-    await adapter.delete(makeOutboxId(userId, key));
+export async function removeOutboxEntry(
+    userId: number,
+    key: string,
+    workspace: WorkspaceId = getActiveWorkspaceId(),
+): Promise<void> {
+    await adapter.delete(makeOutboxId(userId, key, workspace));
     notifyListeners();
 }
 
@@ -439,7 +457,7 @@ export async function clearUserOutbox(userId: number | null): Promise<void> {
 
 export async function replayOutboxEntries(params: {
     userId: number;
-    putData: <T>(key: string, value: T, version?: number) => Promise<{ version: number }>;
+    putData: <T>(key: string, value: T, version?: number, workspace?: WorkspaceId) => Promise<{ version: number }>;
 }): Promise<OutboxReplaySummary> {
     const entries = await listUserOutbox(params.userId);
     const summary: OutboxReplaySummary = {
@@ -451,7 +469,7 @@ export async function replayOutboxEntries(params: {
 
     for (const entry of entries) {
         try {
-            const result = await params.putData(entry.key, entry.value, entry.baseVersion);
+            const result = await params.putData(entry.key, entry.value, entry.baseVersion, entry.workspace ?? 'live');
             await adapter.delete(entry.id);
             summary.syncedKeys.push(entry.key);
             summary.syncedResults.push({
@@ -460,6 +478,10 @@ export async function replayOutboxEntries(params: {
                 version: result.version,
             });
         } catch (err) {
+            if (err instanceof ApiError && err.code === 'workspace_mismatch') {
+                // The books were switched mid-sync: leave the rest queued for their own workspace.
+                break;
+            }
             if (err instanceof ApiError && err.status === 409) {
                 summary.conflicts.push({
                     entry,

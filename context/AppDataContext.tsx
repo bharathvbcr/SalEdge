@@ -5,7 +5,6 @@ import useApiStorage, { isStorageHydrated } from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
 import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimStatus, WarrantyClaimType, OemApprovalOutcome, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill, ReminderLog } from '../types.ts';
 import { appendReminderLog, pruneReminderLogs } from '../utils/reminderLogs.ts';
-import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { backfillTransactionsTaxLines, needsTaxLineBackfill } from '../utils/gstBackfill.ts';
 import { useToast } from './ToastContext.tsx';
@@ -49,6 +48,7 @@ import {
     validatePaymentVoucherRestore,
     validatePurchaseRestore,
     validateTransactionRestore,
+    toAuditLog,
 } from '../utils/auditRestore.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus, isQuotationStatus } from '../utils/transactionStatus.ts';
 import { buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
@@ -118,7 +118,11 @@ interface AppDataContextType {
     cancelTransaction: (transactionId: string, reason: string, userRole: UserRole, username?: string) => boolean;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
-    updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
+    updateTransactionCompliance: (
+        transactionId: string,
+        updates: Partial<Transaction>,
+        options?: { auditDetails?: string; userRole?: UserRole; skipAudit?: boolean }
+    ) => void;
     heldBills: HeldBill[];
     holdBill: (bill: Omit<HeldBill, 'id' | 'savedAt' | 'expiresAt'> & { id?: string; expiresAt?: string }) => HeldBill;
     removeHeldBill: (id: string) => void;
@@ -216,14 +220,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const { config } = useConfig();
     const { user, userRole } = useAuth();
 
-    const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
+    const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', []);
     const [scrapInventory, setScrapInventory, scrapLoading] = useApiStorage<ScrapItem[]>('scrapInventory', []);
     const [standbyBatteries, setStandbyBatteries, standbyLoading] = useApiStorage<StandbyBattery[]>('standbyBatteries', []);
-    const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS);
-    const [transactions, setTransactions, txLoading] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
+    const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', []);
+    const [transactions, setTransactions, txLoading] = useApiStorage<Transaction[]>('transactions', []);
     const [warrantyLogs, setWarrantyLogs, wtyLoading] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
     const [warrantyClaims, setWarrantyClaims, wtyClaimsLoading] = useApiStorage<WarrantyClaim[]>('warrantyClaims', []);
-    const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', INITIAL_EXPENSES);
+    const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', []);
     const [inventoryLogs, setInventoryLogs, logsLoading] = useApiStorage<InventoryLog[]>('inventoryLogs', []);
     const [purchases, setPurchases, purLoading] = useApiStorage<Purchase[]>('purchases', []);
     const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', []);
@@ -238,22 +242,15 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     // survives Reset App). Local state is a display cache hydrated from it.
     const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
     useEffect(() => {
-        if (userRole !== 'admin') return;
+        if (userRole !== 'admin') {
+            setAuditLogs([]);
+            return;
+        }
         let cancelled = false;
-        api.getAuditLogs(MAX_AUDIT_LOGS_DISPLAYED)
+        api.getAuditLogs({ limit: MAX_AUDIT_LOGS_DISPLAYED, offset: 0 })
             .then(({ entries }) => {
                 if (cancelled) return;
-                setAuditLogs(entries.map(e => ({
-                    id: e.id,
-                    date: e.date,
-                    action: e.action as AuditLog['action'],
-                    entityType: (e.entityType || 'AppData') as AuditLog['entityType'],
-                    entityId: e.entityId || '',
-                    userRole: (e.userRole || 'staff') as AuditLog['userRole'],
-                    username: e.username,
-                    details: e.details || '',
-                    hasSnapshot: Boolean(e.hasSnapshot),
-                })));
+                setAuditLogs(entries.map(toAuditLog));
             })
             .catch(() => { /* viewer falls back to "no entries" */ });
         return () => { cancelled = true; };
@@ -1306,11 +1303,38 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return delivered;
     }, [serviceJobs, config, standbyPosting, setPaymentVouchers, setServiceJobs, addToast]);
 
-    const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
+    const updateTransactionCompliance = useCallback((
+        transactionId: string,
+        updates: Partial<Transaction>,
+        options?: { auditDetails?: string; userRole?: UserRole; skipAudit?: boolean }
+    ) => {
         setTransactions(prev => prev.map(t =>
             t.id === transactionId ? { ...t, ...updates } : t
         ));
-    }, [setTransactions]);
+
+        if (options?.skipAudit) return;
+
+        const hasMeaningfulStatus =
+            (updates.eInvoiceStatus && updates.eInvoiceStatus !== 'Pending') ||
+            (updates.eWayBillStatus && updates.eWayBillStatus !== 'Pending');
+        if (!hasMeaningfulStatus) return;
+
+        const parts: string[] = [];
+        if (updates.eInvoiceStatus) {
+            parts.push(`E-Invoice: ${updates.eInvoiceStatus}${updates.eInvoiceIrn ? ` (IRN ${updates.eInvoiceIrn.slice(0, 12)}…)` : ''}`);
+        }
+        if (updates.eWayBillStatus) {
+            parts.push(`E-Way Bill: ${updates.eWayBillStatus}${updates.eWayBillNo ? ` (#${updates.eWayBillNo})` : ''}`);
+        }
+
+        addAuditLog({
+            action: 'EINVOICE',
+            entityType: 'Transaction',
+            entityId: transactionId,
+            userRole: options?.userRole ?? userRole ?? 'staff',
+            details: options?.auditDetails ?? `Updated compliance status — ${parts.join(', ')}`,
+        });
+    }, [setTransactions, addAuditLog, userRole]);
 
     const addExpense = useCallback((newExpenseData: Omit<Expense, 'id'>) => {
         const newExpense: Expense = { id: `EXP${Date.now()}`, ...newExpenseData };

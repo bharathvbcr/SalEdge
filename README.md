@@ -98,11 +98,11 @@ A production-grade, multi-user ERP and shop management system custom-built for m
 * **Role-Based Access Control:** Separate accounts for **Admins** (user management, billing configuration, database actions) and **Staff** (sales, services, inventory entries).
 * **Forced Password Rotation:** Seeded and admin-assigned passwords must be changed on first login before the app can be used.
 * **Hardened Auth:** Passwords hashed with scrypt (legacy bcrypt hashes upgrade transparently on login), login/register endpoints rate-limited, CORS pinned to localhost + `ALLOWED_ORIGINS`, strict security headers (CSP, nosniff, DENY framing).
-* **Server-Side Secrets:** Gemini and GSP API keys are stored server-side (`data/` SQLite `_secrets` store, admin-only) and never shipped to browsers; live e-invoicing is proxied through the app's own server.
+* **Server-Side Secrets:** Gemini and GSP API keys are kept completely out of SQLite and backups — stored in the OS keychain in Tauri desktop builds (with encrypted-file fallback on headless Linux) or in an AES-256-GCM encrypted `data/secrets.enc` (`0600`) keyed by `BSMS_SECRETS_KEY` in standalone server mode. Live e-invoicing is proxied through the server against `EINVOICE_GSP_ALLOWED_HOSTS`.
 * **Session Guard:** Automatic logout and lock-screen engagement after 30 minutes of inactivity.
 * **Optimistic Concurrency Control:** Every write carries the collection version it was read at; the API rejects stale or version-less overwrites with a `409` status code, prompting staff to refresh before saving.
 * **Immutable Audit Trails:** Deletions, imports/resets, backups and e-invoice actions are written to a server-side **append-only** audit table enforced by database triggers (UPDATE/DELETE are aborted). The trail survives app resets.
-* **Backups:** On-demand server-side SQLite backups (Settings ➔ Data & Backups, newest 10 kept in `data/backups/`), an automatic snapshot before every import/reset, and a final backup on production shutdown.
+* **Backups:** Integrity-verified SQLite backups in `data/backups/` (`0600`), on demand (Settings ➔ Data & Backups), every 6 hours and on production shutdown, each with its own retention cap (`BACKUP_RETENTION_*`) and optional off-host copy (`BACKUP_EXPORT_DIR`). Restores are staged and applied on the next start after a safety copy; a snapshot is also taken before every import/reset. **Note:** API keys and GSP credentials are intentionally excluded from `bsms.sqlite` backups and must be re-entered when restoring on a new machine; login sessions are excluded too, so everyone signs in again after a restore.
 
 ---
 
@@ -123,7 +123,7 @@ A production-grade, multi-user ERP and shop management system custom-built for m
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │                   Express API Server                   │
-│ (JWT Auth + Rate Limiting, GST Engine, E-Invoice GSP   │
+│ (Session Auth + Rate Limit, GST Engine, E-Invoice GSP   │
 │  Proxy, Append-Only Audit Log, SQLite Backups)         │
 └────────────────────┬───────────────┬───────────────────┘
                      │               │
@@ -219,6 +219,8 @@ To connect a mobile phone or tablet:
 3. Scan the generated QR code using your phone's native camera.
 4. **Safari / Chrome Certificate Warning:** The QR code routes to an HTTPS endpoint using a local self-signed certificate (critical for secure camera access). Accept the browser certificate exception on the first visit.
 
+Pairing needs the HTTPS server (`bun run start`) or `bun run dev`. The desktop app serves plain HTTP to its own computer only, so phones cannot connect to it.
+
 ---
 
 ## Desktop Distribution (Tauri)
@@ -243,8 +245,12 @@ Configure application parameters using a `.env` file in the root directory:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `auto` | Express API port. If `auto`, it will bind to the first free port starting from 3001. |
+| `BSMS_HOST` | *(automatic)* | Interface to listen on. Automatic: all interfaces when serving HTTPS, `127.0.0.1` for plain HTTP and the desktop app. Behind Docker or a remote reverse proxy that terminates TLS, set `0.0.0.0`. |
 | `DATABASE_PATH` | `data/bsms.sqlite` | Absolute or relative path to the SQLite DB file. |
-| `JWT_SECRET` | *(dev fallback)* | JWT signing key. **Required in production — the server refuses to boot without it.** Generate with `openssl rand -hex 32`. |
+| `TRUST_PROXY` | *(disabled)* | Express `trust proxy` value (`true`, hop count, or subnet list). Set only when running behind a reverse proxy. |
+| `BSMS_SECRETS_KEY` | *(unset)* | AES-256-GCM encryption key for `DATA_DIR/secrets.enc` (`0600`) in standalone server mode. Desktop builds use the OS keychain instead. Generate with `openssl rand -hex 32`. |
+| `EINVOICE_GSP_ALLOWED_HOSTS` | *(unset)* | Comma-separated allowlist of HTTPS hostnames allowed for `eInvoiceGspUrl` (e.g., `api.gsp.example.com`). When unset, any public HTTPS host an admin saves is accepted; private addresses are always blocked. |
+| `OLLAMA_ALLOWED_HOSTS` | *(loopback only)* | Comma-separated extra origins/hosts permitted for `ollamaBaseUrl`. Loopback (`localhost`, `127.0.0.1`, `::1`) is always allowed. |
 | `ALLOWED_ORIGINS` | *(localhost only)* | Comma-separated extra origins accepted by CORS (e.g., a LAN dev front-end). |
 | `ALLOW_REGISTRATION` | `false` | Enables self-registration UI on the lock screen. |
 | `SEMANTIC_LAYER_ENABLED` | `true` | Route assistant questions through the Python Semantic Layer. |

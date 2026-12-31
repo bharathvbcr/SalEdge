@@ -35,7 +35,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const endSession = useCallback((discardOutbox: boolean) => {
         const currentUserId = user?.id ?? null;
+        // Notify the server first while the Bearer token / cookie is still present
+        // so only this device's session is revoked immediately.
+        void api.logout().catch(() => { /* best effort if already expired or offline */ });
         clearToken();
+        api.invalidateHydration();
         setOutboxActiveUser(null);
         clearAiChatDraft();
         if (discardOutbox && currentUserId !== null) {
@@ -61,8 +65,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }, []);
 
     useEffect(() => {
-        const token = getToken();
-        if (!token) {
+        const tryAutoLogin = () => {
             // Dev/testing-only: skip the login screen when a bypass is requested
             // (?autologin=admin|staff or VITE_AUTO_LOGIN). The TEST_LOGIN_ENABLED
             // guard is a compile-time literal, so this whole block — and the
@@ -78,13 +81,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 }
             }
             setIsLoading(false);
-            return;
-        }
+        };
 
+        // Always probe /api/auth/me on boot so HttpOnly cookie sessions also restore
+        // even when localStorage has no Bearer token.
         api.me()
             .then(({ user: me, allowRegistration: allow }) => {
                 setUser(me);
                 setAllowRegistration(allow);
+                setIsLoading(false);
             })
             .catch(err => {
                 // Only clear the stored token when the server explicitly rejects it.
@@ -93,8 +98,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
                     clearToken();
                 }
-            })
-            .finally(() => setIsLoading(false));
+                tryAutoLogin();
+            });
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -173,8 +178,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     /** Returns an error message on failure, null on success. */
     const changePassword = async (currentPassword: string, newPassword: string): Promise<string | null> => {
         try {
-            const { user: updatedUser } = await api.changePassword(currentPassword, newPassword);
+            const { token, user: updatedUser } = await api.changePassword(currentPassword, newPassword);
+            if (token) setToken(token);
+            api.invalidateHydration();
             setUser(updatedUser);
+            setLastActivity(Date.now());
             return null;
         } catch (err) {
             return err instanceof Error ? err.message : 'Password change failed';

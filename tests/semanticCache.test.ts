@@ -10,9 +10,7 @@ import { extractIntentTemplate, hydrateTemplate, type IntentTemplate } from '../
 import { CircuitBreakerRegistry, createAiRouter } from '../server/services/ai/index.ts';
 import { initDb, closeDb, clearAllData } from '../server/db.ts';
 import {
-    putDataHandler,
-    bulkImportHandler,
-    resetDataHandler,
+    createDataRoutes,
     setSemanticInvalidateHook,
 } from '../server/routes/data.ts';
 import type { SemanticInvalidateRequest } from '../server/services/ai/semanticLayerClient.ts';
@@ -320,9 +318,10 @@ describe('server/routes/data.ts write invalidation hooks', () => {
     });
 
     it('invalidates only mapped domains on putDataHandler for transactions vs inventory', () => {
+        const { putDataHandler } = createDataRoutes();
         const res1 = mockRes();
         putDataHandler(
-            { params: { key: 'transactions' }, body: { value: [{ id: 't1' }] } } as never,
+            { params: { key: 'transactions' }, body: { value: [{ id: 't1' }], version: 0 } } as never,
             res1 as never,
         );
         assert.equal(res1.getStatus(), 200);
@@ -330,7 +329,7 @@ describe('server/routes/data.ts write invalidation hooks', () => {
 
         const res2 = mockRes();
         putDataHandler(
-            { params: { key: 'inventory' }, body: { value: [{ id: 'i1' }] } } as never,
+            { params: { key: 'inventory' }, body: { value: [{ id: 'i1' }], version: 0 } } as never,
             res2 as never,
         );
         assert.equal(res2.getStatus(), 200);
@@ -338,9 +337,10 @@ describe('server/routes/data.ts write invalidation hooks', () => {
     });
 
     it('invalidates union of domains on bulkImportHandler and all domains on resetDataHandler', () => {
+        const { bulkImportHandler, resetDataHandler } = createDataRoutes();
         const resImport = mockRes();
         bulkImportHandler(
-            { body: { inventory: [], purchases: [] }, user: { username: 'admin', role: 'admin' } } as never,
+            { body: { inventory: [], purchases: [], expectedVersions: { inventory: 0, purchases: 0 } }, user: { username: 'admin', role: 'admin' } } as never,
             resImport as never,
         );
         assert.equal(resImport.getStatus(), 200);
@@ -359,9 +359,10 @@ describe('server/routes/data.ts write invalidation hooks', () => {
         setSemanticInvalidateHook(async () => {
             throw new Error('semantic layer offline');
         });
+        const { putDataHandler } = createDataRoutes();
         const res = mockRes();
         putDataHandler(
-            { params: { key: 'inventory' }, body: { value: [{ id: 'i2' }] } } as never,
+            { params: { key: 'inventory' }, body: { value: [{ id: 'i2' }], version: 0 } } as never,
             res as never,
         );
         assert.equal(res.getStatus(), 200);

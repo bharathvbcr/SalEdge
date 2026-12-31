@@ -11,11 +11,11 @@ import type {
 } from '../../../types.js';
 import { buildAiBusinessSnapshot } from '../../../utils/aiBusinessSnapshot.js';
 import type { ReportPeriod } from '../../../utils/reportPeriods.js';
-import { getData } from '../../db.js';
+import { getDefaultDb, type DbStore } from '../../db.js';
 import { parseReferenceDateKey } from './periodParser.js';
 
-function readCollection<T>(key: string): T[] {
-    const envelope = getData<T[]>(key);
+function readCollection<T>(db: DbStore, key: string): T[] {
+    const envelope = db.getData<T[]>(key);
     return Array.isArray(envelope?.value) ? envelope.value : [];
 }
 
@@ -26,15 +26,16 @@ function readCollection<T>(key: string): T[] {
 export function buildServerAiBusinessSnapshot(
     period: ReportPeriod,
     referenceDate?: Date | string,
+    db: DbStore = getDefaultDb(),
 ): AiBusinessSnapshot {
-    const transactions = readCollection<Transaction>('transactions');
-    const expenses = readCollection<Expense>('expenses');
-    const purchases = readCollection<Purchase>('purchases');
-    const inventory = readCollection<InventoryItem>('inventory');
-    const productTypes = readCollection<ProductType>('productTypes');
-    const suppliers = readCollection<Supplier>('suppliers');
-    const customers = readCollection<CustomerMaster>('customers').filter(c => !c.deletedAt);
-    const paymentVouchers = readCollection<PaymentVoucher>('paymentVouchers');
+    const transactions = readCollection<Transaction>(db, 'transactions');
+    const expenses = readCollection<Expense>(db, 'expenses');
+    const purchases = readCollection<Purchase>(db, 'purchases');
+    const inventory = readCollection<InventoryItem>(db, 'inventory');
+    const productTypes = readCollection<ProductType>(db, 'productTypes');
+    const suppliers = readCollection<Supplier>(db, 'suppliers');
+    const customers = readCollection<CustomerMaster>(db, 'customers').filter(c => !c.deletedAt);
+    const paymentVouchers = readCollection<PaymentVoucher>(db, 'paymentVouchers');
 
     const refDate = parseReferenceDateKey(referenceDate);
     return buildAiBusinessSnapshot(

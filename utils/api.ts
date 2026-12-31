@@ -1,5 +1,21 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult, ReportPeriodPreference } from '../types.ts';
 import type { PartyType } from './partyLedger.ts';
+import type {
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiInsightsResult,
+    AiSettings,
+    AppConfig,
+    EInvoiceComplianceRecord,
+    EInvoiceErrorDetail,
+    GspProviderId,
+    PurchaseExtractionResult,
+    ReportPeriodPreference,
+    WorkspaceId,
+    WorkspaceProvisionInput,
+    WorkspaceStatus,
+} from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -14,13 +30,29 @@ export interface ApiUser {
 }
 export class ApiError extends Error {
     status: number;
+    code?: string;
     conflictData?: unknown;
     conflictVersion?: number;
-    constructor(message: string, status: number, extras?: { conflictData?: unknown; conflictVersion?: number }) {
+    errorCode?: string;
+    gspError?: EInvoiceErrorDetail;
+    constructor(
+        message: string,
+        status: number,
+        extras?: {
+            code?: string;
+            conflictData?: unknown;
+            conflictVersion?: number;
+            errorCode?: string;
+            gspError?: EInvoiceErrorDetail;
+        }
+    ) {
         super(message);
         this.status = status;
+        this.code = extras?.code;
         this.conflictData = extras?.conflictData;
         this.conflictVersion = extras?.conflictVersion;
+        this.errorCode = extras?.errorCode;
+        this.gspError = extras?.gspError;
     }
 }
 
@@ -55,6 +87,8 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
     const token = getToken();
     const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        // The server refuses changes meant for a workspace that is no longer active.
+        'X-Workspace-Id': activeWorkspaceId,
         ...(options.headers as Record<string, string> | undefined),
     };
     if (token) {
@@ -63,6 +97,7 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 
     const res = await fetch(path, {
         ...options,
+        credentials: 'include',
         headers,
         // Bound every request so a hung connection can never stall saves forever.
         signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
@@ -70,23 +105,33 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 
     if (!res.ok) {
         let message = `Request failed (${res.status})`;
+        let code: string | undefined;
         let conflictData: unknown;
         let conflictVersion: number | undefined;
+        let errorCode: string | undefined;
+        let gspError: EInvoiceErrorDetail | undefined;
         try {
             const body = await res.json();
             if (body.error) message = body.error;
+            if (typeof body.code === 'string') code = body.code;
             if (body.data !== undefined) conflictData = body.data;
             if (typeof body.version === 'number') conflictVersion = body.version;
+            if (typeof body.errorCode === 'string') errorCode = body.errorCode;
+            if (body.gspError && typeof body.gspError === 'object') gspError = body.gspError as EInvoiceErrorDetail;
         } catch { /* ignore */ }
         // An expired or invalidated session is not a "connection problem" —
         // surface it by ending the session so the lock screen re-authenticates
         // instead of letting users retry into the same 401.
-        // Login/register failures are excluded: there they are just bad credentials.
-        const isAuthEndpoint = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register');
+        // Login/register/logout failures are excluded.
+        const isAuthEndpoint =
+            path.startsWith('/api/auth/login')
+            || path.startsWith('/api/auth/register')
+            || path.startsWith('/api/auth/logout');
         if (res.status === 401 && !isAuthEndpoint) {
             notifyUnauthorized();
         }
-        throw new ApiError(message, res.status, { conflictData, conflictVersion });
+        if (code === 'workspace_mismatch') notifyWorkspaceChanged();
+        throw new ApiError(message, res.status, { code, conflictData, conflictVersion, errorCode, gspError });
     }
 
     if (res.status === 204) return undefined as T;
@@ -101,6 +146,28 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 export interface HydratedData {
     data: Record<string, unknown>;
     versions: Record<string, number>;
+    workspace: WorkspaceId;
+}
+
+let activeWorkspaceId: WorkspaceId = 'live';
+
+export function getActiveWorkspaceId(): WorkspaceId {
+    return activeWorkspaceId;
+}
+
+export function setActiveWorkspaceId(workspace: WorkspaceId): void {
+    activeWorkspaceId = workspace;
+}
+
+let workspaceChangedHandler: (() => void) | null = null;
+
+export function setWorkspaceChangedHandler(handler: (() => void) | null): void {
+    workspaceChangedHandler = handler;
+}
+
+/** Another user or tab switched between Live Books and the Demo Sandbox. */
+export function notifyWorkspaceChanged(): void {
+    workspaceChangedHandler?.();
 }
 
 let hydrationPromise: Promise<HydratedData> | null = null;
@@ -109,8 +176,17 @@ export function hydrateAllData(force = false): Promise<HydratedData> {
     if (!hydrationPromise || force) {
         hydrationPromise = request<Record<string, unknown>>('/api/data')
             .then(payload => {
-                const { __versions: versions, ...data } = payload;
-                return { data, versions: (versions as Record<string, number>) ?? {} };
+                const { __versions: versions, __workspace: workspace, ...data } = payload;
+                const resolvedWorkspace: WorkspaceId = workspace === 'demo' ? 'demo' : 'live';
+                if (resolvedWorkspace !== activeWorkspaceId) {
+                    activeWorkspaceId = resolvedWorkspace;
+                    notifyWorkspaceChanged();
+                }
+                return {
+                    data,
+                    versions: (versions as Record<string, number>) ?? {},
+                    workspace: resolvedWorkspace,
+                };
             })
             .catch(err => {
                 // Allow a later retry after auth settles or the network recovers.
@@ -167,9 +243,21 @@ export const api = {
     },
 
     changePassword(currentPassword: string, newPassword: string) {
-        return request<{ ok: boolean; user: ApiUser }>('/api/auth/change-password', {
+        return request<{ ok: boolean; token?: string; user: ApiUser }>('/api/auth/change-password', {
             method: 'POST',
             body: JSON.stringify({ currentPassword, newPassword }),
+        });
+    },
+
+    logout() {
+        return request<{ ok: boolean }>('/api/auth/logout', {
+            method: 'POST',
+        });
+    },
+
+    logoutAll() {
+        return request<{ ok: boolean; revokedCount?: number }>('/api/auth/logout-all', {
+            method: 'POST',
         });
     },
 
@@ -191,11 +279,36 @@ export const api = {
         });
     },
 
-    getData<T>(key: string): Promise<{ data: T; version: number } | null> {
+    getWorkspaceStatus() {
+        return request<WorkspaceStatus>('/api/workspace/status');
+    },
+
+    provisionWorkspace(input: WorkspaceProvisionInput) {
+        return request<{ ok: boolean; status: WorkspaceStatus; config: AppConfig }>('/api/workspace/provision', {
+            method: 'POST',
+            body: JSON.stringify(input),
+        });
+    },
+
+    switchWorkspaceMode(mode: WorkspaceId, resetDemo = false) {
+        return request<{ ok: boolean; status: WorkspaceStatus }>('/api/workspace/mode', {
+            method: 'POST',
+            body: JSON.stringify({ mode, resetDemo }),
+        });
+    },
+
+    setSetupChecklistDismissed(dismissed: boolean) {
+        return request<{ ok: boolean; status: WorkspaceStatus }>('/api/workspace/checklist', {
+            method: 'POST',
+            body: JSON.stringify({ dismissed }),
+        });
+    },
+
+    getData<T>(key: string): Promise<{ data: T; version: number; workspace: WorkspaceId } | null> {
         return hydrateAllData()
-            .then(({ data, versions }) => {
+            .then(({ data, versions, workspace }) => {
                 if (!(key in data)) return null;
-                return { data: data[key] as T, version: versions[key] ?? 1 };
+                return { data: data[key] as T, version: versions[key] ?? 1, workspace };
             })
             .catch(err => {
                 if (err instanceof ApiError && err.status === 404) return null;
@@ -204,36 +317,42 @@ export const api = {
     },
 
     /** Fresh per-key read bypassing the boot cache (used after conflicts). */
-    refetchData<T>(key: string): Promise<{ data: T; version: number } | null> {
-        return request<{ data: T; version: number }>(`/api/data/${key}`).catch(err => {
+    refetchData<T>(key: string): Promise<{ data: T; version: number; workspace?: WorkspaceId } | null> {
+        return request<{ data: T; version: number; workspace?: WorkspaceId }>(`/api/data/${key}`).catch(err => {
             if (err instanceof ApiError && err.status === 404) return null;
             throw err;
         });
     },
 
     getAllData(): Promise<Record<string, unknown>> {
-        return hydrateAllData().then(({ data }) => data);
+        return hydrateAllData().then(({ data, workspace }) => ({ ...data, __workspace: workspace }));
     },
 
     invalidateHydration(): void {
         hydrationPromise = null;
     },
 
-    putData<T>(key: string, value: T, version?: number): Promise<{ version: number }> {
+    putData<T>(key: string, value: T, version?: number, workspace?: WorkspaceId): Promise<{ version: number; workspace?: WorkspaceId }> {
+        const targetWorkspace = workspace ?? activeWorkspaceId;
         return request(`/api/data/${key}`, {
             method: 'PUT',
-            body: JSON.stringify({ value, version }),
+            headers: { 'X-Workspace-Id': targetWorkspace },
+            body: JSON.stringify({ value, version, workspace: targetWorkspace }),
         });
+    },
+
+    getAllDataVersions(): Promise<Record<string, number>> {
+        return hydrateAllData(true).then(({ versions }) => versions);
     },
 
     /** `expectedVersions` lets the server refuse to replace collections that changed since they were read. */
     importData(
         data: Record<string, unknown>,
-        expectedVersions?: Record<string, number>,
+        expectedVersions: Record<string, number>,
     ): Promise<{ ok?: boolean; imported?: string[]; snapshotKey?: string }> {
         return request('/api/data/import', {
             method: 'POST',
-            body: JSON.stringify(expectedVersions ? { ...data, expectedVersions } : data),
+            body: JSON.stringify({ ...data, expectedVersions }),
         });
     },
 
@@ -244,8 +363,70 @@ export const api = {
         });
     },
 
-    getAuditLogs(limit = 200): Promise<{ entries: AuditLogEntry[] }> {
-        return request(`/api/audit?limit=${limit}`);
+    getAuditLogs(
+        params: number | {
+            limit?: number;
+            offset?: number;
+            action?: string;
+            source?: 'server' | 'client';
+            username?: string;
+            search?: string;
+        } = 50
+    ): Promise<{ entries: AuditLogEntry[]; total: number; limit: number; offset: number }> {
+        const query = new URLSearchParams();
+        if (typeof params === 'number') {
+            query.set('limit', String(params));
+        } else {
+            if (params.limit !== undefined) query.set('limit', String(params.limit));
+            if (params.offset !== undefined) query.set('offset', String(params.offset));
+            if (params.action) query.set('action', params.action);
+            if (params.source) query.set('source', params.source);
+            if (params.username) query.set('username', params.username);
+            if (params.search) query.set('search', params.search);
+        }
+        return request(`/api/audit?${query.toString()}`);
+    },
+
+    verifyAuditLogs(): Promise<AuditVerifyResult> {
+        return request('/api/audit/verify');
+    },
+
+    async exportAuditLogs(
+        format: 'csv' | 'jsonl',
+        filters?: { action?: string; source?: 'server' | 'client'; username?: string; search?: string }
+    ): Promise<{ blob: Blob; filename: string }> {
+        const query = new URLSearchParams({ format });
+        if (filters?.action) query.set('action', filters.action);
+        if (filters?.source) query.set('source', filters.source);
+        if (filters?.username) query.set('username', filters.username);
+        if (filters?.search) query.set('search', filters.search);
+
+        const token = getToken();
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch(`/api/audit/export?${query.toString()}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+            signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+
+        if (!res.ok) {
+            let message = `Export failed (${res.status})`;
+            try {
+                const body = await res.json();
+                if (body.error) message = body.error;
+            } catch { /* ignore */ }
+            if (res.status === 401) notifyUnauthorized();
+            throw new ApiError(message, res.status);
+        }
+
+        const disposition = res.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/);
+        const filename = match?.[1] || `saledge-audit-log.${format}`;
+        const blob = await res.blob();
+        return { blob, filename };
     },
 
     getAuditLogSnapshot(id: string): Promise<AuditLogEntry & { snapshot: string | null }> {
@@ -271,29 +452,121 @@ export const api = {
         });
     },
 
+    /** Creates a server-side SQLite backup and returns its filename (no filesystem path). */
     createBackup() {
-        return request<{ ok: boolean; file: string }>('/api/backup', { method: 'POST' });
+        return request<{
+            ok: boolean;
+            file: string;
+            backup?: BackupItem | null;
+            exportStatus?: BackupExportStatus;
+        }>('/api/backup', { method: 'POST' });
     },
 
     listBackups() {
-        return request<{ backups: { name: string; sizeBytes: number; createdAt: string }[] }>('/api/backup');
+        return request<BackupStatusResponse>('/api/backup');
+    },
+
+    async downloadBackup(name: string): Promise<Blob> {
+        const token = getToken();
+        const headers: Record<string, string> = {};
+        if (token) {
+            headers.Authorization = `Bearer ${token}`;
+        }
+        const res = await fetch(`/api/backup/${encodeURIComponent(name)}`, {
+            method: 'GET',
+            headers,
+            credentials: 'include',
+            signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+            let message = `Download failed (${res.status})`;
+            try {
+                const body = await res.json();
+                if (body.error) message = body.error;
+            } catch { /* ignore */ }
+            if (res.status === 401) {
+                notifyUnauthorized();
+            }
+            throw new ApiError(message, res.status);
+        }
+        return res.blob();
+    },
+
+    stageRestore(name: string) {
+        return request<{ ok: boolean; pendingRestore: PendingRestoreInfo; message: string }>(
+            `/api/backup/${encodeURIComponent(name)}/stage-restore`,
+            { method: 'POST' }
+        );
+    },
+
+    listSnapshots() {
+        return request<{ snapshots: DataSnapshotItem[] }>('/api/data/snapshots');
+    },
+
+    restoreSnapshot(key: string) {
+        return request<{
+            ok: boolean;
+            restoredKey: string;
+            restoredCollections: string[];
+            safetySnapshotKey: string;
+        }>(`/api/data/snapshots/${encodeURIComponent(key)}/restore`, { method: 'POST' });
     },
 
     /** Server-side GSP proxy — credentials never reach the browser. */
-    generateEInvoiceProxy(transaction: unknown): Promise<{ irn: string; ackNo: string; ackDate: string }> {
+    generateEInvoiceProxy(
+        transaction: unknown,
+        provider?: GspProviderId
+    ): Promise<{ irn: string; ackNo: string; ackDate: string; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
         return request('/api/einvoice/generate', {
             method: 'POST',
-            body: JSON.stringify({ transaction }),
+            body: JSON.stringify({ transaction, ...(provider ? { provider } : {}) }),
             timeoutMs: UPLOAD_TIMEOUT_MS,
         });
     },
 
-    generateEWayBillProxy(transaction: unknown): Promise<{ eWayBillNo: string; eWayBillDate: string }> {
+    generateEWayBillProxy(
+        transaction: unknown,
+        provider?: GspProviderId
+    ): Promise<{ eWayBillNo: string; eWayBillDate: string; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
         return request('/api/einvoice/ewaybill', {
             method: 'POST',
-            body: JSON.stringify({ transaction }),
+            body: JSON.stringify({ transaction, ...(provider ? { provider } : {}) }),
             timeoutMs: UPLOAD_TIMEOUT_MS,
         });
+    },
+
+    cancelEInvoiceProxy(payload: {
+        transactionId: string;
+        irn?: string;
+        ackDate?: string;
+        reasonCode: string;
+        remarks: string;
+        provider?: GspProviderId;
+    }): Promise<{ irn: string; cancelDate: string; status: 'Cancelled'; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
+        return request('/api/einvoice/cancel', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+            timeoutMs: UPLOAD_TIMEOUT_MS,
+        });
+    },
+
+    cancelEWayBillProxy(payload: {
+        transactionId: string;
+        eWayBillNo?: string;
+        eWayBillDate?: string;
+        reasonCode: string;
+        remarks: string;
+        provider?: GspProviderId;
+    }): Promise<{ eWayBillNo: string; cancelDate: string; status: 'Cancelled'; provider?: GspProviderId; record?: EInvoiceComplianceRecord }> {
+        return request('/api/einvoice/ewaybill/cancel', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+            timeoutMs: UPLOAD_TIMEOUT_MS,
+        });
+    },
+
+    getEInvoiceStatus(transactionId: string): Promise<{ found: boolean; record: EInvoiceComplianceRecord | null }> {
+        return request(`/api/einvoice/status/${encodeURIComponent(transactionId)}`);
     },
 
     downloadPartyStatement(params: {
@@ -393,10 +666,68 @@ async function downloadAuthenticatedFile(
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export type BackupTier = 'manual' | 'scheduled' | 'shutdown' | 'pre-restore';
+
+export interface BackupExportRecord {
+    ok: boolean;
+    destination?: string;
+    exportedAt: string;
+    error?: string;
+}
+
+export interface BackupItem {
+    name: string;
+    sizeBytes: number;
+    createdAt: string;
+    label: BackupTier;
+    sha256: string | null;
+    integrityCheck: 'ok' | 'unverified';
+    verified: boolean;
+    verifiedAt: string | null;
+    exported?: BackupExportRecord;
+}
+
+export interface BackupExportStatus {
+    enabled: boolean;
+    exportDir: string | null;
+    lastAttemptAt: string | null;
+    lastSuccessAt: string | null;
+    lastStatus: 'disabled' | 'idle' | 'ok' | 'error';
+    lastError: string | null;
+    lastExportedFile: string | null;
+}
+
+export interface PendingRestoreInfo {
+    backupName: string;
+    sha256: string;
+    stagedAt: string;
+    stagedBy: string;
+    status: 'pending' | 'failed';
+    failedAt?: string;
+    error?: string;
+}
+
+export interface BackupStatusResponse {
+    backups: BackupItem[];
+    exportStatus: BackupExportStatus;
+    pendingRestore: PendingRestoreInfo | null;
+    retention?: Record<BackupTier, number>;
+}
+
+export interface DataSnapshotItem {
+    key: string;
+    reason: string;
+    at: string;
+    collectionCount: number;
+    collections: string[];
+}
+
 export interface AuditLogEntry {
     id: string;
+    seq?: number;
     date: string;
     action: string;
+    source?: 'server' | 'client';
     entityType?: string;
     entityId?: string;
     userRole: string;
@@ -404,6 +735,16 @@ export interface AuditLogEntry {
     details?: string;
     snapshot?: string | null;
     hasSnapshot?: boolean;
+    prevHash?: string | null;
+    entryHash?: string | null;
+}
+
+export interface AuditVerifyResult {
+    valid: boolean;
+    checkedCount: number;
+    legacyCount: number;
+    firstBrokenId: number | null;
+    headHash: string | null;
 }
 
 // ---------------------------------------------------------------------------

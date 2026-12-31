@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useWorkspace } from '../context/WorkspaceContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
@@ -10,9 +11,21 @@ import { CollapsibleDisclosure } from './CollapsibleDisclosure.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
-import { IconSun, IconMoon, IconContrast, IconX } from './icons.tsx';
-import { api, aiTestConnection, aiOllamaModels, aiSemanticStatus } from '../utils/api.ts';
-import { Firm, AiSettings, ReportPeriodPreference, InvoiceTemplateConfig } from '../types.ts';
+import { IconSun, IconMoon, IconContrast, IconX, IconPlus, IconTrash } from './icons.tsx';
+import { INDIAN_STATES } from '../indianGST.ts';
+import {
+    api,
+    aiTestConnection,
+    aiOllamaModels,
+    aiSemanticStatus,
+    type BackupItem,
+    type BackupExportStatus,
+    type PendingRestoreInfo,
+    type DataSnapshotItem,
+} from '../utils/api.ts';
+import { Firm, AiSettings, ReportPeriodPreference, InvoiceTemplateConfig, GspProviderId } from '../types.ts';
+import { GSP_PROVIDER_PROFILES } from '../utils/eInvoiceService.ts';
+import { resolveInvoiceTemplate } from '../utils/invoiceTemplate.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
 import { PageHeader } from './PageHeader.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
@@ -36,7 +49,8 @@ const SettingsSection: React.FC<{ title: string; description: string; children: 
 
 export const SettingsPage: React.FC = () => {
     const { theme, setTheme, density, setDensity } = useTheme();
-    const { config, updateFirm, updatePreferences } = useConfig();
+    const { config, addFirm, updateFirm, deleteFirm, updatePreferences } = useConfig();
+    const { isDemoMode, refreshStatus } = useWorkspace();
     const { addToast } = useToast();
     const { userRole } = useAuth();
     const { mode: terminologyMode, setMode: setTerminologyMode, t, subtitle } = useTerminology();
@@ -45,28 +59,55 @@ export const SettingsPage: React.FC = () => {
 
     const [editingFirmId, setEditingFirmId] = useState<string>(config.firms[0]?.id || '');
     const [firmData, setFirmData] = useState<Firm | null>(config.firms.find(f => f.id === editingFirmId) || null);
+    const [firmToDelete, setFirmToDelete] = useState<Firm | null>(null);
     const [preferences, setPreferences] = useState(config.preferences);
     const [newSaleCategory, setNewSaleCategory] = useState('');
     const [isResetModalOpen, setResetModalOpen] = useState(false);
     const [showImportConfirm, setShowImportConfirm] = useState(false);
     const [pendingBackupImport, setPendingBackupImport] = useState<{ fileName: string; data: Record<string, unknown> } | null>(null);
     const [isMigrationWizardOpen, setMigrationWizardOpen] = useState(false);
+    const [legacyImportVersions, setLegacyImportVersions] = useState<Record<string, number>>({});
     const [aiTesting, setAiTesting] = useState(false);
 
-    // E-invoice GSP credentials are held server-side; the browser only ever
+    // E-invoice GSP and Gemini credentials are held server-side; the browser only ever
     // sees masked previews. Drafts here are cleared after a successful save.
     const [gspUrlDraft, setGspUrlDraft] = useState('');
     const [gspKeyDraft, setGspKeyDraft] = useState('');
     const [savingGsp, setSavingGsp] = useState(false);
+    const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
+    const [savingAi, setSavingAi] = useState(false);
     const [secretStatus, setSecretStatus] = useState<Record<string, { set: boolean; preview: string | null }>>({});
-    const [backups, setBackups] = useState<{ name: string; sizeBytes: number; createdAt: string }[]>([]);
+    const [backups, setBackups] = useState<BackupItem[]>([]);
+    const [exportStatus, setExportStatus] = useState<BackupExportStatus | null>(null);
+    const [pendingRestore, setPendingRestore] = useState<PendingRestoreInfo | null>(null);
+    const [snapshots, setSnapshots] = useState<DataSnapshotItem[]>([]);
     const [creatingBackup, setCreatingBackup] = useState(false);
+    const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
+    const [stageRestoreTarget, setStageRestoreTarget] = useState<BackupItem | null>(null);
+    const [stagingRestore, setStagingRestore] = useState(false);
+    const [restoreSnapshotTarget, setRestoreSnapshotTarget] = useState<DataSnapshotItem | null>(null);
+    const [restoringSnapshot, setRestoringSnapshot] = useState(false);
     const isAdmin = userRole === 'admin';
+
+    const refreshBackupState = async () => {
+        try {
+            const [backupResp, snapResp] = await Promise.all([
+                api.listBackups(),
+                api.listSnapshots(),
+            ]);
+            setBackups(backupResp.backups);
+            setExportStatus(backupResp.exportStatus);
+            setPendingRestore(backupResp.pendingRestore);
+            setSnapshots(snapResp.snapshots);
+        } catch {
+            /* admin-only */
+        }
+    };
 
     useEffect(() => {
         if (!isAdmin) return;
         api.listSecrets().then(({ configured }) => setSecretStatus(configured)).catch(() => { /* admin-only */ });
-        api.listBackups().then(({ backups: list }) => setBackups(list)).catch(() => { /* admin-only */ });
+        void refreshBackupState();
     }, [isAdmin]);
 
     const handleSaveGspCredentials = async () => {
@@ -89,14 +130,69 @@ export const SettingsPage: React.FC = () => {
     const handleCreateBackup = async () => {
         setCreatingBackup(true);
         try {
-            const { file } = await api.createBackup();
-            addToast(`Backup created: ${file.split('/').pop()}`, 'success');
-            const { backups: list } = await api.listBackups();
-            setBackups(list);
+            const result = await api.createBackup();
+            const fileName = result.file.split(/[/\\]/).pop() || result.file;
+            if (result.exportStatus?.enabled && result.exportStatus.lastStatus === 'error') {
+                addToast(`Local backup verified (${fileName}), but off-host export failed: ${result.exportStatus.lastError}`, 'warning');
+            } else {
+                addToast(`Verified backup created: ${fileName}`, 'success');
+            }
+            await refreshBackupState();
         } catch (err) {
             addToast(err instanceof Error ? err.message : 'Backup failed', 'error');
         } finally {
             setCreatingBackup(false);
+        }
+    };
+
+    const handleDownloadBackup = async (backup: BackupItem) => {
+        setDownloadingBackup(backup.name);
+        try {
+            const blob = await api.downloadBackup(backup.name);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = backup.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            addToast(`Downloaded ${backup.name}`, 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Download failed', 'error');
+        } finally {
+            setDownloadingBackup(null);
+        }
+    };
+
+    const handleConfirmStageRestore = async () => {
+        if (!stageRestoreTarget) return;
+        setStagingRestore(true);
+        try {
+            const res = await api.stageRestore(stageRestoreTarget.name);
+            setPendingRestore(res.pendingRestore);
+            addToast(res.message, 'success');
+            setStageRestoreTarget(null);
+            await refreshBackupState();
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to stage restore', 'error');
+        } finally {
+            setStagingRestore(false);
+        }
+    };
+
+    const handleConfirmRestoreSnapshot = async () => {
+        if (!restoreSnapshotTarget) return;
+        setRestoringSnapshot(true);
+        try {
+            const res = await api.restoreSnapshot(restoreSnapshotTarget.key);
+            addToast(`Restored ${res.restoredCollections.length} collection(s) from snapshot. Reloading…`, 'success');
+            setRestoreSnapshotTarget(null);
+            api.invalidateHydration();
+            window.setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to restore snapshot', 'error');
+            setRestoringSnapshot(false);
         }
     };
 
@@ -118,8 +214,9 @@ export const SettingsPage: React.FC = () => {
     });
 
     useEffect(() => {
-        const nextFirm = config.firms.find(f => f.id === editingFirmId) || null;
+        const nextFirm = config.firms.find(f => f.id === editingFirmId) ?? config.firms[0] ?? null;
         setFirmData(nextFirm);
+        if (nextFirm && nextFirm.id !== editingFirmId) setEditingFirmId(nextFirm.id);
         if (nextFirm) {
             firmForm.reset({
                 name: nextFirm.shopDetails.name || '',
@@ -217,6 +314,8 @@ export const SettingsPage: React.FC = () => {
 
     const handleSaveFirm = (values: FirmDetailsFormValues) => {
         if (!firmData) return;
+        // The invoice template holds the bank block that prints; keep the firm's copy in step.
+        const bank = resolveInvoiceTemplate(firmData.invoiceTemplate).bankDetails;
         const updatedFirm: Firm = {
             ...firmData,
             shopDetails: {
@@ -233,6 +332,10 @@ export const SettingsPage: React.FC = () => {
                 taxRegime: values.taxRegime,
                 gstRate: Number(values.gstRate),
                 upiId: values.upiId.trim(),
+                bankName: bank.bankName,
+                bankAccountNumber: bank.accountNumber,
+                bankIfsc: bank.ifscCode,
+                bankBranch: bank.branchName,
             },
         };
         setFirmData(updatedFirm);
@@ -240,9 +343,58 @@ export const SettingsPage: React.FC = () => {
         addToast(`${updatedFirm.shopDetails.name} settings saved!`, 'success');
     };
 
+    const stripGeminiApiKey = (settings: AiSettings): AiSettings => {
+        const { geminiApiKey: _removed, ...rest } = settings;
+        return rest;
+    };
+
+    const handleAddFirm = () => {
+        const nextNum = config.firms.length + 1;
+        const created = addFirm({
+            shopDetails: {
+                name: `New Billing Firm ${nextNum}`,
+                address: '',
+                phone: '',
+                email: '',
+                gstin: '',
+                stateCode: config.firms[0]?.shopDetails.stateCode || '27',
+                invoicePrefix: `F${nextNum}`,
+                invoiceTerms: '1. Goods once sold will not be taken back.\n2. Warranty as per manufacturer policy only.',
+            },
+            financials: {
+                taxRegime: 'Regular',
+                gstRate: 18,
+                currencySymbol: '₹',
+                financialYearStart: config.firms[0]?.financials.financialYearStart || '',
+                upiId: '',
+                bankName: '',
+                bankAccountNumber: '',
+                bankIfsc: '',
+                bankBranch: '',
+            },
+        });
+        setEditingFirmId(created.id);
+        setFirmData(created);
+        addToast(`Added "${created.shopDetails.name}". Update its details and click Save.`, 'info');
+    };
+
+    const handleConfirmDeleteFirm = () => {
+        if (!firmToDelete) return;
+        const deletedName = firmToDelete.shopDetails.name;
+        const ok = deleteFirm(firmToDelete.id);
+        setFirmToDelete(null);
+        if (ok) {
+            addToast(`Deleted firm "${deletedName}".`, 'warning');
+        } else {
+            addToast('At least one billing firm must remain configured.', 'error');
+        }
+    };
+
     const handleSavePreferences = () => {
+        const sanitizedAiSettings = preferences.aiSettings ? stripGeminiApiKey(preferences.aiSettings) : undefined;
         updatePreferences({
              ...preferences,
+             ...(sanitizedAiSettings ? { aiSettings: sanitizedAiSettings } : {}),
              defaultLowStockAlert: Number(preferences.defaultLowStockAlert),
              loyaltyProgram: {
                  ...preferences.loyaltyProgram,
@@ -367,20 +519,53 @@ export const SettingsPage: React.FC = () => {
     };
 
     const handleAiEnabledChange = (enabled: boolean) => {
-        const nextAiSettings: AiSettings = { ...(preferences.aiSettings ?? aiSettings), enabled };
+        const nextAiSettings: AiSettings = stripGeminiApiKey({ ...(preferences.aiSettings ?? aiSettings), enabled });
         setPreferences(p => ({ ...p, aiSettings: nextAiSettings }));
         updatePreferences({ aiSettings: nextAiSettings });
     };
 
-    const handleSaveAiSettings = () => {
-        updatePreferences({ aiSettings: preferences.aiSettings ?? aiSettings });
-        addToast('AI settings saved!', 'success');
+    const handleSaveAiSettings = async () => {
+        setSavingAi(true);
+        try {
+            if (geminiKeyDraft.trim()) {
+                await api.putSecret('geminiApiKey', geminiKeyDraft.trim());
+                setGeminiKeyDraft('');
+                const { configured } = await api.listSecrets();
+                setSecretStatus(configured);
+            }
+            updatePreferences({ aiSettings: stripGeminiApiKey(preferences.aiSettings ?? aiSettings) });
+            addToast('AI settings saved!', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to save AI settings', 'error');
+        } finally {
+            setSavingAi(false);
+        }
+    };
+
+    const handleClearGeminiKey = async () => {
+        setSavingAi(true);
+        try {
+            await api.putSecret('geminiApiKey', '');
+            setGeminiKeyDraft('');
+            const { configured } = await api.listSecrets();
+            setSecretStatus(configured);
+            addToast('Gemini API key cleared.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to clear Gemini API key', 'error');
+        } finally {
+            setSavingAi(false);
+        }
     };
 
     const handleTestAiConnection = async () => {
+        const currentAiSettings = stripGeminiApiKey(preferences.aiSettings ?? aiSettings);
+        if (currentAiSettings.provider === 'gemini' && geminiKeyDraft.trim()) {
+            addToast('Save AI settings first to test the new Gemini API key.', 'warning');
+            return;
+        }
         setAiTesting(true);
         try {
-            const result = await aiTestConnection({ aiSettings: preferences.aiSettings ?? aiSettings });
+            const result = await aiTestConnection({ aiSettings: currentAiSettings });
             addToast(result.message, result.ok ? 'success' : 'error');
         } catch (err) {
             addToast(err instanceof Error ? err.message : 'Connection test failed', 'error');
@@ -394,7 +579,17 @@ export const SettingsPage: React.FC = () => {
             addToast('No legacy browser data found.', 'warning');
             return;
         }
-        setShowImportConfirm(true);
+        try {
+            const serverVersions = await api.getAllDataVersions();
+            const expectedVersions: Record<string, number> = {};
+            for (const key of Object.keys(data)) {
+                expectedVersions[key] = serverVersions[key] ?? 0;
+            }
+            setLegacyImportVersions(expectedVersions);
+            setShowImportConfirm(true);
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to fetch current server versions.', 'error');
+        }
     };
 
     const confirmImportLegacy = async () => {
@@ -402,7 +597,11 @@ export const SettingsPage: React.FC = () => {
         setShowImportConfirm(false);
         if (Object.keys(data).length === 0) return;
         try {
-            await api.importData(data);
+            const expectedVersions: Record<string, number> = {};
+            for (const key of Object.keys(data)) {
+                expectedVersions[key] = legacyImportVersions[key] ?? 0;
+            }
+            await api.importData(data, expectedVersions);
             clearLegacyLocalStorage();
             setLegacyKeys([]);
             addToast('Legacy data imported! Reload the page.', 'success');
@@ -456,7 +655,11 @@ export const SettingsPage: React.FC = () => {
         const { data } = pendingBackupImport;
         setPendingBackupImport(null);
         try {
-            await api.importData(data);
+            const serverVersions = await api.getAllDataVersions();
+            const expectedVersions = Object.fromEntries(
+                Object.keys(data).map(key => [key, serverVersions[key] ?? 0])
+            );
+            await api.importData(data, expectedVersions);
             addToast('Data imported successfully! App will now reload.', 'success');
             setTimeout(() => window.location.reload(), 2000);
         } catch (error) {
@@ -468,9 +671,16 @@ export const SettingsPage: React.FC = () => {
     const confirmResetApp = async () => {
         try {
             await api.resetData();
+            api.invalidateHydration();
             setResetModalOpen(false);
-            addToast('Application has been reset. Reloading...', 'warning');
-            setTimeout(() => window.location.reload(), 2000);
+            addToast(
+                isDemoMode
+                    ? 'Demo Sandbox data has been cleared. Reloading...'
+                    : 'Live Books have been reset. Redirecting to Company Setup...',
+                'warning'
+            );
+            await refreshStatus();
+            setTimeout(() => window.location.reload(), 1200);
         } catch (error) {
             console.error("Failed to reset data:", error);
             addToast('Failed to reset application data.', 'error');
@@ -505,11 +715,17 @@ export const SettingsPage: React.FC = () => {
                                 ))}
                             </div>
                         </div>
-                        {firmData && (
-                            <button type="submit" form="firm-details-form" className="btn-primary btn-sm self-end">
-                                Save {firmData.shopDetails.name} Details
+                        <div className="flex flex-wrap gap-2 self-end">
+                            <button type="button" onClick={handleAddFirm} className="btn-secondary btn-sm flex items-center gap-1">
+                                <IconPlus className="h-4 w-4" />
+                                <span>Add Firm</span>
                             </button>
-                        )}
+                            {firmData && (
+                                <button type="submit" form="firm-details-form" className="btn-primary btn-sm self-end">
+                                    Save {firmData.shopDetails.name} Details
+                                </button>
+                            )}
+                        </div>
                     </div>
 
                     {firmData && previewFirm && (
@@ -536,6 +752,28 @@ export const SettingsPage: React.FC = () => {
                                     </FormField>
                                     <FormField label="GSTIN" layout="horizontal" error={firmForm.formState.errors.gstin?.message}>
                                         <FormInput type="text" {...firmForm.register('gstin')} className="form-input uppercase" maxLength={15} placeholder="15-character GSTIN" />
+                                    </FormField>
+                                    <FormField label="State (Place of Supply)" layout="horizontal">
+                                        <FormSelect
+                                            value={firmData.shopDetails.stateCode || ''}
+                                            onChange={e => handleFirmDataChange('shopDetails', 'stateCode', e.target.value)}
+                                            className="form-input"
+                                        >
+                                            <option value="">Select State</option>
+                                            {INDIAN_STATES.map(s => (
+                                                <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
+                                            ))}
+                                        </FormSelect>
+                                    </FormField>
+                                    <FormField label="Invoice Prefix" layout="horizontal">
+                                        <FormInput
+                                            type="text"
+                                            maxLength={12}
+                                            value={firmData.shopDetails.invoicePrefix || ''}
+                                            onChange={e => handleFirmDataChange('shopDetails', 'invoicePrefix', e.target.value.toUpperCase())}
+                                            className="form-input font-mono uppercase"
+                                            placeholder="e.g. INV"
+                                        />
                                     </FormField>
                                     <FormField label="Invoice Terms (Footer)" layout="horizontal" error={firmForm.formState.errors.invoiceTerms?.message}>
                                         <FormTextarea
@@ -583,6 +821,14 @@ export const SettingsPage: React.FC = () => {
                                     <FormField label="GST Rate (%)" layout="horizontal" error={firmForm.formState.errors.gstRate?.message}>
                                         <FormInput type="number" {...firmForm.register('gstRate')} className="form-input" min="0" max="100" step="0.01" />
                                     </FormField>
+                                    <FormField label="Financial Year Start" layout="horizontal">
+                                        <FormInput
+                                            type="date"
+                                            value={firmData.financials.financialYearStart || ''}
+                                            onChange={e => handleFirmDataChange('financials', 'financialYearStart', e.target.value)}
+                                            className="form-input"
+                                        />
+                                    </FormField>
                                     <FormField
                                         label={t('upiIdLabel')}
                                         layout="horizontal"
@@ -597,6 +843,18 @@ export const SettingsPage: React.FC = () => {
                                         />
                                     </FormField>
                                 </div>
+                                {config.firms.length > 1 && (
+                                    <div className="xl:col-span-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setFirmToDelete(firmData)}
+                                            className="btn-danger btn-sm flex items-center gap-1.5"
+                                        >
+                                            <IconTrash className="h-4 w-4" />
+                                            <span>Delete Firm</span>
+                                        </button>
+                                    </div>
+                                )}
                             </form>
 
                             <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start pt-6 border-t border-border-color">
@@ -837,14 +1095,31 @@ export const SettingsPage: React.FC = () => {
                                 >
                                     {aiSettings.provider === 'gemini' && (
                                         <>
-                                            <FormField label={t('geminiApiKeyLabel')} layout="horizontal" hint={subtitle('geminiApiKeyLabel')}>
-                                                <FormInput
-                                                    type="password"
-                                                    value={aiSettings.geminiApiKey || ''}
-                                                    onChange={e => updateAiSettings({ geminiApiKey: e.target.value })}
-                                                    className="form-input"
-                                                    placeholder={t('geminiApiKeyPlaceholder')}
-                                                />
+                                            <FormField
+                                                label={`${t('geminiApiKeyLabel')}${secretStatus.geminiApiKey?.set ? ` (saved: ${secretStatus.geminiApiKey.preview})` : ''}`}
+                                                layout="horizontal"
+                                                hint={subtitle('geminiApiKeyLabel')}
+                                            >
+                                                <div className="flex gap-2">
+                                                    <FormInput
+                                                        type="password"
+                                                        value={geminiKeyDraft}
+                                                        onChange={e => setGeminiKeyDraft(e.target.value)}
+                                                        className="form-input"
+                                                        placeholder={secretStatus.geminiApiKey?.set ? 'Saved — enter a new key to replace' : t('geminiApiKeyPlaceholder')}
+                                                        autoComplete="new-password"
+                                                    />
+                                                    {secretStatus.geminiApiKey?.set && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={handleClearGeminiKey}
+                                                            disabled={savingAi}
+                                                            className="btn-secondary btn-sm whitespace-nowrap disabled:opacity-50"
+                                                        >
+                                                            Clear
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </FormField>
                                             <FormField label="Gemini Model" layout="horizontal">
                                                 <FormInput
@@ -949,16 +1224,20 @@ export const SettingsPage: React.FC = () => {
                                     )}
                                 </CollapsibleDisclosure>
                                 <div className="flex justify-end gap-2 mt-4">
-                                    <button type="button" onClick={handleTestAiConnection} disabled={aiTesting} className="btn-secondary btn-sm">
+                                    <button type="button" onClick={handleTestAiConnection} disabled={aiTesting || savingAi} className="btn-secondary btn-sm disabled:opacity-50">
                                         {aiTesting ? 'Testing…' : 'Test connection'}
                                     </button>
-                                    <button type="button" onClick={handleSaveAiSettings} className="btn-primary btn-sm">Save AI Settings</button>
+                                    <button type="button" onClick={handleSaveAiSettings} disabled={savingAi} className="btn-primary btn-sm disabled:opacity-50">
+                                        {savingAi ? 'Saving…' : 'Save AI Settings'}
+                                    </button>
                                 </div>
                             </>
                         )}
                         {!aiSettings.enabled && (
                             <div className="flex justify-end mt-4">
-                                <button type="button" onClick={handleSaveAiSettings} className="btn-primary btn-sm">Save AI Settings</button>
+                                <button type="button" onClick={handleSaveAiSettings} disabled={savingAi} className="btn-primary btn-sm disabled:opacity-50">
+                                    {savingAi ? 'Saving…' : 'Save AI Settings'}
+                                </button>
                             </div>
                         )}
                     </SettingsSection>
@@ -974,6 +1253,24 @@ export const SettingsPage: React.FC = () => {
                                 <option value="mock">Sandbox / Mock (not filed)</option>
                                 <option value="live">{t('eInvoiceLiveOption')}</option>
                             </FormSelect>
+                        </FormField>
+                        <FormField label="GSP Adapter Profile" layout="horizontal">
+                            <div className="space-y-1">
+                                <FormSelect
+                                    value={preferences.eInvoiceGspProvider ?? 'generic'}
+                                    onChange={e => setPreferences(p => ({ ...p, eInvoiceGspProvider: e.target.value as GspProviderId }))}
+                                    className="form-input"
+                                >
+                                    {GSP_PROVIDER_PROFILES.map(profile => (
+                                        <option key={profile.id} value={profile.id}>
+                                            {profile.label}
+                                        </option>
+                                    ))}
+                                </FormSelect>
+                                <p className="text-xs text-text-muted">
+                                    {GSP_PROVIDER_PROFILES.find(p => p.id === (preferences.eInvoiceGspProvider ?? 'generic'))?.description}
+                                </p>
+                            </div>
                         </FormField>
                         <FormField label="Turnover E-Invoice Mandate" layout="horizontal">
                             <div className="flex items-center gap-2 pt-1">
@@ -992,7 +1289,10 @@ export const SettingsPage: React.FC = () => {
                             badge="Advanced"
                         >
                             <FormField label={`${t('gspEndpointUrlLabel')} ${secretStatus.eInvoiceGspUrl?.set ? `(saved: ${secretStatus.eInvoiceGspUrl.preview})` : ''}`} layout="horizontal">
-                                <FormInput type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
+                                <div className="space-y-1">
+                                    <FormInput type="url" value={gspUrlDraft} onChange={e => setGspUrlDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceGspUrl?.set ? 'Saved — enter a new URL to replace' : 'https://gsp.example.com/api'} autoComplete="off" />
+                                    <p className="text-xs text-text-muted">HTTPS public host required. Plaintext HTTP, localhost, private, and link-local addresses are blocked.</p>
+                                </div>
                             </FormField>
                             <FormField label={`${t('gspApiKeyLabel')} ${secretStatus.eInvoiceApiKey?.set ? `(saved: ${secretStatus.eInvoiceApiKey.preview})` : ''}`} layout="horizontal">
                                 <FormInput type="password" value={gspKeyDraft} onChange={e => setGspKeyDraft(e.target.value)} className="form-input" placeholder={secretStatus.eInvoiceApiKey?.set ? 'Saved — enter a new key to replace' : 'Required for live generation'} autoComplete="new-password" />
@@ -1009,32 +1309,194 @@ export const SettingsPage: React.FC = () => {
                     </SettingsSection>
 
                     {isAdmin && (
-                        <SettingsSection title="Data & Backups" description={t('backupSectionDesc')}>
-                            <div className="flex items-center justify-between gap-4">
-                                <p className="text-sm text-text-muted">{backups.length === 0 ? 'No server backups yet.' : `${backups.length} backup file(s) saved on server.`}</p>
+                        <SettingsSection
+                            title="Data & Backups"
+                            description={t('backupSectionDesc')}
+                        >
+                            {/* Off-host export status */}
+                            {exportStatus && (
+                                <div
+                                    className={`p-3 rounded-lg border text-xs ${
+                                        !exportStatus.enabled
+                                            ? 'bg-bg-secondary/60 border-border-color text-text-muted'
+                                            : exportStatus.lastStatus === 'error'
+                                                ? 'bg-amber-500/10 border-amber-500/40 text-amber-300'
+                                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                    }`}
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="font-semibold">
+                                            Off-Host Export:{' '}
+                                            {!exportStatus.enabled
+                                                ? 'Not configured'
+                                                : exportStatus.lastStatus === 'ok'
+                                                    ? 'Healthy'
+                                                    : exportStatus.lastStatus === 'error'
+                                                        ? 'Warning (local backup preserved)'
+                                                        : 'Ready'}
+                                        </span>
+                                        {exportStatus.exportDir && (
+                                            <span className="font-mono text-[11px] opacity-90 break-all">{exportStatus.exportDir}</span>
+                                        )}
+                                    </div>
+                                    {!exportStatus.enabled && (
+                                        <p className="mt-1 opacity-80">Set <code className="font-mono">BACKUP_EXPORT_DIR</code> to automatically copy verified backups and SHA-256 checksums to a USB drive, NAS, or cloud-synced folder.</p>
+                                    )}
+                                    {exportStatus.enabled && exportStatus.lastSuccessAt && (
+                                        <p className="mt-1 opacity-80">Last exported: {new Date(exportStatus.lastSuccessAt).toLocaleString()} ({exportStatus.lastExportedFile})</p>
+                                    )}
+                                    {exportStatus.enabled && exportStatus.lastStatus === 'error' && exportStatus.lastError && (
+                                        <p className="mt-1 font-mono text-[11px]">Last error: {exportStatus.lastError}</p>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Pending or failed staged restore banner */}
+                            {pendingRestore && (
+                                <div
+                                    className={`p-3 rounded-lg border text-xs ${
+                                        pendingRestore.status === 'pending'
+                                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                                            : 'bg-red-500/10 border-red-500/40 text-red-300'
+                                    }`}
+                                >
+                                    {pendingRestore.status === 'pending' ? (
+                                        <>
+                                            <p className="font-semibold">Cold Restore Staged — Restart Required</p>
+                                            <p className="mt-1">
+                                                Backup <span className="font-mono">{pendingRestore.backupName}</span> was verified and staged by {pendingRestore.stagedBy} on {new Date(pendingRestore.stagedAt).toLocaleString()}.
+                                                Restart the SalEdge server to apply this restore before HTTP traffic opens. A pre-restore safety copy of the current database will be saved automatically.
+                                            </p>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="font-semibold">Previous Staged Restore Aborted (Live Database Preserved)</p>
+                                            <p className="mt-1">
+                                                Target <span className="font-mono">{pendingRestore.backupName}</span> failed startup verification: {pendingRestore.error || 'Unknown error'}.
+                                            </p>
+                                        </>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <p className="text-sm text-text-muted">{backups.length === 0 ? 'No server backups yet.' : `${backups.length} backup file(s) on disk.`}</p>
                                 <button onClick={handleCreateBackup} disabled={creatingBackup} className="btn-primary btn-sm disabled:opacity-50">
                                     {creatingBackup ? 'Backing up…' : 'Create Backup Now'}
                                 </button>
                             </div>
-                            <CollapsibleDisclosure
-                                title="Advanced backup details"
-                                description="Inspect backup storage details and individual server snapshot files."
-                                badge="Advanced"
-                            >
-                                <p className="text-xs text-text-muted">{t('backupTechnicalDetails')}</p>
-                                {backups.length > 0 ? (
-                                    <ul className="text-xs text-text-muted space-y-1 max-h-32 overflow-y-auto">
-                                        {backups.map(b => (
-                                            <li key={b.name} className="flex justify-between font-mono">
-                                                <span>{b.name}</span>
-                                                <span>{(b.sizeBytes / 1024).toFixed(0)} KB</span>
+
+                            {backups.length > 0 && (
+                                <ul className="divide-y divide-border-color border border-border-color rounded-lg max-h-64 overflow-y-auto">
+                                    {backups.map(b => {
+                                        const tierClass =
+                                            b.label === 'manual'
+                                                ? 'bg-blue-500/15 text-blue-400 border-blue-500/30'
+                                                : b.label === 'scheduled'
+                                                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                                    : b.label === 'pre-restore'
+                                                        ? 'bg-purple-500/15 text-purple-400 border-purple-500/30'
+                                                        : 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+                                        const isStaged = pendingRestore?.status === 'pending' && pendingRestore.backupName === b.name;
+                                        return (
+                                            <li key={b.name} className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                                <div className="min-w-0 flex-1 space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${tierClass}`}>
+                                                            {b.label}
+                                                        </span>
+                                                        {b.verified ? (
+                                                            <span
+                                                                className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                                                                title={b.sha256 ? `SHA-256: ${b.sha256}` : 'Verified'}
+                                                            >
+                                                                Verified {b.sha256 ? `· ${b.sha256.slice(0, 8)}` : ''}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/10 text-amber-400 border-amber-500/30">
+                                                                Unverified
+                                                            </span>
+                                                        )}
+                                                        {b.exported && (
+                                                            <span
+                                                                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                                                    b.exported.ok
+                                                                        ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                                                                        : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                                                }`}
+                                                                title={b.exported.ok ? b.exported.destination : b.exported.error}
+                                                            >
+                                                                {b.exported.ok ? 'Exported' : 'Export Failed'}
+                                                            </span>
+                                                        )}
+                                                        {isStaged && (
+                                                            <span className="px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/20 text-amber-300 border-amber-500/40">
+                                                                Staged
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="font-mono text-text-primary truncate" title={b.name}>{b.name}</div>
+                                                    <div className="text-[11px] text-text-muted">
+                                                        {new Date(b.createdAt).toLocaleString()} · {(b.sizeBytes / 1024).toFixed(0)} KB
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-2 shrink-0">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDownloadBackup(b)}
+                                                        disabled={downloadingBackup === b.name}
+                                                        className="btn-secondary btn-sm text-xs disabled:opacity-50"
+                                                    >
+                                                        {downloadingBackup === b.name ? 'Downloading…' : 'Download'}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setStageRestoreTarget(b)}
+                                                        disabled={stagingRestore}
+                                                        className="btn-secondary btn-sm text-xs border-amber-500/40 text-amber-400 hover:bg-amber-500/10 disabled:opacity-50"
+                                                    >
+                                                        Stage Restore
+                                                    </button>
+                                                </div>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            )}
+
+                            {/* Pre-Reset Snapshots */}
+                            <div className="border-t border-border-color pt-4 mt-4 space-y-2">
+                                <div>
+                                    <h4 className="text-sm font-bold text-text-primary">Pre-Reset Snapshots</h4>
+                                    <p className="text-xs text-text-muted">
+                                        Automatic in-database snapshots captured before imports or resets. Restore business collections in place without restarting the server.
+                                    </p>
+                                </div>
+                                {snapshots.length === 0 ? (
+                                    <p className="text-xs text-text-muted italic">No pre-reset snapshots available yet.</p>
+                                ) : (
+                                    <ul className="divide-y divide-border-color border border-border-color rounded-lg max-h-48 overflow-y-auto">
+                                        {snapshots.map(snap => (
+                                            <li key={snap.key} className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="font-medium text-text-primary truncate">{snap.reason}</div>
+                                                    <div className="text-[11px] text-text-muted">
+                                                        {new Date(snap.at).toLocaleString()} · {snap.collectionCount} collection(s)
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRestoreSnapshotTarget(snap)}
+                                                    disabled={restoringSnapshot}
+                                                    className="btn-secondary btn-sm text-xs shrink-0 disabled:opacity-50"
+                                                >
+                                                    Restore
+                                                </button>
                                             </li>
                                         ))}
                                     </ul>
-                                ) : (
-                                    <p className="text-xs text-text-muted">No snapshot files created yet.</p>
                                 )}
-                            </CollapsibleDisclosure>
+                            </div>
                         </SettingsSection>
                     )}
                     </div>
@@ -1137,9 +1599,15 @@ export const SettingsPage: React.FC = () => {
                             </div>
                         )}
                          <div className="p-4 bg-red-800/20 border border-red-500/30 rounded-lg mt-4">
-                             <h4 className="font-bold text-red-400">Danger Zone</h4>
-                             <p className="text-sm text-red-400/80 mt-1 mb-3">Resetting the application will permanently delete all sales, inventory, and settings. This cannot be undone.</p>
-                             <button onClick={() => setResetModalOpen(true)} className="btn-danger w-full">Reset Application</button>
+                             <h4 className="font-bold text-red-400">Danger Zone ({isDemoMode ? 'Demo Sandbox' : 'Live Books'})</h4>
+                             <p className="text-sm text-red-400/80 mt-1 mb-3">
+                                 {isDemoMode
+                                     ? 'Resetting will clear all Demo Sandbox collections. Your Live Books remain completely untouched.'
+                                     : 'Resetting will clear all Live Books collections (sales, inventory, firms) and return to the Create Company wizard. A pre-reset snapshot is saved.'}
+                             </p>
+                             <button onClick={() => setResetModalOpen(true)} className="btn-danger w-full">
+                                 {isDemoMode ? 'Reset Demo Sandbox' : 'Reset Application'}
+                             </button>
                          </div>
                     </SettingsSection>
 
@@ -1160,18 +1628,60 @@ export const SettingsPage: React.FC = () => {
                         </SettingsSection>
                     )}
 
-                    <SettingsSection title="Audit Log" description="History of deletions and critical actions.">
-                        <AuditLogViewer />
-                    </SettingsSection>
+                    {userRole === 'admin' && (
+                        <SettingsSection title="Audit Log" description="Tamper-evident hash-chained history of server and critical user actions.">
+                            <AuditLogViewer />
+                        </SettingsSection>
+                    )}
                     </div>
                 </div>
             </div>
 
-            {isResetModalOpen && <ConfirmationModal title="Reset Application" message="Are you sure you want to delete ALL data? This is irreversible." confirmText="Yes, Delete Everything" onConfirm={confirmResetApp} onCancel={() => setResetModalOpen(false)} />}
+            {stageRestoreTarget && (
+                <ConfirmationModal
+                    title="Stage Cold Database Restore"
+                    message={`Stage "${stageRestoreTarget.name}" for full database restore? The backup will be verified now and applied automatically on the next server restart before HTTP traffic opens. A pre-restore safety copy of the current database will be saved first.`}
+                    confirmText={stagingRestore ? 'Staging…' : 'Stage Restore'}
+                    onConfirm={handleConfirmStageRestore}
+                    onCancel={() => setStageRestoreTarget(null)}
+                />
+            )}
+            {restoreSnapshotTarget && (
+                <ConfirmationModal
+                    title="Restore Pre-Reset Snapshot"
+                    message={`Restore ${restoreSnapshotTarget.collectionCount} business collection(s) from "${restoreSnapshotTarget.reason}" (${new Date(restoreSnapshotTarget.at).toLocaleString()})? A safety snapshot of your current data will be saved first, and the app will reload in place without restarting the server.`}
+                    variant="default"
+                    confirmText={restoringSnapshot ? 'Restoring…' : 'Restore Snapshot'}
+                    onConfirm={handleConfirmRestoreSnapshot}
+                    onCancel={() => setRestoreSnapshotTarget(null)}
+                />
+            )}
+            {isResetModalOpen && (
+                <ConfirmationModal
+                    title={isDemoMode ? 'Reset Demo Sandbox' : 'Reset Application'}
+                    message={
+                        isDemoMode
+                            ? 'Are you sure you want to clear all Demo Sandbox data? Live Books will not be affected.'
+                            : 'Are you sure you want to clear ALL Live Books data and restart company setup? This cannot be undone.'
+                    }
+                    confirmText={isDemoMode ? 'Yes, Reset Demo' : 'Yes, Delete Everything'}
+                    onConfirm={confirmResetApp}
+                    onCancel={() => setResetModalOpen(false)}
+                />
+            )}
+            {firmToDelete && (
+                <ConfirmationModal
+                    title="Delete Billing Firm"
+                    message={`Delete "${firmToDelete.shopDetails.name}"? Existing historical invoices will remain, but this firm will no longer be available for new billing.`}
+                    confirmText="Delete Firm"
+                    onConfirm={handleConfirmDeleteFirm}
+                    onCancel={() => setFirmToDelete(null)}
+                />
+            )}
             {showImportConfirm && (
                 <ConfirmationModal
                     title="Import Legacy Data"
-                    message={`Import ${legacyKeys.length || Object.keys(readLegacyLocalStorageData()).length} dataset(s) from ${t('legacyBrowserStorageName')}? This merges into the server.`}
+                    message={`Import ${legacyKeys.length || Object.keys(readLegacyLocalStorageData()).length} dataset(s) from ${t('legacyBrowserStorageName')}? Importing replaces matching server collections after saving a snapshot.`}
                     variant="default"
                     confirmText="Import"
                     onConfirm={confirmImportLegacy}

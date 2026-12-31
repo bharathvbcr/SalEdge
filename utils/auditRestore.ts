@@ -1,4 +1,5 @@
 import type { AuditLog, Expense, InventoryItem, PaymentVoucher, Purchase, Transaction } from '../types.ts';
+import type { AuditLogEntry } from './api.ts';
 import { findSerialInventoryRecord, isSerialInInventory, isSerialTrackedItem, normalizeSerial, parseTransactionSerials } from './serialNumbers.ts';
 import { isNonSaleStatus } from './transactionStatus.ts';
 
@@ -193,4 +194,22 @@ export function validatePaymentVoucherRestore(
         return { ok: false, error: 'Payment voucher snapshot is missing required fields.' };
     }
     return { ok: true };
+}
+
+/** Fills the gaps older audit rows can have, so every viewer works on the same shape. */
+export function toAuditLog(e: AuditLogEntry): AuditLog {
+    return {
+        id: e.id,
+        date: e.date,
+        action: e.action,
+        source: e.source ?? 'server',
+        entityType: e.entityType || 'AppData',
+        entityId: e.entityId || '',
+        userRole: e.userRole || 'staff',
+        username: e.username,
+        details: e.details || '',
+        prevHash: e.prevHash,
+        entryHash: e.entryHash,
+        hasSnapshot: Boolean(e.hasSnapshot),
+    };
 }

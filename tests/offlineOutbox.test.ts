@@ -56,6 +56,30 @@ describe('offlineOutbox', () => {
         assert.equal((await listUserOutbox(2)).length, 1);
     });
 
+    it('keeps demo and live edits apart when listing, removing and replaying', async () => {
+        await enqueueOutboxWrite({ userId: 1, key: 'expenses', value: ['live'], workspace: 'live', baseVersion: 3 });
+        await enqueueOutboxWrite({ userId: 1, key: 'expenses', value: ['demo'], workspace: 'demo', baseVersion: 1 });
+
+        assert.deepEqual((await listUserOutbox(1, 'live')).map(e => e.value), [['live']]);
+        assert.deepEqual((await listUserOutbox(1, 'demo')).map(e => e.value), [['demo']]);
+
+        // The live books are active by default, so only their edit is sent, labelled as live.
+        const sent: unknown[] = [];
+        await replayOutboxEntries({
+            userId: 1,
+            putData: async (key, value, version, workspace) => {
+                sent.push([key, value, version, workspace]);
+                return { version: 4 };
+            },
+        });
+        assert.deepEqual(sent, [['expenses', ['live'], 3, 'live']]);
+        assert.equal((await listUserOutbox(1, 'live')).length, 0);
+        assert.equal((await listUserOutbox(1, 'demo')).length, 1);
+
+        await removeOutboxEntry(1, 'expenses', 'demo');
+        assert.equal((await listUserOutbox(1, 'demo')).length, 0);
+    });
+
     it('coalesces repeated offline writes for the same key while preserving original baseVersion', async () => {
         await enqueueOutboxWrite({
             userId: 10,

@@ -40,9 +40,10 @@ for (const suffix of ['', '-wal', '-shm']) {
 
 const { initDb, setData, closeDb } = await import('../server/db.ts');
 const { buildServerAiBusinessSnapshot } = await import('../server/services/ai/serverSnapshot.ts');
-const { chatHandler, insightsHandler } = await import('../server/routes/ai.ts');
+const { createAiRoutes } = await import('../server/routes/ai.ts');
 
 initDb();
+const { chatHandler, insightsHandler } = createAiRoutes();
 
 const SAMPLE_PRODUCT_TYPES: ProductType[] = [
     {

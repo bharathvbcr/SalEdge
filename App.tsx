@@ -12,12 +12,14 @@ import { ConfigProvider, useConfig } from './context/ConfigContext.tsx';
 import { ToastProvider, useToast } from './context/ToastContext.tsx';
 import { ToastContainer } from './components/Toast.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
+import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext.tsx';
 import { TerminologyProvider } from './context/TerminologyContext.tsx';
 import { NotificationProvider } from './context/NotificationContext.tsx';
 import { ModalManagerProvider } from './context/ModalManagerContext.tsx';
 import { LockScreen } from './components/LockScreen.tsx';
 import { ForcePasswordChange } from './components/ForcePasswordChange.tsx';
 import { ErrorBoundary, RECOVER_DASHBOARD_EVENT, RECOVER_DASHBOARD_FLAG } from './components/ErrorBoundary.tsx';
+import { CreateCompanyWizard } from './components/CreateCompanyWizard.tsx';
 import { setStorageConflictHandler, setStorageSaveHandlers, setStorageHydrationHandler } from './hooks/useApiStorage.tsx';
 import { HydrationWarningBanner } from './components/HydrationWarningBanner.tsx';
 import { OfflineOutboxProvider } from './context/OfflineOutboxContext.tsx';
@@ -25,6 +27,7 @@ import { OfflineOutboxBanner } from './components/OfflineOutboxBanner.tsx';
 import { OutboxConflictModal } from './components/OutboxConflictModal.tsx';
 import { AppHeader } from './components/AppHeader.tsx';
 import { LoadingScreen, PageLoadingFallback } from './components/LoadingSpinner.tsx';
+import { IconAlertTriangle } from './components/icons.tsx';
 import { getDefaultPage, isPageAllowed } from './utils/roleAccess.ts';
 import { isTypingTarget } from './utils/shortcuts.ts';
 import { clearMobilePageQuery, isMobileViewport, resolveInitialMobilePage, stashMobileRedirect, getRequestedPage } from './utils/mobileConnect.ts';
@@ -59,10 +62,33 @@ const DataLoadingGate: React.FC<{ children: ReactNode }> = ({ children }) => {
 
 const MainLayout: React.FC = () => {
     const { userRole } = useAuth();
+    const { isDemoMode, isProvisioned, isSwitching, switchMode } = useWorkspace();
+    const { addToast } = useToast();
     const [isSidebarOpen, setSidebarOpen] = useState(false);
     const [activePage, setActivePageState] = useState<Page>('Dashboard');
     const [pageInitialized, setPageInitialized] = useState(false);
     const [quickNavOpen, setQuickNavOpen] = useState(false);
+
+    const handleReturnToLive = async () => {
+        try {
+            await switchMode('live');
+            addToast(
+                isProvisioned ? 'Returned to Live Books.' : 'Exited Demo Sandbox. Complete company setup to start Live Books.',
+                'info'
+            );
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to switch back to Live Books.', 'error');
+        }
+    };
+
+    const handleResetDemo = async () => {
+        try {
+            await switchMode('demo', { resetDemo: true });
+            addToast('Demo Sandbox data reset to fresh sample records.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to reset Demo Sandbox.', 'error');
+        }
+    };
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -163,6 +189,37 @@ const MainLayout: React.FC = () => {
                 setActivePage={setActivePage}
             />
             <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+                {isDemoMode && (
+                    <div
+                        role="status"
+                        className="bg-amber-500 text-slate-950 px-4 py-2 text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print-hidden z-30 shadow-sm"
+                    >
+                        <div className="flex items-center gap-2 min-w-0">
+                            <IconAlertTriangle className="h-4 w-4 flex-shrink-0" />
+                            <span className="truncate">
+                                Demo Sandbox Mode — Sample data is isolated and never affects Live Books.
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                            <button
+                                type="button"
+                                onClick={handleResetDemo}
+                                disabled={isSwitching}
+                                className="px-2.5 py-1 rounded-md bg-slate-950/15 hover:bg-slate-950/25 text-slate-950 text-xs font-bold transition"
+                            >
+                                Reset Demo
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleReturnToLive}
+                                disabled={isSwitching}
+                                className="px-3 py-1 rounded-md bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold transition"
+                            >
+                                {isProvisioned ? 'Return to Live Books' : 'Exit Demo & Setup Company'}
+                            </button>
+                        </div>
+                    </div>
+                )}
                 <AppHeader
                     activePage={activePage}
                     onMenuClick={() => setSidebarOpen(true)}
@@ -181,7 +238,6 @@ const MainLayout: React.FC = () => {
                 <BottomNav activePage={activePage} setActivePage={setActivePage} />
             </div>
             <OutboxConflictModal />
-            <ToastContainer />
             {quickNavOpen && userRole && (
                 <QuickNavPalette
                     userRole={userRole}
@@ -190,6 +246,50 @@ const MainLayout: React.FC = () => {
                 />
             )}
         </div>
+    );
+};
+
+const WorkspaceGate: React.FC<{ hydrationFailed: boolean }> = ({ hydrationFailed }) => {
+    const { status, isLoading, isProvisioned, isDemoMode, activeMode, workspaceRevision, refreshStatus } = useWorkspace();
+
+    if (isLoading) {
+        return <LoadingScreen message="Checking workspace status..." />;
+    }
+
+    // An unreachable server must not look like a shop that was never set up.
+    if (!status) {
+        return (
+            <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-bg-primary text-text-primary p-6 text-center">
+                <p>Could not reach the SalEdge server. Check your connection and try again.</p>
+                <button type="button" className="btn-primary" onClick={() => void refreshStatus()}>Retry</button>
+            </div>
+        );
+    }
+
+    if (!isProvisioned && !isDemoMode) {
+        return <CreateCompanyWizard />;
+    }
+
+    const providerKey = `${activeMode}-${workspaceRevision}`;
+
+    return (
+        <StorageConflictBridge key={providerKey}>
+            <ConfigProvider>
+                <MasterDataProvider>
+                    <AppDataProvider>
+                        <DataLoadingGate>
+                            {hydrationFailed && <HydrationWarningBanner />}
+                            <OfflineOutboxProvider>
+                                <NotificationProvider>
+                                    <SessionTimeoutWarning />
+                                    <MainLayout />
+                                </NotificationProvider>
+                            </OfflineOutboxProvider>
+                        </DataLoadingGate>
+                    </AppDataProvider>
+                </MasterDataProvider>
+            </ConfigProvider>
+        </StorageConflictBridge>
     );
 };
 
@@ -216,33 +316,18 @@ const AuthenticatedApp: React.FC = () => {
     }
 
     // ToastProvider must wrap EVERY authenticated branch, not just the main
-    // layout — the forced-password gate consumes useToast and previously
-    // crashed with "useToast must be used within a ToastProvider" for any
-    // returning user whose account still carried a seeded password.
+    // layout — the forced-password gate and Create Company wizard consume useToast.
     return (
-        <ConfigProvider>
-            <ToastProvider>
-                {user?.mustChangePassword ? (
-                    <ForcePasswordChange />
-                ) : (
-                    <StorageConflictBridge>
-                        <MasterDataProvider>
-                            <AppDataProvider>
-                                <DataLoadingGate>
-                                    {hydrationFailed && <HydrationWarningBanner />}
-                                    <OfflineOutboxProvider>
-                                        <NotificationProvider>
-                                            <SessionTimeoutWarning />
-                                            <MainLayout />
-                                        </NotificationProvider>
-                                    </OfflineOutboxProvider>
-                                </DataLoadingGate>
-                            </AppDataProvider>
-                        </MasterDataProvider>
-                    </StorageConflictBridge>
-                )}
-            </ToastProvider>
-        </ConfigProvider>
+        <ToastProvider>
+            {user?.mustChangePassword ? (
+                <ForcePasswordChange />
+            ) : (
+                <WorkspaceProvider>
+                    <WorkspaceGate hydrationFailed={hydrationFailed} />
+                </WorkspaceProvider>
+            )}
+            <ToastContainer />
+        </ToastProvider>
     );
 };
 
