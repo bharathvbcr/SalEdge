@@ -76,7 +76,7 @@ export const ExpensesPage: React.FC = () => {
     }, [filteredExpenses]);
 
     const COLORS = ['#ef4444', '#f97316', '#f59e0b', '#84cc16', '#06b6d4', '#6366f1', '#8b5cf6', '#d946ef'];
-    const legendTextColor = theme === 'dark' ? '#cbd5e1' : '#475569';
+    const legendTextColor = theme === 'light' ? '#475569' : theme === 'high-contrast' ? '#ffffff' : '#cbd5e1';
 
     const handleSaveExpense = (data: Omit<Expense, 'id'> | Expense) => {
         if ('id' in data) {

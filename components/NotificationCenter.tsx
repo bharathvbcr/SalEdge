@@ -63,7 +63,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
                                 <button
                                     type="button"
                                     onClick={closePopover}
-                                    className="p-1 hover:bg-bg-tertiary rounded"
+                                    className="btn-icon"
                                     aria-label="Close notifications"
                                 >
                                     <IconX className="h-4 w-4" />
@@ -100,10 +100,10 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
                                         <button
                                             type="button"
                                             onClick={() => dismissNotification(n.id)}
-                                            className="p-3 text-text-muted hover:text-red-500 text-xs flex-shrink-0"
+                                            className="btn-icon flex-shrink-0 text-text-muted hover:text-negative"
                                             aria-label={`Dismiss notification: ${n.title}`}
                                         >
-                                            ✕
+                                            <IconX className="h-4 w-4" />
                                         </button>
                                     </li>
                                 ))}

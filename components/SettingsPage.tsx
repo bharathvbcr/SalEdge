@@ -8,7 +8,7 @@ import { CollapsibleDisclosure } from './CollapsibleDisclosure.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
-import { IconSun, IconMoon, IconX } from './icons.tsx';
+import { IconSun, IconMoon, IconContrast, IconX } from './icons.tsx';
 import { api, aiTestConnection, aiOllamaModels, aiSemanticStatus } from '../utils/api.ts';
 import { Firm, AiSettings, ReportPeriodPreference } from '../types.ts';
 import { detectLegacyLocalStorage, readLegacyLocalStorageData, clearLegacyLocalStorage } from '../utils/localStorageMigration.ts';
@@ -37,7 +37,7 @@ const FormField: React.FC<{ label: string; hint?: string; children: React.ReactN
 
 
 export const SettingsPage: React.FC = () => {
-    const { theme, setTheme } = useTheme();
+    const { theme, setTheme, density, setDensity } = useTheme();
     const { config, updateFirm, updatePreferences } = useConfig();
     const { addToast } = useToast();
     const { userRole } = useAuth();
@@ -475,11 +475,62 @@ export const SettingsPage: React.FC = () => {
                 </div>
 
                 <div className="space-y-6">
-                     <SettingsSection title="Appearance" description="Choose how the application looks.">
+                     <SettingsSection title="Appearance" description="Choose how the application looks and how large buttons appear.">
                         <FormField label="Theme">
-                             <div className="flex items-center gap-2 p-1 bg-bg-primary rounded-lg border border-border-color">
-                                <button onClick={() => setTheme('light')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'light' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'light'}><IconSun className="h-5 w-5" /> Light</button>
-                                <button onClick={() => setTheme('dark')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition w-full justify-center ${theme === 'dark' ? 'bg-bg-secondary shadow-sm text-text-primary' : 'text-text-muted hover:bg-bg-secondary/50'}`} aria-pressed={theme === 'dark'}><IconMoon className="h-5 w-5" /> Dark</button>
+                            <div className="space-y-1.5">
+                                <div className="grid grid-cols-3 gap-1.5 p-1 bg-bg-primary rounded-lg border border-border-color" role="group" aria-label="Theme">
+                                    <button
+                                        type="button"
+                                        onClick={() => setTheme('light')}
+                                        className={`flex items-center gap-1.5 px-2.5 py-2 rounded-md text-sm font-medium transition w-full justify-center min-h-[2.75rem] ${theme === 'light' ? 'bg-bg-secondary shadow-sm text-text-primary border border-border-color' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                        aria-pressed={theme === 'light'}
+                                    >
+                                        <IconSun className="h-5 w-5 flex-shrink-0" />
+                                        <span>Light</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTheme('dark')}
+                                        className={`flex items-center gap-1.5 px-2.5 py-2 rounded-md text-sm font-medium transition w-full justify-center min-h-[2.75rem] ${theme === 'dark' ? 'bg-bg-secondary shadow-sm text-text-primary border border-border-color' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                        aria-pressed={theme === 'dark'}
+                                    >
+                                        <IconMoon className="h-5 w-5 flex-shrink-0" />
+                                        <span>Dark</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTheme('high-contrast')}
+                                        className={`flex items-center gap-1.5 px-2.5 py-2 rounded-md text-sm font-medium transition w-full justify-center min-h-[2.75rem] ${theme === 'high-contrast' ? 'bg-bg-secondary shadow-sm text-text-primary border border-border-color' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                        aria-pressed={theme === 'high-contrast'}
+                                    >
+                                        <IconContrast className="h-5 w-5 flex-shrink-0" />
+                                        <span>High Contrast</span>
+                                    </button>
+                                </div>
+                                <p className="text-xs text-text-muted">High Contrast boosts text readability and borders for bright counters.</p>
+                            </div>
+                        </FormField>
+                        <FormField label="Touch Density">
+                            <div className="space-y-1.5">
+                                <div className="grid grid-cols-2 gap-1.5 p-1 bg-bg-primary rounded-lg border border-border-color" role="group" aria-label="Touch Density">
+                                    <button
+                                        type="button"
+                                        onClick={() => setDensity('compact')}
+                                        className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition w-full justify-center min-h-[2.75rem] ${density === 'compact' ? 'bg-bg-secondary shadow-sm text-text-primary border border-border-color' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                        aria-pressed={density === 'compact'}
+                                    >
+                                        <span>Compact</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setDensity('comfort')}
+                                        className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition w-full justify-center min-h-[2.75rem] ${density === 'comfort' ? 'bg-bg-secondary shadow-sm text-text-primary border border-border-color' : 'text-text-muted hover:bg-bg-secondary/50'}`}
+                                        aria-pressed={density === 'comfort'}
+                                    >
+                                        <span>Comfort Touch</span>
+                                    </button>
+                                </div>
+                                <p className="text-xs text-text-muted">Comfort Touch enlarges buttons and controls to 44×44px for easier tapping on touchscreens.</p>
                             </div>
                         </FormField>
                     </SettingsSection>

@@ -47,7 +47,7 @@ export const SaleCategoryPieChart: React.FC<SaleCategoryPieChartProps> = ({ tran
         );
     };
 
-    const legendTextColor = theme === 'dark' ? '#cbd5e1' : '#475569';
+    const legendTextColor = theme === 'light' ? '#475569' : theme === 'high-contrast' ? '#ffffff' : '#cbd5e1';
 
     return (
         <div className="card-section-padded h-96">
