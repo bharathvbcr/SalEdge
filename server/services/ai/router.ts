@@ -37,7 +37,12 @@ import {
     createOllamaProvider,
 } from './ollamaProvider.js';
 import { CHAT_SYSTEM, INSIGHTS_SYSTEM } from './prompts.js';
-import { buildChatRagChunks, buildInsightsRagChunks } from './ragChunks.js';
+import {
+    buildChatHistoryMessages,
+    buildChatRagChunks,
+    buildInsightsRagChunks,
+    classifyChatIntent,
+} from './ragChunks.js';
 import {
     checkSemanticLayerHealth,
     semanticLayerQuery,
@@ -373,10 +378,14 @@ export function createAiRouter(
                 'generateInsights',
                 options?.timeoutMs,
                 async (hopMs) => {
+                    const insightsQuery = `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`;
                     const result = await runSemanticQuery(
                         settings.semanticLayerUrl,
                         {
-                            query: `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`,
+                            query: insightsQuery,
+                            intent: 'insights',
+                            messages: [{ role: 'user', content: insightsQuery }],
+                            response_format: 'json',
                             rag_chunks: buildInsightsRagChunks(snapshot),
                             system_prompt: INSIGHTS_SYSTEM,
                         },
@@ -412,8 +421,11 @@ export function createAiRouter(
                     const result = await runSemanticQuery(
                         settings.semanticLayerUrl,
                         {
-                            query: `${latest}\n\nRespond with JSON only:`,
-                            rag_chunks: buildChatRagChunks(snapshot, actionContext, messages),
+                            query: latest,
+                            intent: classifyChatIntent(latest),
+                            messages: buildChatHistoryMessages(messages),
+                            response_format: 'json',
+                            rag_chunks: buildChatRagChunks(snapshot, actionContext),
                             system_prompt: CHAT_SYSTEM,
                         },
                         hopMs,

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
 
-from semantic_layer.backends.base import BaseInferenceBackend
+from semantic_layer.backends.base import BaseInferenceBackend, ChatMessage, format_messages_as_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -26,17 +26,19 @@ class LlamaCppBackend(BaseInferenceBackend):
         self.use_openai_compat = use_openai_compat
         self._client = httpx.Client(timeout=timeout)
 
-    def generate(
+    def chat(
         self,
         model: str,
-        prompt: str,
+        messages: Sequence[ChatMessage],
         max_tokens: int = 1024,
         temperature: float = 0.5,
+        response_format: str | None = None,
         stream: bool = False,
     ) -> str:
         del stream
         if self.use_openai_compat:
-            return self._generate_openai(model, prompt, max_tokens, temperature)
+            return self._chat_openai(model, messages, max_tokens, temperature, response_format)
+        prompt = format_messages_as_prompt(messages, response_format=response_format)
         return self._generate_native(prompt, max_tokens, temperature)
 
     def _generate_native(self, prompt: str, max_tokens: int, temperature: float) -> str:
@@ -53,27 +55,34 @@ class LlamaCppBackend(BaseInferenceBackend):
             return data["content"]
         return data.get("choices", [{}])[0].get("text", "")
 
-    def _generate_openai(
+    def _chat_openai(
         self,
         model: str,
-        prompt: str,
+        messages: Sequence[ChatMessage],
         max_tokens: int,
         temperature: float,
+        response_format: str | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "model": model,
-            "prompt": prompt,
+            "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": False,
         }
-        resp = self._client.post(f"{self.base_url}/v1/completions", json=payload)
+        if response_format == "json":
+            payload["response_format"] = {"type": "json_object"}
+        resp = self._client.post(f"{self.base_url}/v1/chat/completions", json=payload)
         resp.raise_for_status()
         data = resp.json()
         choices = data.get("choices", [])
         if not choices:
             return ""
-        return choices[0].get("text", "")
+        first = choices[0]
+        message = first.get("message")
+        if isinstance(message, dict) and "content" in message:
+            return str(message["content"])
+        return str(first.get("text", ""))
 
     def health_check(self) -> bool:
         try:

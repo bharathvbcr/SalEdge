@@ -1,3 +1,15 @@
+export type SemanticIntent =
+    | 'insights'
+    | 'chat_action'
+    | 'chat_analytics'
+    | 'chat_lookup'
+    | 'general';
+
+export interface SemanticChatMessage {
+    role: 'system' | 'user' | 'assistant';
+    content: string;
+}
+
 export interface SemanticRagChunk {
     id: string;
     text: string;
@@ -9,6 +21,9 @@ export interface SemanticQueryRequest {
     rag_chunks?: SemanticRagChunk[];
     system_prompt?: string;
     session_id?: string;
+    intent?: SemanticIntent;
+    messages?: SemanticChatMessage[];
+    response_format?: 'json' | 'text';
 }
 
 export interface SemanticQueryResponse {
@@ -113,6 +128,9 @@ export async function semanticLayerQuery(
                 rag_chunks: body.rag_chunks ?? [],
                 system_prompt: body.system_prompt ?? 'You are a helpful assistant.',
                 session_id: body.session_id,
+                ...(body.intent !== undefined ? { intent: body.intent } : {}),
+                ...(body.messages !== undefined ? { messages: body.messages } : {}),
+                ...(body.response_format !== undefined ? { response_format: body.response_format } : {}),
             }),
             signal: controller.signal,
         });
