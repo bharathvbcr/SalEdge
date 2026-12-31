@@ -3,10 +3,13 @@ import { InventoryItem, ProductType, Transaction } from '../types.ts';
 import { getGstRateForHsn, resolveGstMetadata, splitTaxAmount } from '../indianGST.ts';
 import { extractGstFromFinalMulti } from './salePricing.ts';
 import { isSerialTrackedItem, parseTransactionSerials, serialsForQuantity } from './serialNumbers.ts';
+import { computeEditableMaxStock } from './quotationLifecycle.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export interface RestoreCartItemsParams {
     sourceTransaction: Transaction;
     isReturnMode: boolean;
+    isQuotationSource?: boolean;
     inventory: InventoryItem[];
     productTypes: ProductType[];
 }
@@ -31,9 +34,11 @@ function findProductTypeForTransactionItem(
 export function restoreCartItemsFromTransaction({
     sourceTransaction,
     isReturnMode,
+    isQuotationSource,
     inventory,
     productTypes,
 }: RestoreCartItemsParams): CartItem[] {
+    const quotationSource = isQuotationSource ?? isNonSaleTransaction(sourceTransaction);
     return sourceTransaction.items.flatMap(item => {
         if (isReturnMode && (item.isBuyback || item.isCustom)) return [];
         const invItem = inventory.find(i => i.id === item.id);
@@ -70,7 +75,7 @@ export function restoreCartItemsFromTransaction({
             }];
         }
 
-        const maxStock = invItem ? invItem.stock + item.quantity : undefined;
+        const maxStock = computeEditableMaxStock(invItem, item.quantity, quotationSource);
         return [{
             itemId: item.id,
             name: item.name,
