@@ -6,11 +6,14 @@ import {
     setBulkData,
     clearAllData,
     putDataStrict,
+    patchDataCollection,
+    commitTransactionAtomic,
     createDataSnapshot,
     listBackups,
     backupDatabase,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
+import type { CommitTransactionRequest, EntityPatchOp, PatchDataOptions } from '../../utils/dataPatchTypes.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 
@@ -33,6 +36,8 @@ const ALLOWED_KEYS = new Set([
     'appNotifications',
     'notificationSyncKey',
 ]);
+
+const NON_PATCHABLE_KEYS = new Set(['config', 'notificationSyncKey']);
 
 export function getAllDataHandler(_req: Request, res: Response): void {
     // Bulk boot payload: collections plus their OCC versions under a reserved
@@ -145,6 +150,127 @@ export function putDataHandler(req: Request, res: Response): void {
     }
 
     res.json({ ok: true, version: result.version });
+}
+
+function isValidPatchOp(op: unknown): op is EntityPatchOp {
+    if (!op || typeof op !== 'object' || Array.isArray(op)) return false;
+    const rec = op as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id.trim()) return false;
+    if (rec.op === 'upsert') {
+        return rec.value !== null && typeof rec.value === 'object' && !Array.isArray(rec.value);
+    }
+    if (rec.op === 'delete') {
+        return true;
+    }
+    if (rec.op === 'delta') {
+        return typeof rec.field === 'string' && rec.field.length > 0 && typeof rec.delta === 'number' && Number.isFinite(rec.delta);
+    }
+    return false;
+}
+
+export function patchDataHandler(req: Request, res: Response): void {
+    const { key } = req.params;
+    if (!ALLOWED_KEYS.has(key)) {
+        res.status(400).json({ error: 'Invalid data key' });
+        return;
+    }
+    if (NON_PATCHABLE_KEYS.has(key)) {
+        res.status(400).json({ error: `Key "${key}" does not support entity-level patching` });
+        return;
+    }
+
+    const body = req.body as { operations?: unknown; options?: PatchDataOptions };
+    if (!body || typeof body !== 'object' || !Array.isArray(body.operations) || body.operations.length === 0) {
+        res.status(400).json({ error: 'Patch request requires a non-empty operations array' });
+        return;
+    }
+
+    for (const op of body.operations) {
+        if (!isValidPatchOp(op)) {
+            res.status(400).json({ error: 'Invalid patch operation in operations array' });
+            return;
+        }
+    }
+
+    try {
+        const result = patchDataCollection(key, body.operations as EntityPatchOp[], body.options);
+        if (!result.ok) {
+            res.status(409).json(result);
+            return;
+        }
+        res.json(result);
+    } catch (err) {
+        console.error(`[patch:${key}] failed:`, err instanceof Error ? err.message : err);
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Patch failed' });
+    }
+}
+
+export function commitTransactionHandler(req: Request, res: Response): void {
+    const body = req.body as Partial<CommitTransactionRequest> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ error: 'Invalid transaction commit payload' });
+        return;
+    }
+    if (body.mode !== 'create' && body.mode !== 'update') {
+        res.status(400).json({ error: 'Transaction commit mode must be "create" or "update"' });
+        return;
+    }
+    const tx = body.transaction;
+    if (!tx || typeof tx !== 'object' || Array.isArray(tx) || !Array.isArray(tx.items)) {
+        res.status(400).json({ error: 'Transaction payload with items array is required' });
+        return;
+    }
+    if (typeof tx.id !== 'string' || !tx.id.trim()) {
+        tx.id = `TRN${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+
+    if (
+        body.mode === 'create' &&
+        typeof tx.firmId === 'string' &&
+        (tx.taxRegime === 'Regular' || tx.taxRegime === 'Composition')
+    ) {
+        const configEnvelope = getData('config');
+        const storedConfig = configEnvelope?.value as Partial<AppConfig> | undefined;
+        const firms = Array.isArray(storedConfig?.firms) ? (storedConfig.firms as Firm[]) : [];
+        const firm = firms.find(f => f.id === tx.firmId);
+        const validation = validateTransactionGstCompliance(
+            {
+                firmId: tx.firmId,
+                taxRegime: tx.taxRegime,
+                customerGst: tx.customerGst,
+                placeOfSupply: tx.placeOfSupply,
+                isInterstate: tx.isInterstate,
+                type: tx.type ?? 'Sale',
+                status: tx.status ?? 'Paid',
+            },
+            firm
+        );
+        if (!validation.valid) {
+            res.status(400).json({
+                error: validation.error,
+                code: validation.code,
+                transactionId: tx.id,
+            });
+            return;
+        }
+    }
+
+    const result = commitTransactionAtomic({
+        mode: body.mode,
+        transaction: tx,
+        productNames: body.productNames,
+        expectedStock: body.expectedStock,
+        convertedFromQuotationId: typeof body.convertedFromQuotationId === 'string' && body.convertedFromQuotationId.trim()
+            ? body.convertedFromQuotationId.trim()
+            : undefined,
+    });
+
+    if (!result.ok) {
+        res.status(409).json(result);
+        return;
+    }
+
+    res.json(result);
 }
 
 export function bulkImportHandler(req: Request, res: Response): void {

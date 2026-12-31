@@ -14,7 +14,10 @@
   },
   "files": [
     "types.ts",
+    "utils/dataPatchTypes.ts",
+    "utils/gstCompliance.ts",
+    "utils/serialNumbers.ts",
     "utils/transactionStatus.ts",
-    "utils/gstCompliance.ts"
+    "utils/warrantyDates.ts"
   ]
 }

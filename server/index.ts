@@ -20,6 +20,8 @@ import {
     getAllDataHandler,
     getDataHandler,
     putDataHandler,
+    patchDataHandler,
+    commitTransactionHandler,
     bulkImportHandler,
     resetDataHandler,
     createBackupHandler,
@@ -158,8 +160,10 @@ app.patch('/api/users/:id', authMiddleware, adminMiddleware, updateUserHandler);
 app.get('/api/data', authMiddleware, getAllDataHandler);
 app.get('/api/data/:key', authMiddleware, getDataHandler);
 app.put('/api/data/:key', authMiddleware, putDataHandler);
+app.patch('/api/data/:key', authMiddleware, patchDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
+app.post('/api/transactions/commit', authMiddleware, commitTransactionHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);

@@ -11,9 +11,9 @@ interface ManageStockModalProps {
     productType: ProductType;
     existingBatches: InventoryItem[];
     onClose: () => void;
-    onAddBatch: (newItem: Omit<InventoryItem, 'id'>) => boolean;
-    onUpdateBatchDetails: (inventoryItemId: string, updatedDetails: Partial<Omit<InventoryItem, 'id' | 'stock' | 'productTypeId'>>) => void;
-    onDeleteBatch: (inventoryItemId: string) => void;
+    onAddBatch: (newItem: Omit<InventoryItem, 'id'>) => Promise<boolean> | boolean;
+    onUpdateBatchDetails: (inventoryItemId: string, updatedDetails: Partial<Omit<InventoryItem, 'id' | 'stock' | 'productTypeId'>>) => Promise<boolean> | void;
+    onDeleteBatch: (inventoryItemId: string) => Promise<boolean> | void;
 }
 
 const ExistingBatchRow: React.FC<{
@@ -111,14 +111,14 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         setNewBatchData(prev => ({ ...prev, [name]: value }));
     };
 
-    const handleNewBatchSubmit = (e: React.FormEvent) => {
+    const handleNewBatchSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         const serial = newBatchData.serialNumber.trim();
         if (!serial) {
             addToast('Enter the battery serial number.', 'warning');
             return;
         }
-        const added = onAddBatch({
+        const added = await onAddBatch({
             ...newBatchData,
             firmId,
             purchasePrice: parseFloat(newBatchData.purchasePrice),

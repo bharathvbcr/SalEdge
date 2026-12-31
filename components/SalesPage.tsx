@@ -198,8 +198,9 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
-        const created = addTransaction(saleData);
+    const handleAddSale = async (saleData: Omit<Transaction, 'id'>) => {
+        const created = await addTransaction(saleData);
+        if (!created) return;
         setFormOpen(false);
         setTransactionToReturn(null);
         setQuotationToRevise(null);
@@ -215,8 +216,9 @@ export const SalesPage: React.FC = () => {
         }
     };
 
-    const handleConvertQuotationSubmit = (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => {
-        const createdInvoice = convertQuotationToSale(quotation, saleData);
+    const handleConvertQuotationSubmit = async (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => {
+        const createdInvoice = await convertQuotationToSale(quotation, saleData);
+        if (!createdInvoice) return;
         setQuotationToConvert(null);
         setFormOpen(false);
         setIsViewMode(false);
@@ -224,8 +226,9 @@ export const SalesPage: React.FC = () => {
         openReceiptForTransaction(createdInvoice);
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
+        const ok = await updateTransaction(originalTransaction, updatedSaleData);
+        if (!ok) return;
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);

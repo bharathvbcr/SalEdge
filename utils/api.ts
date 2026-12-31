@@ -1,4 +1,14 @@
 import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type {
+    CollectionSnapshot,
+    CommitTransactionRequest,
+    CommitTransactionResponse,
+    ConflictItem,
+    EntityPatchOp,
+    PatchDataOptions,
+    PatchDataResponse,
+    TransactionCollections,
+} from './dataPatchTypes.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -13,13 +23,29 @@ export interface ApiUser {
 }
 export class ApiError extends Error {
     status: number;
+    code?: string;
     conflictData?: unknown;
     conflictVersion?: number;
-    constructor(message: string, status: number, extras?: { conflictData?: unknown; conflictVersion?: number }) {
+    conflicts?: ConflictItem[];
+    conflictCollections?: TransactionCollections | Record<string, CollectionSnapshot>;
+    constructor(
+        message: string,
+        status: number,
+        extras?: {
+            code?: string;
+            conflictData?: unknown;
+            conflictVersion?: number;
+            conflicts?: ConflictItem[];
+            conflictCollections?: TransactionCollections | Record<string, CollectionSnapshot>;
+        }
+    ) {
         super(message);
         this.status = status;
+        this.code = extras?.code;
         this.conflictData = extras?.conflictData;
         this.conflictVersion = extras?.conflictVersion;
+        this.conflicts = extras?.conflicts;
+        this.conflictCollections = extras?.conflictCollections;
     }
 }
 
@@ -67,13 +93,21 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 
     if (!res.ok) {
         let message = `Request failed (${res.status})`;
+        let code: string | undefined;
         let conflictData: unknown;
         let conflictVersion: number | undefined;
+        let conflicts: ConflictItem[] | undefined;
+        let conflictCollections: TransactionCollections | Record<string, CollectionSnapshot> | undefined;
         try {
             const body = await res.json();
             if (body.error) message = body.error;
+            if (typeof body.code === 'string') code = body.code;
             if (body.data !== undefined) conflictData = body.data;
             if (typeof body.version === 'number') conflictVersion = body.version;
+            if (Array.isArray(body.conflicts)) conflicts = body.conflicts as ConflictItem[];
+            if (body.collections && typeof body.collections === 'object') {
+                conflictCollections = body.collections as TransactionCollections | Record<string, CollectionSnapshot>;
+            }
         } catch { /* ignore */ }
         // An expired or invalidated session is not a "connection problem" —
         // surface it by ending the session so the lock screen re-authenticates
@@ -83,7 +117,7 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         if (res.status === 401 && !isAuthEndpoint) {
             notifyUnauthorized();
         }
-        throw new ApiError(message, res.status, { conflictData, conflictVersion });
+        throw new ApiError(message, res.status, { code, conflictData, conflictVersion, conflicts, conflictCollections });
     }
 
     if (res.status === 204) return undefined as T;
@@ -198,6 +232,24 @@ export const api = {
         return request(`/api/data/${key}`, {
             method: 'PUT',
             body: JSON.stringify({ value, version }),
+        });
+    },
+
+    patchData<T = unknown[]>(
+        key: string,
+        operations: EntityPatchOp[],
+        options?: PatchDataOptions
+    ): Promise<PatchDataResponse<T>> {
+        return request<PatchDataResponse<T>>(`/api/data/${key}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ operations, options }),
+        });
+    },
+
+    commitTransaction(payload: CommitTransactionRequest): Promise<CommitTransactionResponse> {
+        return request<CommitTransactionResponse>('/api/transactions/commit', {
+            method: 'POST',
+            body: JSON.stringify(payload),
         });
     },
 

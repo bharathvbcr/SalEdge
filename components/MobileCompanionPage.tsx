@@ -460,7 +460,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         }
     }, [productTypes, addToast, feedbackSuccess, prefs.continuousScan, mode, clearScanInput, focusScanInput]);
 
-    const submitAddStock = useCallback((overrides?: { productId?: string; serial?: string; batch?: string; cost?: number; mrp?: number }) => {
+    const submitAddStock = useCallback(async (overrides?: { productId?: string; serial?: string; batch?: string; cost?: number; mrp?: number }) => {
         if (!isOnline) {
             addToast('You appear offline. Connect to save inventory changes.', 'error');
             return false;
@@ -482,7 +482,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             addToast('Enter valid cost and MRP first', 'error');
             return false;
         }
-        const added = addStock({
+        const added = await addStock({
             firmId: sharedInventoryFirmId(), productTypeId: productId, type: 'New',
             serialNumber: serial, batchNumber: batch || undefined,
             purchaseDate: new Date().toISOString().split('T')[0],
@@ -652,7 +652,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         };
     }, [inventory, productTypes, activeFirm]);
 
-    const executeQuickSale = useCallback(() => {
+    const executeQuickSale = useCallback(async () => {
         const queue = getSaleQueue();
         if (queue.length === 0) {
             addToast('Scan items first', 'warning');
@@ -741,7 +741,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         });
 
         const total = totals.total;
-        addTransaction({
+        const created = await addTransaction({
             firmId,
             type: 'Sale',
             date: new Date().toISOString(),
@@ -764,6 +764,13 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             status: 'Paid',
             notes: 'Mobile quick sale',
         });
+
+        if (!created) {
+            // Preserve bsms_mobile_sale_queue in sessionStorage so staff can review or retry.
+            hapticError();
+            playScanErrorBeep();
+            return;
+        }
 
         clearSaleQueue();
         setSaleQueue([]);
@@ -970,9 +977,10 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         if (mode === 'scan') setShowScanner(false);
     }, [inventory, productTypes, firmId, mode, pushHistory, addToast, queueSaleItem, warrantyLogs, prefs.continuousScan, addProductId, addBatch, addModelLocked, tryProcessAddSerial, queuedInventoryIds, describeSerialStockConflict, describeSoldSerial, clearScanInput, focusScanInput]);
 
-    const handleAdjust = (item: InventoryItem, delta: number) => {
+    const handleAdjust = async (item: InventoryItem, delta: number) => {
         if (item.stock + delta < 0) { addToast('Cannot reduce below zero.', 'error'); return; }
-        updateStockQuantity(item.id, delta);
+        const ok = await updateStockQuantity(item.id, delta);
+        if (!ok) return;
         const newStock = item.stock + delta;
         setLookupResult(prev => {
             if (!prev) return prev;
@@ -1019,9 +1027,11 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         setCountConfirm({
             count: adjustments.length,
             onConfirm: () => {
-                performStockTake(adjustments);
-                setCountMap({});
-                addToast('Stock take applied', 'success');
+                void performStockTake(adjustments).then(ok => {
+                    if (ok) {
+                        setCountMap({});
+                    }
+                });
             },
         });
     };
