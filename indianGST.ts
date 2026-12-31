@@ -176,7 +176,7 @@ export function getReceiptDocumentTitle(tx: {
     type?: string;
     taxRegime?: 'Regular' | 'Composition';
 }): 'Quotation' | 'Credit Note' | 'Bill of Supply' | 'Tax Invoice' {
-    if (tx.status === 'Quotation') return 'Quotation';
+    if (tx.status === 'Quotation' || tx.status === 'Converted' || tx.status === 'Expired') return 'Quotation';
     if (tx.type === 'Return') return 'Credit Note';
     if (tx.taxRegime === 'Composition') return 'Bill of Supply';
     return 'Tax Invoice';
