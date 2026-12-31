@@ -1,6 +1,6 @@
-import { Transaction } from '../types.ts';
-import { toDateKeyLocal } from './localDate.ts';
-import { isNonSaleTransaction } from './transactionStatus.ts';
+import { Transaction } from '../types.js';
+import { toDateKeyLocal } from './localDate.js';
+import { isNonSaleTransaction } from './transactionStatus.js';
 
 export type MonthlySalesRow = {
     month: string; // YYYY-MM

@@ -577,6 +577,13 @@ export interface AiBusinessSnapshot {
     };
 }
 
+export interface AiResolvedPeriod {
+    period: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate: string;
+    periodEndDate: string;
+}
+
 export interface AiInsightsResult {
     highlights: string[];
     risks: string[];
@@ -588,6 +595,7 @@ export interface AiChatMessage {
     role: 'user' | 'assistant';
     content: string;
     actions?: AiChatAction[];
+    resolvedPeriod?: AiResolvedPeriod;
 }
 
 export type ExpenseCategory = Expense['category'];
@@ -661,6 +669,10 @@ export interface AiActionContext {
 export interface AiChatResult {
     reply: string;
     actions?: AiChatAction[];
+    period?: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate?: string;
+    periodEndDate?: string;
     meta?: AiResponseMeta;
 }
 

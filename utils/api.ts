@@ -1,4 +1,4 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult, ReportPeriodPreference } from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -301,9 +301,16 @@ export async function aiExtractPurchaseInvoice(body: {
 
 export async function aiGetInsights(body: {
     aiSettings: AiSettings;
-    period: string;
-    businessSnapshot: AiBusinessSnapshot;
-}): Promise<AiInsightsResult & { generatedAt?: string }> {
+    period: ReportPeriodPreference | string;
+    referenceDate?: string;
+    businessSnapshot?: AiBusinessSnapshot;
+}): Promise<AiInsightsResult & {
+    generatedAt?: string;
+    period?: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate?: string;
+    periodEndDate?: string;
+}> {
     return aiRequest('/api/ai/insights', body);
 }
 
@@ -316,7 +323,9 @@ export async function aiTestConnection(body: {
 export async function aiChat(body: {
     aiSettings: AiSettings;
     messages: AiChatMessage[];
-    businessSnapshot: AiBusinessSnapshot;
+    period?: ReportPeriodPreference;
+    referenceDate?: string;
+    businessSnapshot?: AiBusinessSnapshot;
     actionContext: AiActionContext;
 }): Promise<AiChatResult> {
     return aiRequest('/api/ai/chat', body);

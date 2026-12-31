@@ -1,11 +1,15 @@
 import { Request, Response } from 'express';
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiSettings, ProductType, PurchaseExtractionResult, Supplier } from '../../types.js';
 import { getData } from '../db.js';
+import type { ReportPeriod } from '../../utils/reportPeriods.js';
 import {
+    buildServerAiBusinessSnapshot,
     clearOllamaModelCache,
     createAiProvider,
     detectMimeType,
     fetchOllamaModelNames,
+    inferReportPeriodFromMessage,
+    isValidReportPeriod,
     resolveAiSettings,
     resolveOllamaModels,
 } from '../services/ai/index.js';
@@ -292,15 +296,24 @@ function resolveAiSessionId(req: Request, clientSessionId: unknown): string | un
 
 export async function insightsHandler(req: Request, res: Response): Promise<void> {
     try {
-        const { period, businessSnapshot, sessionId } = req.body as {
+        const { period, referenceDate, businessSnapshot, sessionId } = req.body as {
             aiSettings?: AiSettings;
             period?: string;
+            referenceDate?: string;
             businessSnapshot?: AiBusinessSnapshot;
             sessionId?: string;
         };
 
-        if (!businessSnapshot) {
-            res.status(400).json({ error: 'businessSnapshot is required.' });
+        const resolvedPeriodKey = isValidReportPeriod(period) ? period : undefined;
+        let snapshot: AiBusinessSnapshot | undefined;
+        if (resolvedPeriodKey) {
+            snapshot = buildServerAiBusinessSnapshot(resolvedPeriodKey, referenceDate);
+        } else if (businessSnapshot) {
+            snapshot = businessSnapshot;
+        }
+
+        if (!snapshot) {
+            res.status(400).json({ error: 'Either a valid period or businessSnapshot is required.' });
             return;
         }
 
@@ -308,10 +321,18 @@ export async function insightsHandler(req: Request, res: Response): Promise<void
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
-        const periodLabel = period || businessSnapshot.period || 'current period';
-        const effectiveSessionId = resolveAiSessionId(req, sessionId);
-        const result = await provider.generateInsights(businessSnapshot, periodLabel, { sessionId: effectiveSessionId });
-        res.json({ ...result, generatedAt: new Date().toISOString() });
+        const periodLabel = resolvedPeriodKey ? snapshot.period : (period || snapshot.period || 'current period');
+        const result = await provider.generateInsights(snapshot, periodLabel, {
+            sessionId: resolveAiSessionId(req, sessionId),
+        });
+        res.json({
+            ...result,
+            generatedAt: new Date().toISOString(),
+            period: snapshot.period,
+            ...(resolvedPeriodKey ? { periodKey: resolvedPeriodKey } : {}),
+            periodStartDate: snapshot.periodStartDate,
+            periodEndDate: snapshot.periodEndDate,
+        });
     } catch (err) {
         console.error('AI insights error:', err);
         res.status(500).json({ error: 'Insights generation failed. Check AI settings and connectivity.' });
@@ -409,18 +430,16 @@ export async function ollamaModelsHandler(req: Request, res: Response): Promise<
 
 export async function chatHandler(req: Request, res: Response): Promise<void> {
     try {
-        const { messages, businessSnapshot, actionContext, sessionId } = req.body as {
+        const { messages, period, referenceDate, businessSnapshot, actionContext, sessionId } = req.body as {
             aiSettings?: AiSettings;
             messages?: AiChatMessage[];
+            period?: string;
+            referenceDate?: string;
             businessSnapshot?: AiBusinessSnapshot;
             actionContext?: AiActionContext;
             sessionId?: string;
         };
 
-        if (!businessSnapshot) {
-            res.status(400).json({ error: 'businessSnapshot is required.' });
-            return;
-        }
         if (!actionContext) {
             res.status(400).json({ error: 'actionContext is required.' });
             return;
@@ -429,8 +448,25 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
             res.status(400).json({ error: 'At least one message is required.' });
             return;
         }
-        if (messages[messages.length - 1]?.role !== 'user') {
+        const latestMessage = messages[messages.length - 1];
+        if (latestMessage?.role !== 'user') {
             res.status(400).json({ error: 'Last message must be from the user.' });
+            return;
+        }
+
+        const requestedDefaultPeriod = isValidReportPeriod(period) ? period : undefined;
+        let resolvedPeriodKey: ReportPeriod | undefined;
+        let snapshot: AiBusinessSnapshot | undefined;
+
+        if (requestedDefaultPeriod) {
+            resolvedPeriodKey = inferReportPeriodFromMessage(latestMessage.content, requestedDefaultPeriod);
+            snapshot = buildServerAiBusinessSnapshot(resolvedPeriodKey, referenceDate);
+        } else if (businessSnapshot) {
+            snapshot = businessSnapshot;
+        }
+
+        if (!snapshot) {
+            res.status(400).json({ error: 'Either a valid period or businessSnapshot is required.' });
             return;
         }
 
@@ -438,9 +474,16 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
-        const effectiveSessionId = resolveAiSessionId(req, sessionId);
-        const result = await provider.chat(messages, businessSnapshot, actionContext, { sessionId: effectiveSessionId });
-        res.json(result);
+        const result = await provider.chat(messages, snapshot, actionContext, {
+            sessionId: resolveAiSessionId(req, sessionId),
+        });
+        res.json({
+            ...result,
+            period: snapshot.period,
+            ...(resolvedPeriodKey ? { periodKey: resolvedPeriodKey } : {}),
+            periodStartDate: snapshot.periodStartDate,
+            periodEndDate: snapshot.periodEndDate,
+        });
     } catch (err) {
         console.error('AI chat error:', err);
         res.status(500).json({ error: 'Chat request failed. Check AI settings and connectivity.' });

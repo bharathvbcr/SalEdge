@@ -5,6 +5,12 @@ import type { AiProvider, ResolvedAiSettings } from './types.js';
 
 export { parseJsonFromText, validatePurchaseExtraction, validateInsights, detectMimeType } from './jsonUtils.js';
 export {
+    inferReportPeriodFromMessage,
+    isValidReportPeriod,
+    parseReferenceDateKey,
+} from './periodParser.js';
+export { buildServerAiBusinessSnapshot } from './serverSnapshot.js';
+export {
     clearOllamaModelCache,
     fetchOllamaModelNames,
     resolveOllamaModels,
