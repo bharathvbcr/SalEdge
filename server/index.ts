@@ -260,7 +260,11 @@ void startServer().catch(err => {
     process.exit(1);
 });
 
+let shuttingDown = false;
+
 function gracefulShutdown(signal: string) {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`${signal} received — shutting down`);
     let exiting = false;
     const exit = () => { if (!exiting) { exiting = true; process.exit(0); } };
@@ -291,3 +295,7 @@ function gracefulShutdown(signal: string) {
 
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+if (process.env.BSMS_DESKTOP_MANAGED === 'true') {
+    process.stdin.resume();
+    process.stdin.on('end', () => gracefulShutdown('STDIN_EOF'));
+}
