@@ -14,14 +14,15 @@ import {
 
 interface StandbyReturnModalProps {
     job: ServiceJob;
-    markDelivered: boolean;
+    /** Settling is the first step of delivery; billing follows. */
+    continuesToDelivery?: boolean;
     onConfirm: (input: StandbyReturnInput) => void;
     onClose: () => void;
 }
 
 export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
     job,
-    markDelivered,
+    continuesToDelivery = false,
     onConfirm,
     onClose,
 }) => {
@@ -42,6 +43,7 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
     const [damageDeduction, setDamageDeduction] = useState('0');
     const [applyDepositToService, setApplyDepositToService] = useState(false);
     const [refundPaymentMethod, setRefundPaymentMethod] = useState<PaymentMethod>(loaner.depositPaymentMethod || 'Cash');
+    const [balancePaymentMethod, setBalancePaymentMethod] = useState<NonNullable<StandbyReturnInput['balancePaymentMethod']>>('Cash');
     const [forfeitureReason, setForfeitureReason] = useState('');
 
     const settlement = useMemo(
@@ -75,15 +77,15 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
             applyDepositToService,
             forfeitDeposit,
             refundPaymentMethod,
+            balancePaymentMethod,
             forfeitureReason: forfeitDeposit ? forfeitureReason : undefined,
-            markDelivered,
         });
     };
 
     return (
         <Modal onClose={onClose} size="lg" ariaLabel="Standby Battery Return & Deposit Settlement">
             <ModalHeader
-                title={markDelivered ? 'Return Standby & Settle Deposit for Delivery' : 'Return Standby Battery & Settle Deposit'}
+                title={continuesToDelivery ? 'Return Standby & Settle Deposit for Delivery' : 'Return Standby Battery & Settle Deposit'}
                 onClose={onClose}
             />
             <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
@@ -182,7 +184,7 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
                                 onChange={e => setDamageDeduction(e.target.value)}
                             />
                         </div>
-                        {(job.chargeAmount ?? 0) > 0 && loaner.depositAmount > 0 && (
+                        {!job.transactionId && (job.chargeAmount ?? 0) > 0 && loaner.depositAmount > 0 && (
                             <div className="sm:col-span-2 flex items-center gap-2">
                                 <input
                                     type="checkbox"
@@ -194,6 +196,20 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
                                 <label htmlFor="applyDepositToService" className="text-sm font-medium text-text-primary cursor-pointer">
                                     Apply remaining deposit toward service charge ({currency}{(job.chargeAmount ?? 0).toLocaleString('en-IN')})
                                 </label>
+                            </div>
+                        )}
+                        {settlement.standbyBalanceDue > 0 && (
+                            <div className="form-group sm:col-span-2">
+                                <label>Collect {currency}{settlement.standbyBalanceDue.toFixed(2)} beyond the deposit by</label>
+                                <select
+                                    value={balancePaymentMethod}
+                                    onChange={e => setBalancePaymentMethod(e.target.value as typeof balancePaymentMethod)}
+                                >
+                                    <option value="Cash">Cash</option>
+                                    <option value="UPI">UPI</option>
+                                    <option value="Card">Card</option>
+                                    <option value="Due">Due (Udhaar)</option>
+                                </select>
                             </div>
                         )}
                         {settlement.depositRefundedAmount > 0 && (
@@ -256,7 +272,7 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
                         <>
                             {settlement.depositAppliedToService > 0 && (
                                 <div className="flex justify-between text-positive">
-                                    <span>Deposit Applied to Service</span>
+                                    <span>Deposit Kept for Service Charge</span>
                                     <span className="font-mono">-{currency}{settlement.depositAppliedToService.toFixed(2)}</span>
                                 </div>
                             )}
@@ -273,8 +289,8 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
                         <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
                         <button type="submit" className={forfeitDeposit ? 'btn-danger' : 'btn-success'}>
                             {forfeitDeposit
-                                ? (markDelivered ? 'Forfeit Deposit & Deliver' : 'Confirm Forfeiture')
-                                : (markDelivered ? 'Settle Deposit & Deliver' : 'Confirm Return & Settle')}
+                                ? (continuesToDelivery ? 'Forfeit Deposit & Continue' : 'Confirm Forfeiture')
+                                : (continuesToDelivery ? 'Settle Deposit & Continue' : 'Confirm Return & Settle')}
                         </button>
                     </div>
                 </ModalFooter>

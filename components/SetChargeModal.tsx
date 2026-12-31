@@ -54,7 +54,7 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
                             if (chargeError) setChargeError(undefined);
                         }}
                         className="form-input"
-                        placeholder="e.g., 500"
+                        placeholder="e.g., 500 (or 0 for warranty)"
                         required
                     />
                 </FormField>

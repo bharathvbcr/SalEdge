@@ -16,11 +16,20 @@ import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFir
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
 import { reconcileTransactionWarrantyLogs } from '../utils/warrantyLookup.ts';
 import {
-    calculateStandbySettlement,
     formatStandbyLabel,
     getAvailableStandbyBatteries,
+    isStandbyDepositVoucher,
     isStandbySerialDuplicate,
 } from '../utils/standbyPool.ts';
+import { needsLoanerReturn } from '../utils/serviceJobGuards.ts';
+import {
+    mergeServiceJobUpdate,
+    ServiceDeliveryConfirmation,
+    settleServiceDelivery,
+    settleStandbyLoaner,
+    syncServiceJobWithInvoice,
+    unlinkDeletedServiceInvoice,
+} from '../utils/serviceDelivery.ts';
 import { canStartWarrantyClaim, applyCounterSwapTransition, applyProRataSaleCompletion, revertClaimsForDeletedTransaction, revertWarrantyLogsForDeletedTransaction } from '../utils/warrantyClaims.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
 import { applyTransactionInventoryDelta, applyUpdatedTransactionInventoryDelta, buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
@@ -43,8 +52,9 @@ export interface StandbyReturnInput {
     applyDepositToService: boolean;
     forfeitDeposit: boolean;
     refundPaymentMethod: PaymentMethod;
+    /** How rental/damage beyond the deposit is collected (default Cash). */
+    balancePaymentMethod?: 'Cash' | 'Card' | 'UPI' | 'Due';
     forfeitureReason?: string;
-    markDelivered?: boolean;
 }
 
 // Unbounded growth directly inflates every debounced whole-collection save,
@@ -74,8 +84,12 @@ interface AppDataContextType {
     serviceJobs: ServiceJob[];
     addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>, standbyCheckout?: StandbyCheckoutInput) => ServiceJob | null;
     updateServiceJob: (updatedJob: ServiceJob) => void;
-    assignStandbyToJob: (jobId: string, standbyCheckout: StandbyCheckoutInput) => ServiceJob | null;
+    /** Takes the job itself: callers assign right after saving edits to it. */
+    assignStandbyToJob: (job: ServiceJob, standbyCheckout: StandbyCheckoutInput) => ServiceJob | null;
+    /** Closes out the loaner and its deposit. Never delivers the job: billing goes through deliverServiceJob. */
     settleStandbyReturn: (input: StandbyReturnInput) => ServiceJob | null;
+    /** The only path to Delivered: bills the job at most once and consumes any deposit held for it. */
+    deliverServiceJob: (jobId: string, confirmation: ServiceDeliveryConfirmation) => ServiceJob | null;
     transactions: Transaction[];
     addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
     convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Transaction;
@@ -676,13 +690,17 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return job;
     }, [standbyBatteries, serviceJobs, config, setStandbyBatteries, setPaymentVouchers, setServiceJobs, addToast]);
 
-    const assignStandbyToJob = useCallback((jobId: string, standbyCheckout: StandbyCheckoutInput): ServiceJob | null => {
-        const job = serviceJobs.find(j => j.id === jobId);
-        if (!job) {
+    const assignStandbyToJob = useCallback((job: ServiceJob, standbyCheckout: StandbyCheckoutInput): ServiceJob | null => {
+        const stored = serviceJobs.find(j => j.id === job.id);
+        if (!stored) {
             addToast('Service job not found.', 'error');
             return null;
         }
-        const available = getAvailableStandbyBatteries(standbyBatteries, serviceJobs, jobId);
+        if (stored.standbyLoaner || stored.status === ServiceJobStatus.DELIVERED) {
+            addToast('This job cannot take another standby battery.', 'error');
+            return null;
+        }
+        const available = getAvailableStandbyBatteries(standbyBatteries, serviceJobs, job.id);
         const unit = available.find(u => u.id === standbyCheckout.standbyBatteryId);
         if (!unit) {
             addToast('Selected standby battery is no longer available.', 'error');
@@ -716,8 +734,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             setPaymentVouchers(prev => [depositVoucher, ...prev]);
         }
 
-        const updatedJob: ServiceJob = {
-            ...job,
+        const loanerFields: Pick<ServiceJob, 'loanerItemDetails' | 'loanerStatus' | 'standbyLoaner'> = {
             loanerItemDetails: formatStandbyLabel(unit),
             loanerStatus: 'Given',
             standbyLoaner: {
@@ -738,97 +755,13 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setStandbyBatteries(prev => prev.map(u =>
             u.id === unit.id ? { ...u, status: 'Checked Out', currentJobId: job.id } : u
         ));
-        setServiceJobs(prev => prev.map(j => j.id === job.id ? updatedJob : j));
+        setServiceJobs(prev => prev.map(j => j.id === job.id ? { ...j, ...loanerFields } : j));
         addToast(`Assigned standby ${unit.serialNumber} to ${job.id}.`, 'success');
-        return updatedJob;
+        return { ...job, ...loanerFields };
     }, [serviceJobs, standbyBatteries, config, setPaymentVouchers, setStandbyBatteries, setServiceJobs, addToast]);
 
-    const settleStandbyReturn = useCallback((input: StandbyReturnInput): ServiceJob | null => {
-        const job = serviceJobs.find(j => j.id === input.jobId);
-        if (!job || !job.standbyLoaner) {
-            addToast('Standby loaner record not found for this job.', 'error');
-            return null;
-        }
-
-        const nowIso = new Date().toISOString();
-        const loaner = job.standbyLoaner;
-        const settlement = calculateStandbySettlement({
-            depositAmount: loaner.depositAmount,
-            serviceCharge: job.chargeAmount ?? 0,
-            rentalFee: input.rentalFeeCharged,
-            damageDeduction: input.damageDeduction,
-            applyDepositToService: input.applyDepositToService,
-            forfeitDeposit: input.forfeitDeposit,
-        });
-
-        let depositRefundVoucherId: string | undefined;
-        if (!input.forfeitDeposit && settlement.depositRefundedAmount > 0) {
-            depositRefundVoucherId = `VCH${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-            const firmId = config.preferences.defaultFirmId || config.firms[0]?.id || 'FIRM001';
-            const customerPartyId = `${job.customerName.toLowerCase().trim()}|${job.customerPhone.trim()}`;
-            const refundVoucher: PaymentVoucher = {
-                id: depositRefundVoucherId,
-                date: nowIso,
-                type: 'Payment',
-                firmId,
-                partyType: 'Customer',
-                partyId: customerPartyId,
-                partyName: job.customerName,
-                amount: settlement.depositRefundedAmount,
-                method: input.refundPaymentMethod,
-                referenceNumber: `${job.id} / ${loaner.serialNumber}`,
-                notes: `Standby deposit refund (${loaner.label} — SN: ${loaner.serialNumber})`,
-                serviceJobId: job.id,
-                voucherCategory: 'StandbyDepositRefund',
-            };
-            setPaymentVouchers(prev => [refundVoucher, ...prev]);
-        }
-
-        const updatedLoaner: StandbyLoanerAssignment = {
-            ...loaner,
-            returnedDate: nowIso,
-            returnCondition: input.returnCondition,
-            depositStatus: input.forfeitDeposit ? 'Forfeited' : 'Refunded',
-            depositRefundVoucherId,
-            rentalFeeCharged: settlement.rentalFeeCharged,
-            damageDeduction: settlement.damageDeduction,
-            depositRefundedAmount: settlement.depositRefundedAmount,
-            depositAppliedToService: settlement.depositAppliedToService,
-            refundPaymentMethod: input.forfeitDeposit ? undefined : input.refundPaymentMethod,
-            forfeitureReason: input.forfeitDeposit ? (input.forfeitureReason?.trim() || 'Deposit forfeited') : undefined,
-        };
-
-        const updatedJob: ServiceJob = {
-            ...job,
-            status: input.markDelivered ? ServiceJobStatus.DELIVERED : job.status,
-            loanerStatus: 'Returned',
-            standbyLoaner: updatedLoaner,
-        };
-
-        setStandbyBatteries(prev => prev.map(u => {
-            if (u.id !== loaner.standbyBatteryId) return u;
-            return {
-                ...u,
-                status: input.postReturnPoolStatus,
-                condition: input.returnCondition,
-                currentJobId: undefined,
-                retiredDate: input.postReturnPoolStatus === 'Retired' ? nowIso : undefined,
-            };
-        }));
-        setServiceJobs(prev => prev.map(j => j.id === job.id ? updatedJob : j));
-
-        if (input.forfeitDeposit) {
-            addToast(`Standby deposit forfeited for ${job.id}. Unit marked ${input.postReturnPoolStatus}.`, 'warning');
-        } else if (settlement.depositRefundedAmount > 0) {
-            addToast(`Standby returned & ₹${settlement.depositRefundedAmount.toLocaleString('en-IN')} deposit refunded!`, 'success');
-        } else {
-            addToast(`Standby returned & deposit settled for ${job.id}.`, 'success');
-        }
-        return updatedJob;
-    }, [serviceJobs, config, setPaymentVouchers, setStandbyBatteries, setServiceJobs, addToast]);
-
     const updateServiceJob = useCallback((updatedJob: ServiceJob) => {
-        setServiceJobs(prev => prev.map(job => (job.id === updatedJob.id ? updatedJob : job)));
+        setServiceJobs(prev => prev.map(job => (job.id === updatedJob.id ? mergeServiceJobUpdate(job, updatedJob) : job)));
         addToast(`Job ${updatedJob.id} updated!`, 'info');
     }, [setServiceJobs, addToast]);
 
@@ -963,9 +896,12 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
 
         setWarrantyLogs(prev => reconcileTransactionWarrantyLogs(prev, updatedTransaction));
+        if (serviceJobs.some(j => j.transactionId === updatedTransaction.id)) {
+            setServiceJobs(prev => prev.map(j => syncServiceJobWithInvoice(j, updatedTransaction)));
+        }
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, getProductName, addToast]);
+    }, [inventory, serviceJobs, setInventory, setTransactions, setWarrantyLogs, setServiceJobs, addInventoryLog, addScrapItem, getProductName, addToast]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
@@ -1026,9 +962,18 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return false;
         }
 
+        if (serviceJobs.some(j => j.standbyLoaner?.chargesTransactionId === transactionId)) {
+            addToast('This invoice records a settled standby deposit and cannot be deleted. Edit it instead.', 'error');
+            return false;
+        }
+
         if (!skipConfirm) return false;
 
         reverseTransactionStock(transaction);
+        if (serviceJobs.some(j => j.transactionId === transactionId)) {
+            setServiceJobs(prev => prev.map(j => unlinkDeletedServiceInvoice(j, transactionId)));
+            setPaymentVouchers(prev => prev.filter(v => v.appliedToTransactionId !== transactionId));
+        }
         setWarrantyLogs(prev => revertWarrantyLogsForDeletedTransaction(prev, warrantyClaims, transactionId));
         if (warrantyClaims.some(c => c.proRata?.transactionId === transactionId)) {
             const nowIso = new Date().toISOString();
@@ -1047,7 +992,86 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         addToast('Transaction deleted.', 'warning');
         return true;
-    }, [transactions, warrantyClaims, setWarrantyLogs, setWarrantyClaims, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+    }, [transactions, warrantyClaims, serviceJobs, setWarrantyLogs, setWarrantyClaims, setServiceJobs, setPaymentVouchers, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+
+    /** Books a standby deposit release: which firm holds the deposit, and how to post against it. */
+    const standbyPosting = useCallback((job: ServiceJob, nowIso: string) => {
+        const receipt = paymentVouchers.find(v => v.id === job.standbyLoaner?.depositReceiptVoucherId);
+        return {
+            depositFirmId: receipt?.firmId ?? config.preferences.defaultFirmId ?? config.firms[0]?.id ?? 'FIRM001',
+            nowIso,
+            newVoucherId: () => `VCH${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            postTransaction: (transaction: Omit<Transaction, 'id'>) => addTransaction(transaction).id,
+        };
+    }, [paymentVouchers, config, addTransaction]);
+
+    const settleStandbyReturn = useCallback((input: StandbyReturnInput): ServiceJob | null => {
+        const job = serviceJobs.find(j => j.id === input.jobId);
+        if (!job?.standbyLoaner) {
+            addToast('Standby loaner record not found for this job.', 'error');
+            return null;
+        }
+        if (job.standbyLoaner.returnedDate) {
+            addToast(`The standby deposit for ${job.id} was already settled.`, 'info');
+            return null;
+        }
+        const nowIso = new Date().toISOString();
+        const posting = standbyPosting(job, nowIso);
+        const firm = config.firms.find(f => f.id === posting.depositFirmId) ?? config.firms[0];
+        if (!firm) {
+            addToast('No billing firm configured.', 'error');
+            return null;
+        }
+
+        const { loaner, vouchers } = settleStandbyLoaner({ job, loaner: job.standbyLoaner, firm, request: input, ...posting });
+        const loanerFields: Pick<ServiceJob, 'loanerStatus' | 'standbyLoaner'> = { loanerStatus: 'Returned', standbyLoaner: loaner };
+
+        if (vouchers.length > 0) setPaymentVouchers(prev => [...vouchers, ...prev]);
+        setStandbyBatteries(prev => prev.map(u => u.id !== loaner.standbyBatteryId ? u : {
+            ...u,
+            status: input.postReturnPoolStatus,
+            condition: input.returnCondition,
+            currentJobId: undefined,
+            retiredDate: input.postReturnPoolStatus === 'Retired' ? nowIso : undefined,
+        }));
+        setServiceJobs(prev => prev.map(j => j.id === job.id ? { ...j, ...loanerFields } : j));
+
+        const refunded = loaner.depositRefundedAmount ?? 0;
+        if (input.forfeitDeposit) {
+            addToast(`Standby deposit forfeited for ${job.id}. Unit marked ${input.postReturnPoolStatus}.`, 'warning');
+        } else if (refunded > 0) {
+            addToast(`Standby returned & ₹${refunded.toLocaleString('en-IN')} deposit refunded!`, 'success');
+        } else {
+            addToast(`Standby returned & deposit settled for ${job.id}.`, 'success');
+        }
+        return { ...job, ...loanerFields };
+    }, [serviceJobs, config, standbyPosting, setPaymentVouchers, setStandbyBatteries, setServiceJobs, addToast]);
+
+    const deliverServiceJob = useCallback((jobId: string, confirmation: ServiceDeliveryConfirmation): ServiceJob | null => {
+        const job = serviceJobs.find(j => j.id === jobId);
+        if (!job) {
+            addToast('Service job not found.', 'error');
+            return null;
+        }
+        // A pool unit must be settled first; only a legacy free-text loaner can be waved through.
+        if (needsLoanerReturn(job) && (job.standbyLoaner || !confirmation.loanerReturned)) {
+            addToast('Settle the standby battery return before delivering this job.', 'error');
+            return null;
+        }
+        const firm = config.firms.find(f => f.id === confirmation.firmId) ?? config.firms[0];
+        if (!firm) {
+            addToast('No billing firm configured.', 'error');
+            return null;
+        }
+
+        const { job: delivered, vouchers } = settleServiceDelivery({
+            job, firm, confirmation, ...standbyPosting(job, new Date().toISOString()),
+        });
+        if (vouchers.length > 0) setPaymentVouchers(prev => [...vouchers, ...prev]);
+        setServiceJobs(prev => prev.map(j => j.id === jobId ? delivered : j));
+        addToast(`Job ${jobId} delivered!`, 'success');
+        return delivered;
+    }, [serviceJobs, config, standbyPosting, setPaymentVouchers, setServiceJobs, addToast]);
 
     const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
         setTransactions(prev => prev.map(t =>
@@ -1689,9 +1713,14 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [userRole, warrantyClaims, paymentVouchers, config, addPaymentVoucher, setWarrantyClaims, addAuditLog, addToast]);
 
     const deletePaymentVoucher = useCallback((id: string) => {
+        const voucher = paymentVouchers.find(v => v.id === id);
+        if (voucher && isStandbyDepositVoucher(voucher)) {
+            addToast('Standby deposit vouchers are managed from the service job and cannot be deleted here.', 'error');
+            return;
+        }
         setPaymentVouchers(prev => prev.filter(v => v.id !== id));
         addToast('Voucher deleted', 'warning');
-    }, [setPaymentVouchers, addToast]);
+    }, [paymentVouchers, setPaymentVouchers, addToast]);
 
     const saveDailyClose = useCallback((close: Omit<DailyClose, 'id' | 'closedAt'>): DailyClose => {
         const entry: DailyClose = {
@@ -1807,7 +1836,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         standbyBatteries, addStandbyBattery, updateStandbyBattery, retireStandbyBattery,
-        serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn,
+        serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn, deliverServiceJob,
         transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,
@@ -1826,7 +1855,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
         standbyBatteries, addStandbyBattery, updateStandbyBattery, retireStandbyBattery,
-        serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn,
+        serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn, deliverServiceJob,
         transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,

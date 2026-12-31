@@ -5,15 +5,17 @@ import {
     ServiceJobStatus,
     StandbyBattery,
 } from '../types.ts';
+import { roundPaise } from '../indianGST.ts';
 import { normalizeSerial } from './serialNumbers.ts';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-/** Returns true if the voucher is a standby battery security deposit receipt or refund. */
+/** Returns true if the voucher is a standby battery security deposit receipt, refund or application. */
 export function isStandbyDepositVoucher(voucher: PaymentVoucher): boolean {
     return (
         voucher.voucherCategory === 'StandbyDeposit' ||
         voucher.voucherCategory === 'StandbyDepositRefund' ||
+        voucher.voucherCategory === 'StandbyDepositApplied' ||
         Boolean(voucher.serviceJobId)
     );
 }
@@ -122,6 +124,8 @@ export interface StandbySettlementResult {
     depositRefundedAmount: number;
     forfeitedAmount: number;
     totalCharges: number;
+    /** Rental + damage not covered by the deposit, collected separately. */
+    standbyBalanceDue: number;
     /** Positive = customer pays shop; Negative = shop refunds customer (net). */
     netCustomerBalance: number;
 }
@@ -133,10 +137,11 @@ export interface StandbySettlementResult {
  *   can optionally be applied toward the service charge, and any leftover is refunded.
  */
 export function calculateStandbySettlement(input: StandbySettlementInput): StandbySettlementResult {
-    const depositAmount = Math.max(0, Number(input.depositAmount) || 0);
-    const serviceCharge = Math.max(0, Number(input.serviceCharge) || 0);
-    const rentalFeeCharged = Math.max(0, Number(input.rentalFee) || 0);
-    const damageDeduction = Math.max(0, Number(input.damageDeduction) || 0);
+    const depositAmount = roundPaise(Math.max(0, Number(input.depositAmount) || 0));
+    const serviceCharge = roundPaise(Math.max(0, Number(input.serviceCharge) || 0));
+    // A forfeited deposit replaces rental and damage charges.
+    const rentalFeeCharged = input.forfeitDeposit ? 0 : roundPaise(Math.max(0, Number(input.rentalFee) || 0));
+    const damageDeduction = input.forfeitDeposit ? 0 : roundPaise(Math.max(0, Number(input.damageDeduction) || 0));
 
     if (input.forfeitDeposit) {
         return {
@@ -146,21 +151,22 @@ export function calculateStandbySettlement(input: StandbySettlementInput): Stand
             depositAppliedToService: 0,
             depositRefundedAmount: 0,
             forfeitedAmount: depositAmount,
-            totalCharges: serviceCharge + rentalFeeCharged,
-            netCustomerBalance: serviceCharge + rentalFeeCharged,
+            totalCharges: serviceCharge,
+            standbyBalanceDue: 0,
+            netCustomerBalance: serviceCharge,
         };
     }
 
     const deductionsFromDeposit = Math.min(depositAmount, rentalFeeCharged + damageDeduction);
-    const remainingAfterDeductions = Math.max(0, depositAmount - deductionsFromDeposit);
+    const remainingAfterDeductions = roundPaise(Math.max(0, depositAmount - deductionsFromDeposit));
     const depositAppliedToService = input.applyDepositToService
         ? Math.min(remainingAfterDeductions, serviceCharge)
         : 0;
-    const depositRefundedAmount = Math.max(0, remainingAfterDeductions - depositAppliedToService);
+    const depositRefundedAmount = roundPaise(Math.max(0, remainingAfterDeductions - depositAppliedToService));
 
     // Charges not covered by deposit deductions or applied deposit
     const totalCharges = serviceCharge + rentalFeeCharged + damageDeduction;
-    const netCustomerBalance = totalCharges - depositAmount + depositRefundedAmount;
+    const netCustomerBalance = roundPaise(totalCharges - depositAmount + depositRefundedAmount);
 
     return {
         depositAmount,
@@ -170,6 +176,7 @@ export function calculateStandbySettlement(input: StandbySettlementInput): Stand
         depositRefundedAmount,
         forfeitedAmount: 0,
         totalCharges,
+        standbyBalanceDue: roundPaise(rentalFeeCharged + damageDeduction - deductionsFromDeposit),
         netCustomerBalance,
     };
 }

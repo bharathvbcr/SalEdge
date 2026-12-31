@@ -68,6 +68,7 @@ import { Page } from '../types.ts';
 import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
 import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
+import { shouldCountServiceJobInCustomerSpend } from '../utils/serviceDelivery.ts';
 
 export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
     const { transactions, serviceJobs, warrantyLogs, paymentVouchers } = useAppData();
@@ -132,17 +133,18 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                  transactionIds: [], serviceJobIds: []
              };
 
-             const jobSpent = j.chargeAmount || 0;
-             existing.totalSpent += jobSpent;
-             
-             // Optional: Earn points on service? Let's say yes for simplicity if program enabled
-             if (loyaltySettings.enabled && loyaltySettings.earnRate > 0) {
-                 const pointsEarned = Math.floor(jobSpent / loyaltySettings.earnRate);
-                 existing.loyaltyPoints += pointsEarned;
+             if (shouldCountServiceJobInCustomerSpend(j)) {
+                 const jobSpent = j.chargeAmount || 0;
+                 existing.totalSpent += jobSpent;
+                 if (loyaltySettings.enabled && loyaltySettings.earnRate > 0) {
+                     const pointsEarned = Math.floor(jobSpent / loyaltySettings.earnRate);
+                     existing.loyaltyPoints += pointsEarned;
+                 }
              }
 
+             const activityDate = j.deliveredDate || j.receivedDate;
              if (new Date(j.receivedDate) < new Date(existing.firstSeen)) existing.firstSeen = j.receivedDate;
-             if (new Date(j.receivedDate) > new Date(existing.lastSeen)) existing.lastSeen = j.receivedDate;
+             if (new Date(activityDate) > new Date(existing.lastSeen)) existing.lastSeen = activityDate;
              if (!existing.serviceJobIds.includes(j.id)) existing.serviceJobIds.push(j.id);
 
              customerMap.set(id, existing);

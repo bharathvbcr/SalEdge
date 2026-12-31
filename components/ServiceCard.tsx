@@ -12,10 +12,11 @@ interface ServiceCardProps {
     onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
+    onPrintReceipt: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
 }
 
-export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, onSetCharge, onDeliver, onViewDetails }) => {
+export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, onSetCharge, onDeliver, onPrintReceipt, onViewDetails }) => {
     const stageSelectId = useId();
     const hasKnownStatus = SERVICE_JOB_COLUMNS.some(col => col.status === job.status);
 
@@ -151,8 +152,37 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, o
                     onClick={(e) => { e.stopPropagation(); onDeliver(job); }} 
                     className="mt-2.5 w-full btn-success py-1.5 text-sm font-bold"
                 >
-                    Mark Delivered & Print
+                    Deliver &amp; Settle
                 </button>
+            )}
+            {job.status === ServiceJobStatus.DELIVERED && (
+                <div className="mt-3 space-y-1.5">
+                    {(job.paymentStatus || job.chargeAmount !== undefined) && (
+                        <div className="flex items-center justify-between text-xs">
+                            <span className={`px-2 py-0.5 rounded-full font-semibold ${
+                                job.paymentStatus === 'Due'
+                                    ? 'bg-status-yellow-bg text-status-yellow-text'
+                                    : 'bg-status-green-bg text-status-green-text'
+                            }`}>
+                                {(job.chargeAmount ?? 0) <= 0
+                                    ? 'No Charge'
+                                    : job.paymentStatus === 'Due'
+                                        ? 'Due'
+                                        : job.paymentMethod || 'Paid'}
+                            </span>
+                            {job.chargeAmount !== undefined && (
+                                <span className="font-semibold text-text-primary">₹{job.chargeAmount.toFixed(2)}</span>
+                            )}
+                        </div>
+                    )}
+                    <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onPrintReceipt(job); }}
+                        className="w-full btn-secondary py-1.5 text-xs font-semibold"
+                    >
+                        Reprint Receipt
+                    </button>
+                </div>
             )}
             {job.status !== ServiceJobStatus.COMPLETED && job.status !== ServiceJobStatus.DELIVERED && (
                  <button 

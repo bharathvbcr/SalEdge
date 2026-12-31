@@ -103,6 +103,10 @@ export interface StandbyLoanerAssignment {
     damageDeduction?: number;
     depositRefundedAmount?: number;
     depositAppliedToService?: number;
+    /** Invoice that consumed depositAppliedToService; until set, that amount is still held. */
+    depositAppliedTransactionId?: string;
+    /** Invoice recording rental, damage or forfeiture as income. */
+    chargesTransactionId?: string;
     refundPaymentMethod?: PaymentMethod;
     forfeitureReason?: string;
 }
@@ -123,6 +127,14 @@ export interface ServiceJob {
     loanerItemDetails?: string; // Legacy free-text or formatted label for standby battery
     loanerStatus?: 'Given' | 'Returned'; // Track loaner return
     standbyLoaner?: StandbyLoanerAssignment; // Pool-backed standby assignment & deposit tracking
+
+    // Delivery & POS Billing Fields (optional for backward compatibility with legacy jobs)
+    firmId?: string;
+    deliveredDate?: string;
+    paymentMethod?: 'Cash' | 'Card' | 'UPI';
+    paymentStatus?: 'Paid' | 'Due';
+    transactionId?: string;
+    sacCode?: string;
 
     // RMA / Warranty Claim Fields
     warrantyClaim?: {
@@ -360,7 +372,9 @@ export interface PaymentVoucher {
     referenceNumber?: string; // Cheque No / UPI Ref
     notes?: string;
     serviceJobId?: string; // Linked service job for standby security deposit / refund
-    voucherCategory?: 'General' | 'StandbyDeposit' | 'StandbyDepositRefund';
+    /** 'StandbyDepositApplied' releases a held deposit into an invoice payment of the same method, so cash nets to zero. */
+    voucherCategory?: 'General' | 'StandbyDeposit' | 'StandbyDepositRefund' | 'StandbyDepositApplied';
+    appliedToTransactionId?: string; // Invoice settled by a 'StandbyDepositApplied' voucher
 }
 
 export type WarrantyLogClaimStatus = 'None' | 'Active' | 'Replaced' | 'Voided';

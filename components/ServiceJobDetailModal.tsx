@@ -20,12 +20,13 @@ interface ServiceJobDetailModalProps {
     job: ServiceJob;
     onClose: () => void;
     onUpdate: (updatedJob: ServiceJob) => void;
+    onPrintReceipt?: (job: ServiceJob) => void;
 }
 
-export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ job, onClose, onUpdate }) => {
+export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ job, onClose, onUpdate, onPrintReceipt }) => {
     const { defaultFirm, config } = useConfig();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
-    const { warrantyLogs, warrantyClaims, standbyBatteries, serviceJobs, assignStandbyToJob, settleStandbyReturn } = useAppData();
+    const { transactions, warrantyLogs, warrantyClaims, standbyBatteries, serviceJobs, assignStandbyToJob, settleStandbyReturn } = useAppData();
     const [isEditing, setIsEditing] = useState(false);
     const [formData, setFormData] = useState<ServiceJob>(job);
     const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
@@ -61,6 +62,10 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     const linkedClaim = warrantyClaims.find(c =>
         c.id === formData.warrantyClaim?.claimId || c.linkedServiceJobId === formData.id
     );
+    const linkedTransaction = formData.transactionId
+        ? transactions.find(t => t.id === formData.transactionId)
+        : undefined;
+    const billingFirm = (formData.firmId ? config.firms.find(f => f.id === formData.firmId) : undefined) || defaultFirm;
 
     const clearFieldError = (field: keyof ServiceJobValidationErrors) => {
         setErrors(prev => {
@@ -124,8 +129,8 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                 : ''
         );
         onUpdate(updatedJob);
-        if (!updatedJob.standbyLoaner && assignStandbyId) {
-            const assigned = assignStandbyToJob(updatedJob.id, {
+        if (!updatedJob.standbyLoaner && assignStandbyId && updatedJob.status !== ServiceJobStatus.DELIVERED) {
+            const assigned = assignStandbyToJob(updatedJob, {
                 standbyBatteryId: assignStandbyId,
                 expectedReturnDate: assignExpectedReturn,
                 depositAmount: Math.max(0, Number(assignDeposit) || 0),
@@ -143,7 +148,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     const handleStandbyReturnConfirm = (input: StandbyReturnInput) => {
         const updated = settleStandbyReturn(input);
         if (updated) {
-            setFormData(updated);
+            setFormData(prev => ({ ...prev, loanerStatus: updated.loanerStatus, standbyLoaner: updated.standbyLoaner }));
             setIsReturnModalOpen(false);
         }
     };
@@ -151,14 +156,16 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     const handleGenerateClaimPdf = () => {
         const firm = config.firms.find(f => f.id === config.preferences.defaultFirmId) || config.firms[0];
         generateWarrantyClaimPdf(formData, linkedWarranty, firm, linkedClaim);
-        onUpdate({
+        const stamped: ServiceJob = {
             ...formData,
             warrantyClaim: {
                 ...formData.warrantyClaim,
                 isClaim: true,
                 claimDocumentGeneratedAt: new Date().toISOString(),
             },
-        });
+        };
+        setFormData(stamped);
+        onUpdate(stamped);
     };
 
     const customerWarrantyLogs = warrantyLogs.filter(
@@ -266,6 +273,8 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                                     step="any"
                                     value={chargeAmountInput}
                                     onChange={handleChargeChange}
+                                    disabled={Boolean(formData.transactionId)}
+                                    title={formData.transactionId ? 'Already invoiced. Edit the linked invoice to change the charge.' : undefined}
                                     className="form-input"
                                     placeholder="Charge Amount"
                                 />
@@ -500,7 +509,16 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                             {renderField("Assigned To", formData.assignedTo)}
                              {renderField("Est. Completion", formData.estimatedCompletionDate ? new Date(formData.estimatedCompletionDate).toLocaleDateString() : 'N/A')}
                             <div className="col-span-2">{renderField("Issue", formData.issueDescription)}</div>
-                            {hasChargeAmount(formData.chargeAmount) && renderField("Charge Amount", `${defaultFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount}`)}
+                            {hasChargeAmount(formData.chargeAmount) && renderField("Charge Amount", `${billingFirm?.financials.currencySymbol || '₹'}${formData.chargeAmount.toFixed(2)}`)}
+                            {formData.deliveredDate && renderField("Delivered Date", new Date(formData.deliveredDate).toLocaleString())}
+                            {formData.firmId && renderField("Billing Firm", billingFirm?.shopDetails.name || formData.firmId)}
+                            {(formData.paymentStatus || formData.paymentMethod) && renderField(
+                                "Payment",
+                                formData.paymentStatus === 'Due'
+                                    ? 'Due (Udhaar)'
+                                    : `${formData.paymentMethod || 'Paid'}${formData.paymentStatus ? ` (${formData.paymentStatus})` : ''}`
+                            )}
+                            {formData.transactionId && renderField("Linked Invoice", <span className="font-mono">{linkedTransaction?.invoiceNumber || formData.transactionId}</span>)}
                             {formData.standbyLoaner ? (
                                 <div className="col-span-2 p-3 bg-status-blue-bg rounded-lg border border-status-blue-text/20 space-y-2">
                                     <div className="flex flex-wrap justify-between items-center gap-2">
@@ -610,11 +628,18 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                 </div>
 
                 <ModalFooter>
-                    {formData.warrantyClaim?.isClaim && !isEditing && (
-                        <button type="button" onClick={handleGenerateClaimPdf} className="btn-secondary mr-auto">
-                            <IconDownload className="h-4 w-4" /> Generate Claim PDF
-                        </button>
-                    )}
+                    <div className="flex gap-2 mr-auto">
+                        {formData.warrantyClaim?.isClaim && !isEditing && (
+                            <button type="button" onClick={handleGenerateClaimPdf} className="btn-secondary">
+                                <IconDownload className="h-4 w-4" /> Generate Claim PDF
+                            </button>
+                        )}
+                        {formData.status === ServiceJobStatus.DELIVERED && !isEditing && onPrintReceipt && (
+                            <button type="button" onClick={() => onPrintReceipt(formData)} className="btn-secondary">
+                                Reprint Receipt
+                            </button>
+                        )}
+                    </div>
                     <div className="flex gap-3 ml-auto">
                         <button type="button" onClick={onClose} className="btn-secondary">Close</button>
                         {isEditing ? (
@@ -628,7 +653,6 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
         {isReturnModalOpen && formData.standbyLoaner && (
             <StandbyReturnModal
                 job={formData}
-                markDelivered={false}
                 onConfirm={handleStandbyReturnConfirm}
                 onClose={() => setIsReturnModalOpen(false)}
             />

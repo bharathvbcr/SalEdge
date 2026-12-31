@@ -137,6 +137,11 @@ export const BankingPage: React.FC = () => {
                                                 Deposit Refund{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
                                             </span>
                                         )}
+                                        {v.voucherCategory === 'StandbyDepositApplied' && (
+                                            <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300">
+                                                Deposit Applied{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
+                                            </span>
+                                        )}
                                         {v.notes && <div className="text-xs text-text-muted mt-0.5">{v.notes}</div>}
                                     </td>
                                     <td>

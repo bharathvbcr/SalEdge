@@ -402,6 +402,7 @@ describe('warranty claims across invoice edits and deletion', () => {
         productName: baseWarrantyLog.productName,
         customerName: baseWarrantyLog.customerName,
         customerPhone: baseWarrantyLog.customerPhone,
+        originalTransactionId: baseWarrantyLog.transactionId,
         proRata: { elapsedMonths: 30, totalMonths: 48, basisPrice: 12000, discountPercent: 40, customerPayable: 7200, mode: 'slab' },
     };
     const swap = applyCounterSwapTransition({

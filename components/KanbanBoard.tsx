@@ -13,6 +13,7 @@ interface KanbanBoardProps {
     onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
+    onPrintReceipt: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
 }
 
@@ -23,9 +24,10 @@ const KanbanColumn: React.FC<{
     onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
+    onPrintReceipt: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
     onDrop?: (e: React.DragEvent, status: ServiceJobStatus) => void;
-}> = ({ title, status, jobs, onStatusChange, onSetCharge, onDeliver, onViewDetails, onDrop }) => {
+}> = ({ title, status, jobs, onStatusChange, onSetCharge, onDeliver, onPrintReceipt, onViewDetails, onDrop }) => {
     const [isDragOver, setIsDragOver] = useState(false);
     const canDrop = Boolean(status && onDrop);
 
@@ -66,6 +68,7 @@ const KanbanColumn: React.FC<{
                         onStatusChange={onStatusChange}
                         onSetCharge={onSetCharge}
                         onDeliver={onDeliver}
+                        onPrintReceipt={onPrintReceipt}
                         onViewDetails={onViewDetails}
                     />
                 )) : (
@@ -78,7 +81,7 @@ const KanbanColumn: React.FC<{
     );
 };
 
-export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '', onStatusChange, onSetCharge, onDeliver, onViewDetails }) => {
+export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '', onStatusChange, onSetCharge, onDeliver, onPrintReceipt, onViewDetails }) => {
     
     const handleDrop = (e: React.DragEvent, status: ServiceJobStatus) => {
         const jobId = e.dataTransfer.getData('jobId');
@@ -101,6 +104,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '
                     onStatusChange={onStatusChange}
                     onSetCharge={onSetCharge}
                     onDeliver={onDeliver}
+                    onPrintReceipt={onPrintReceipt}
                     onViewDetails={onViewDetails}
                     onDrop={handleDrop}
                 />
@@ -113,6 +117,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '
                     onStatusChange={onStatusChange}
                     onSetCharge={onSetCharge}
                     onDeliver={onDeliver}
+                    onPrintReceipt={onPrintReceipt}
                     onViewDetails={onViewDetails}
                 />
             )}
