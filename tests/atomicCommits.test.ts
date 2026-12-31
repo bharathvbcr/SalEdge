@@ -278,7 +278,7 @@ describe('DB-layer executeCheckout & SQLite rollback', () => {
 // Live HTTP server concurrency tests
 // ---------------------------------------------------------------------------
 
-const SERVER_PORT = String(3990 + Math.floor(Math.random() * 30));
+const SERVER_PORT = String(4300 + Math.floor(Math.random() * 100));
 const BASE = `http://127.0.0.1:${SERVER_PORT}`;
 const SERVER_DB = path.join(TMP_ROOT, 'server.sqlite');
 const SERVER_LOG = path.join(TMP_ROOT, 'server.log');

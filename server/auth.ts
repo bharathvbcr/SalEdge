@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import fs from 'fs';
-import { getUserByUsername, getUserById, createUser, countUsers, DbUser, updateUserPassword, clearMustChangePasswordFlag } from './db.js';
+import { getUserByUsername, getUserById, createUser, countUsers, DbUser, updateUserPassword, clearMustChangePasswordFlag, appendAuditLog } from './db.js';
 import { hashPassword, verifyPasswordValue, isLegacyBcryptHash } from './passwords.js';
 
 const DEFAULT_DEV_SECRET = 'bsms-dev-secret-change-in-production';
@@ -135,6 +135,19 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
 
 export function adminMiddleware(req: Request, res: Response, next: NextFunction): void {
     if (!req.user || req.user.role !== 'admin') {
+        if (req.user) {
+            try {
+                appendAuditLog({
+                    userId: req.user.userId,
+                    username: req.user.username,
+                    role: req.user.role,
+                    action: 'ADMIN_ROUTE_FORBIDDEN',
+                    entityType: 'Route',
+                    entityId: `${req.method} ${req.originalUrl}`,
+                    details: `Blocked non-admin access to ${req.method} ${req.originalUrl}`,
+                });
+            } catch { /* non-blocking */ }
+        }
         res.status(403).json({ error: 'Admin access required' });
         return;
     }

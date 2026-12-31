@@ -50,6 +50,15 @@ function validateSnapshot(raw: unknown): Record<string, unknown> | null {
     return snapshot;
 }
 
+/** Staff need to know which periods are locked, not the profit figures of the close. */
+function pickLockFields(close: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+        ['id', 'date', 'year', 'month', 'firmId', 'closedAt']
+            .filter(field => close[field] !== undefined)
+            .map(field => [field, close[field]]),
+    );
+}
+
 export function listClosesHandler(req: Request, res: Response): void {
     const periodTypeParam = typeof req.query.periodType === 'string' ? req.query.periodType : undefined;
     const firmIdParam = typeof req.query.firmId === 'string' ? req.query.firmId : undefined;
@@ -59,6 +68,7 @@ export function listClosesHandler(req: Request, res: Response): void {
         return;
     }
 
+    const isAdmin = req.user?.role === 'admin';
     const rows = listPeriodCloses({
         periodType: periodTypeParam as PeriodCloseType | undefined,
         firmId: firmIdParam,
@@ -68,7 +78,8 @@ export function listClosesHandler(req: Request, res: Response): void {
     const monthlyCloses: Record<string, unknown>[] = [];
     const yearlyCloses: Record<string, unknown>[] = [];
     const closes = rows.map(row => {
-        const serialized = serializePeriodCloseRow(row);
+        const full = serializePeriodCloseRow(row);
+        const serialized = isAdmin ? full : pickLockFields(full);
         if (row.period_type === 'daily') dailyCloses.push(serialized);
         else if (row.period_type === 'monthly') monthlyCloses.push(serialized);
         else yearlyCloses.push(serialized);

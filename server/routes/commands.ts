@@ -198,6 +198,21 @@ function executeTransactionalCommand<TExtra extends Record<string, unknown>>(
 // Stock Command Handlers
 // ---------------------------------------------------------------------------
 
+const MAX_STAFF_STOCK_QUANTITY = 10_000;
+const MAX_STAFF_STOCK_DELTA = 500;
+
+/** Staff may correct counts, but not rewrite stock wholesale. */
+function assertStaffStockChange(req: Request, inventory: InventoryItem[], itemId: string, newQuantity: unknown): void {
+    if (req.user?.role === 'admin') return;
+    if (!Number.isInteger(newQuantity) || (newQuantity as number) < 0 || (newQuantity as number) > MAX_STAFF_STOCK_QUANTITY) {
+        throw new DomainValidationError(`Quantity must be an integer between 0 and ${MAX_STAFF_STOCK_QUANTITY}.`);
+    }
+    const current = inventory.find(item => item.id === itemId)?.stock;
+    if (current !== undefined && Math.abs((newQuantity as number) - current) > MAX_STAFF_STOCK_DELTA) {
+        throw new DomainValidationError(`Stock cannot change by more than ${MAX_STAFF_STOCK_DELTA} units in a single operation.`);
+    }
+}
+
 export function addStockCommandHandler(req: Request, res: Response): void {
     const body = req.body as {
         item?: Omit<InventoryItem, 'id'>;
@@ -235,6 +250,8 @@ export function updateStockQuantityCommandHandler(req: Request, res: Response): 
         const inventoryLogs = readCollection<InventoryLog[]>('inventoryLogs', []).value;
         const productTypes = readCollection<ProductType[]>('productTypes', []).value;
 
+        const current = inventory.find(i => i.id === body.inventoryItemId)?.stock ?? 0;
+        assertStaffStockChange(req, inventory, body.inventoryItemId ?? '', current + (body.quantityToAdd as number));
         const result = applyUpdateStockQuantity(
             { inventory, inventoryLogs, productTypes },
             body.inventoryItemId ?? '',
@@ -249,6 +266,12 @@ export function updateStockQuantityCommandHandler(req: Request, res: Response): 
                 inventoryLogs: result.inventoryLogs,
             },
             extra: { changed: true },
+            audit: {
+                action: 'OPS_STOCK_ADJUST',
+                entityType: 'Inventory',
+                entityId: body.inventoryItemId ?? '',
+                details: `Stock changed by ${body.quantityToAdd}`,
+            },
         };
     });
 }
@@ -267,16 +290,28 @@ export function adjustStockCommandHandler(req: Request, res: Response): void {
         const inventoryLogs = readCollection<InventoryLog[]>('inventoryLogs', []).value;
         const productTypes = readCollection<ProductType[]>('productTypes', []).value;
 
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+        assertStaffStockChange(req, inventory, body.inventoryItemId ?? '', body.newQuantity);
+        if (!reason && req.user?.role !== 'admin') {
+            throw new DomainValidationError('Adjustment reason is required.');
+        }
+        const previousStock = inventory.find(i => i.id === body.inventoryItemId)?.stock;
         const result = applyAdjustStock(
             { inventory, inventoryLogs, productTypes },
             body.inventoryItemId ?? '',
             body.newQuantity as number,
-            typeof body.reason === 'string' ? body.reason : '',
+            reason,
         );
         return {
             mutated: {
                 inventory: result.inventory,
                 inventoryLogs: result.inventoryLogs,
+            },
+            audit: {
+                action: 'OPS_STOCK_ADJUST',
+                entityType: 'Inventory',
+                entityId: body.inventoryItemId ?? '',
+                details: `${previousStock} -> ${body.newQuantity} (${reason})`,
             },
         };
     });
@@ -294,6 +329,9 @@ export function performStockTakeCommandHandler(req: Request, res: Response): voi
         const inventoryLogs = readCollection<InventoryLog[]>('inventoryLogs', []).value;
         const productTypes = readCollection<ProductType[]>('productTypes', []).value;
 
+        for (const adj of Array.isArray(body.adjustments) ? body.adjustments : []) {
+            assertStaffStockChange(req, inventory, adj?.inventoryItemId, adj?.countedQty);
+        }
         const result = applyStockTake(
             { inventory, inventoryLogs, productTypes },
             body.adjustments as StockTakeAdjustment[],
@@ -313,6 +351,12 @@ export function performStockTakeCommandHandler(req: Request, res: Response): voi
                 changed: true,
                 adjustedCount: result.adjustedCount,
                 sessionId: result.sessionId,
+            },
+            audit: {
+                action: 'OPS_STOCK_TAKE',
+                entityType: 'Inventory',
+                entityId: result.sessionId,
+                details: `Adjusted ${result.adjustedCount} inventory item(s)`,
             },
         };
     });

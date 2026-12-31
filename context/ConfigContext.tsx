@@ -3,6 +3,7 @@ import useApiStorage from '../hooks/useApiStorage.tsx';
 import { AppConfig, Firm, AppPreferences } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { getDefaultInvoiceNumbering, mergeInvoiceNumbering } from '../utils/invoiceNumbering.ts';
+import { useAuth } from './AuthContext.tsx';
 
 const DEFAULT_TIER_DISCOUNTS = {
     silver: 0,
@@ -106,11 +107,17 @@ interface ConfigContextType {
 const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 
 export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const [config, setConfig, configLoading] = useApiStorage<AppConfig>('config', INITIAL_CONFIG);
+    const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const [config, setConfig, configLoading] = useApiStorage<AppConfig>(
+        'config',
+        INITIAL_CONFIG,
+        { disableAutoPut: !isAdmin },
+    );
 
     // Repair corrupted/partial config persisted to the database (e.g. empty firms array).
     useEffect(() => {
-        if (configLoading || config.firms.length > 0) return;
+        if (!isAdmin || configLoading || config.firms.length > 0) return;
         setConfig(prev => ({
             ...INITIAL_CONFIG,
             ...prev,
@@ -120,7 +127,7 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                 ...prev.preferences,
             },
         }));
-    }, [configLoading, config.firms.length, setConfig]);
+    }, [isAdmin, configLoading, config.firms.length, setConfig]);
 
     // Merge with defaults in case of new fields added to existing structure (Schema Migration strategy).
     // Memoized so parent re-renders (e.g. auth activity ticks) do not recreate preferences and

@@ -18,7 +18,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-const PORT = String(3995 + Math.floor(Math.random() * 40));
+const PORT = String(4700 + Math.floor(Math.random() * 100));
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-salequeue-'));
 const SERVER_LOG = `${TMP_ROOT}/server.log`;

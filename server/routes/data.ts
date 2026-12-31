@@ -20,6 +20,7 @@ import {
 import { appendAuditLog } from './audit.js';
 import type { EntityPatchOp, PatchDataOptions } from '../../utils/dataPatchTypes.js';
 import { broadcastDataReset, broadcastDataVersions, broadcastPeriodCloses } from './events.js';
+import { STAFF_READABLE_KEYS, sanitizeConfigForStaff } from '../staffAccess.js';
 import { PeriodLockedError, assertPeriodOpen, periodLockedBody } from '../services/periodLocks.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 import { mergeInvoiceNumbering, validateInvoiceNumberingSettings } from '../../utils/invoiceNumbering.js';
@@ -66,10 +67,27 @@ function isAllowedTransactionPatch(op: EntityPatchOp): boolean {
         && Object.keys(op.value).every(field => PATCHABLE_TRANSACTION_FIELDS.has(field));
 }
 
-export function getAllDataHandler(_req: Request, res: Response): void {
+export function getAllDataHandler(req: Request, res: Response): void {
     // Bulk boot payload: collections plus their OCC versions under a reserved
     // key (imports whitelist ALLOWED_KEYS, so __versions is never persisted).
-    res.json({ ...getAllData(), __versions: getAllDataVersions() });
+    const allData = getAllData();
+    const allVersions = getAllDataVersions();
+
+    if (req.user?.role === 'admin') {
+        res.json({ ...allData, __versions: allVersions });
+        return;
+    }
+
+    const filteredData: Record<string, unknown> = {};
+    const filteredVersions: Record<string, number> = {};
+    for (const [key, value] of Object.entries(allData)) {
+        if (!STAFF_READABLE_KEYS.has(key)) continue;
+        filteredData[key] = key === 'config' ? sanitizeConfigForStaff(value) : value;
+        if (key in allVersions) {
+            filteredVersions[key] = allVersions[key];
+        }
+    }
+    res.json({ ...filteredData, __versions: filteredVersions });
 }
 
 export function getDataHandler(req: Request, res: Response): void {
@@ -78,12 +96,19 @@ export function getDataHandler(req: Request, res: Response): void {
         res.status(400).json({ error: 'Invalid data key' });
         return;
     }
+    if (req.user?.role !== 'admin' && !STAFF_READABLE_KEYS.has(key)) {
+        res.status(403).json({ error: 'Admin access required' });
+        return;
+    }
     const envelope = getData(key);
     if (!envelope) {
         res.status(404).json({ error: 'Key not found' });
         return;
     }
-    res.json({ data: envelope.value, version: envelope.version });
+    const data = req.user?.role !== 'admin' && key === 'config'
+        ? sanitizeConfigForStaff(envelope.value)
+        : envelope.value;
+    res.json({ data, version: envelope.version });
 }
 
 export function putDataHandler(req: Request, res: Response): void {

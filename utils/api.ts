@@ -11,13 +11,18 @@ import type {
     AiChatResult,
     AiInsightsResult,
     AiSettings,
+    AppNotification,
+    CustomerProfile,
     DailyClose,
+    HeldBill,
     InventoryItem,
     MonthlyBreakdownRow,
     MonthlyClose,
     PeriodSummarySnapshot,
     Purchase,
     PurchaseExtractionResult,
+    ScrapItem,
+    ServiceJob,
     StockTakeAdjustment,
     Transaction,
     YearlyClose,
@@ -414,6 +419,128 @@ export const api = {
             method: 'POST',
             body: JSON.stringify({ transaction }),
             timeoutMs: UPLOAD_TIMEOUT_MS,
+        });
+    },
+
+    // Entity-scoped writes for collections staff may not overwrite as a whole
+    opsCreateServiceJob(job: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'> & { id?: string }): Promise<{
+        serviceJob: ServiceJob;
+        collections: { serviceJobs?: ServiceJob[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/service-jobs', {
+            method: 'POST',
+            body: JSON.stringify(job),
+        });
+    },
+
+    opsUpdateServiceJob(job: ServiceJob): Promise<{
+        serviceJob: ServiceJob;
+        collections: { serviceJobs?: ServiceJob[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/service-jobs/${encodeURIComponent(job.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(job),
+        });
+    },
+
+    opsCreateScrap(item: Omit<ScrapItem, 'id'> & { id?: string }): Promise<{
+        scrapItem: ScrapItem;
+        collections: { scrapInventory?: ScrapItem[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/scrap', {
+            method: 'POST',
+            body: JSON.stringify(item),
+        });
+    },
+
+    opsUpdateScrap(id: string, status: ScrapItem['status']): Promise<{
+        scrapItem: ScrapItem;
+        collections: { scrapInventory?: ScrapItem[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/scrap/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status }),
+        });
+    },
+
+    opsUpsertCustomerProfile(profile: CustomerProfile): Promise<{
+        customerProfile: CustomerProfile;
+        collections: { customerProfiles?: CustomerProfile[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/customers/${encodeURIComponent(profile.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(profile),
+        });
+    },
+
+    opsMarkNotificationRead(id: string): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/notifications/${encodeURIComponent(id)}/read`, {
+            method: 'PATCH',
+        });
+    },
+
+    opsMarkAllNotificationsRead(): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/notifications/mark-all-read', {
+            method: 'POST',
+        });
+    },
+
+    opsDismissNotification(id: string): Promise<{
+        collections: { appNotifications?: AppNotification[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/notifications/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    opsUpsertHeldBill(bill: HeldBill): Promise<{
+        heldBill: HeldBill;
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/held-bills/${encodeURIComponent(bill.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(bill),
+        });
+    },
+
+    opsDeleteHeldBill(id: string): Promise<{
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request(`/api/ops/held-bills/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+        });
+    },
+
+    opsPruneHeldBills(): Promise<{
+        removedCount: number;
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/held-bills/prune', {
+            method: 'POST',
+        });
+    },
+
+    opsClearHeldBills(): Promise<{
+        collections: { heldBills?: HeldBill[] };
+        versions: Record<string, number>;
+    }> {
+        return request('/api/ops/held-bills', {
+            method: 'DELETE',
         });
     },
 

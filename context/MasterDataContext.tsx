@@ -4,6 +4,8 @@ import useApiStorage from '../hooks/useApiStorage.tsx';
 import { ProductType, Supplier, CustomerProfile } from '../types.ts';
 import { INITIAL_PRODUCT_TYPES } from '../constants.ts';
 import { useToast } from './ToastContext.tsx';
+import { useAuth } from './AuthContext.tsx';
+import { api } from '../utils/api.ts';
 
 interface MasterDataContextType {
     isLoading: boolean;
@@ -24,9 +26,23 @@ const MasterDataContext = createContext<MasterDataContextType | undefined>(undef
 
 export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { addToast } = useToast();
-    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>('productTypes', INITIAL_PRODUCT_TYPES);
-    const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>('suppliers', []);
-    const [customerProfiles, setCustomerProfiles, cpLoading] = useApiStorage<CustomerProfile[]>('customerProfiles', []);
+    const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const [productTypes, setProductTypes, ptLoading] = useApiStorage<ProductType[]>(
+        'productTypes',
+        INITIAL_PRODUCT_TYPES,
+        { disableAutoPut: !isAdmin },
+    );
+    const [suppliers, setSuppliers, supLoading] = useApiStorage<Supplier[]>(
+        'suppliers',
+        [],
+        { disableAutoPut: !isAdmin, skipRemote: !isAdmin },
+    );
+    const [customerProfiles, setCustomerProfiles, cpLoading, cpHandle] = useApiStorage<CustomerProfile[]>(
+        'customerProfiles',
+        [],
+        { disableAutoPut: !isAdmin },
+    );
 
     const isLoading = ptLoading || supLoading || cpLoading;
 
@@ -40,8 +56,24 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
             }
             return [...prev, profile];
         });
+
+        if (!isAdmin) {
+            void api.opsUpsertCustomerProfile(profile)
+                .then(res => {
+                    if (res.collections.customerProfiles && res.versions.customerProfiles !== undefined) {
+                        cpHandle.adoptServerValue(res.collections.customerProfiles, res.versions.customerProfiles, { broadcast: true });
+                    }
+                    addToast('Customer profile saved!', 'success');
+                })
+                .catch(err => {
+                    addToast(err instanceof Error ? err.message : 'Failed to save customer profile.', 'error');
+                    void cpHandle.reload();
+                });
+            return;
+        }
+
         addToast('Customer profile saved!', 'success');
-    }, [setCustomerProfiles, addToast]);
+    }, [isAdmin, setCustomerProfiles, cpHandle, addToast]);
 
     const getCustomerProfile = useCallback((id: string) => customerProfiles.find(p => p.id === id), [customerProfiles]);
 

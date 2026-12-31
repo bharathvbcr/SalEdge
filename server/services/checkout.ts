@@ -444,6 +444,13 @@ function checkoutInTransaction(
             }
         }
     }
+    if (actor.role !== 'admin') {
+        // Only admins may generate e-invoices, so staff cannot supply their results.
+        for (const field of COMPLIANCE_FIELDS) {
+            if (existing?.[field] === undefined) delete draft[field];
+            else Object.assign(draft, { [field]: existing[field] });
+        }
+    }
     if (isConversion && source.invoiceNumber) draft.quotationNumber = source.invoiceNumber;
     if (draft.type === 'Return' && !draft.originalInvoiceNumber) {
         const original = transactions.find(t => t.id === draft.originalTransactionId);

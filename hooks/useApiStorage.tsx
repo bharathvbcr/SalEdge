@@ -107,16 +107,31 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
+export interface UseApiStorageOptions {
+    /** Disable automatic debounced PUT /api/data/:key on state changes (e.g. staff /api/ops/* writes or read-only keys). */
+    disableAutoPut?: boolean;
+    /** Skip remote hydration/focus GET /api/data/:key fetches (e.g. admin-only collections under staff sessions). */
+    skipRemote?: boolean;
+}
+
 export interface ApiStorageHandle<T> {
     getVersion: () => number | undefined;
     adoptServerValue: (data: T, version: number, options?: { broadcast?: boolean }) => void;
+    /** Discard local changes and take the server's current value. */
+    reload: () => Promise<void>;
 }
 
-function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean, ApiStorageHandle<T>] {
+function useApiStorage<T>(
+    key: string,
+    initialValue: T,
+    options?: UseApiStorageOptions,
+): [T, Dispatch<SetStateAction<T>>, boolean, ApiStorageHandle<T>] {
+    const disableAutoPut = options?.disableAutoPut ?? false;
+    const skipRemote = options?.skipRemote ?? false;
     const [storedValue, setStoredValue] = useState<T>(initialValue);
     const storedValueRef = useRef<T>(storedValue);
     storedValueRef.current = storedValue;
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading, setIsLoading] = useState(!skipRemote);
     const isReady = useRef(false);
     const skipNextSave = useRef(true);
     const suppressNextSave = useRef(false);
@@ -188,6 +203,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     }, [key, adoptServerValue]);
 
     const attemptSave = useCallback((value: T): Promise<boolean> => {
+        if (disableAutoPut) return Promise.resolve(true);
         writingRef.current = true;
         return api.putData(key, value, versionRef.current)
             .then(result => {
@@ -220,9 +236,14 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                     void handleLocked(err);
                     return true; // period locked; stop retrying and resync from server
                 }
+                if (err instanceof ApiError && err.status === 403) {
+                    pendingValueRef.current.hasPending = false;
+                    globalSaveErrorHandler?.(err.message || 'Permission denied.', key);
+                    return true; // permission error won't succeed on retry
+                }
                 throw err;
             });
-    }, [key, handleConflict, handleLocked]);
+    }, [key, handleConflict, handleLocked, disableAutoPut]);
 
     const scheduleRetry = useCallback((value: T) => {
         const attempt = attemptRef.current;
@@ -265,6 +286,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     flushPendingRef.current = flushPending;
 
     const persist = useCallback((value: T) => {
+        if (disableAutoPut) return;
         clearTimers();
         attemptRef.current = 0;
         pendingValueRef.current = { hasPending: true, value };
@@ -277,12 +299,19 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             saveTimerRef.current = null;
             flushPending();
         }, 400);
-    }, [flushPending, clearTimers]);
+    }, [flushPending, clearTimers, disableAutoPut]);
 
     // -----------------------------------------------------------------------
     // Load: single shared bulk hydration request seeds value + OCC version.
     // -----------------------------------------------------------------------
     useEffect(() => {
+        if (skipRemote) {
+            isReady.current = true;
+            setIsLoading(false);
+            markHydrationRecovered(key);
+            return;
+        }
+
         let cancelled = false;
         isReady.current = false;
         skipNextSave.current = true;
@@ -313,7 +342,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return () => {
             cancelled = true;
         };
-    }, [key]);
+    }, [key, skipRemote]);
 
     useEffect(() => {
         if (!isReady.current) return;
@@ -326,15 +355,16 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             skipNextSave.current = false;
             return;
         }
+        if (disableAutoPut) return;
         persist(storedValue);
-    }, [key, storedValue, persist]);
+    }, [key, storedValue, persist, disableAutoPut]);
 
     // -----------------------------------------------------------------------
     // Freshness: refetch when the window regains focus (multi-device) and
     // whenever another tab broadcasts a newer version (cross-tab).
     // -----------------------------------------------------------------------
     const refreshIfStale = useCallback(async () => {
-        if (!isReady.current || writingRef.current || saveTimerRef.current || retryTimerRef.current || pendingValueRef.current.hasPending) return;
+        if (skipRemote || !isReady.current || writingRef.current || saveTimerRef.current || retryTimerRef.current || pendingValueRef.current.hasPending) return;
         try {
             const fresh = await api.refetchData<T>(key);
             if (fresh && versionRef.current !== undefined && fresh.version > versionRef.current) {
@@ -344,9 +374,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             }
             if (fresh) markHydrationRecovered(key);
         } catch { /* offline — local state stays */ }
-    }, [key, adoptServerValue]);
+    }, [key, adoptServerValue, skipRemote]);
 
     useEffect(() => {
+        if (skipRemote) return;
         const onFocus = () => void refreshIfStale();
         window.addEventListener('focus', onFocus);
         document.addEventListener('visibilitychange', onFocus);
@@ -379,17 +410,25 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             unsubscribe?.();
             unsubscribeSse();
         };
-    }, [refreshIfStale, key]);
+    }, [refreshIfStale, key, skipRemote]);
 
     // Invalidate the boot cache so post-login reloads see fresh data.
     useEffect(() => {
         return () => api.invalidateHydration();
     }, []);
 
+    const reload = useCallback(async () => {
+        try {
+            const fresh = await api.refetchData<T>(key);
+            if (fresh) adoptServerValue(fresh.data, fresh.version);
+        } catch { /* offline — the next refresh resyncs */ }
+    }, [key, adoptServerValue]);
+
     const handle = useMemo<ApiStorageHandle<T>>(() => ({
         getVersion: () => versionRef.current,
         adoptServerValue,
-    }), [adoptServerValue]);
+        reload,
+    }), [adoptServerValue, reload]);
 
     return [storedValue, setStoredValue, isLoading, handle];
 }

@@ -4,6 +4,7 @@ import { api, ApiError } from '../utils/api.ts';
 import { AppNotification } from '../types.ts';
 import { useAppData } from './AppDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
+import { useAuth } from './AuthContext.tsx';
 import { computeReminderSyncKey } from '../utils/domainCommands.ts';
 
 interface NotificationContextType {
@@ -19,8 +20,10 @@ const NotificationContext = createContext<NotificationContextType | undefined>(u
 export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { transactions, purchases, isLoading: appDataLoading } = useAppData();
     const { config } = useConfig();
-    const [notifications, setNotifications, notifLoading, notifHandle] = useApiStorage<AppNotification[]>('appNotifications', []);
-    const [lastSyncKey, , syncKeyLoading, syncKeyHandle] = useApiStorage<string>('notificationSyncKey', '');
+    const { userRole } = useAuth();
+    const isAdmin = userRole === 'admin';
+    const [notifications, setNotifications, notifLoading, notifHandle] = useApiStorage<AppNotification[]>('appNotifications', [], { disableAutoPut: !isAdmin });
+    const [lastSyncKey, , syncKeyLoading, syncKeyHandle] = useApiStorage<string>('notificationSyncKey', '', { disableAutoPut: !isAdmin });
     const syncInFlightRef = useRef(false);
 
     const adoptSyncResult = useCallback((
@@ -86,17 +89,28 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
     const unreadCount = useMemo(() => notifications.filter(n => !n.read).length, [notifications]);
 
+    /** Admin edits are saved by useApiStorage; staff send the single change instead. */
+    const sendStaffChange = useCallback((send: () => ReturnType<typeof api.opsMarkAllNotificationsRead>) => {
+        if (isAdmin) return;
+        send()
+            .then(res => adoptSyncResult(res.collections, res.versions, true))
+            .catch(() => { void notifHandle.reload(); });
+    }, [isAdmin, adoptSyncResult, notifHandle]);
+
     const markAsRead = useCallback((id: string) => {
         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-    }, []);
+        sendStaffChange(() => api.opsMarkNotificationRead(id));
+    }, [setNotifications, sendStaffChange]);
 
     const markAllRead = useCallback(() => {
         setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-    }, []);
+        sendStaffChange(() => api.opsMarkAllNotificationsRead());
+    }, [setNotifications, sendStaffChange]);
 
     const dismissNotification = useCallback((id: string) => {
         setNotifications(prev => prev.filter(n => n.id !== id));
-    }, []);
+        sendStaffChange(() => api.opsDismissNotification(id));
+    }, [setNotifications, sendStaffChange]);
 
     // Memoized so provider re-renders (e.g. reminder syncs) do not recreate
     // the value identity for every consumer.

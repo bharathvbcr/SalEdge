@@ -44,6 +44,7 @@ import { listClosesHandler, upsertCloseHandler, reopenCloseHandler } from './rou
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
 import { checkoutHandler } from './routes/checkout.js';
+import { opsRouter } from './routes/ops.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
 import {
     extractPurchaseInvoiceHandler,
@@ -185,14 +186,16 @@ app.patch('/api/users/:id', authMiddleware, adminMiddleware, updateUserHandler);
 app.get('/api/data', authMiddleware, getAllDataHandler);
 app.get('/api/data/events', authMiddleware, dataEventsHandler);
 app.get('/api/data/:key', authMiddleware, getDataHandler);
-app.put('/api/data/:key', authMiddleware, putDataHandler);
-app.patch('/api/data/:key', authMiddleware, patchDataHandler);
+app.put('/api/data/:key', authMiddleware, adminMiddleware, putDataHandler);
+app.patch('/api/data/:key', authMiddleware, adminMiddleware, patchDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
 
+// Entity-scoped writes available to staff
+app.use('/api/ops', authMiddleware, opsRouter);
 
 // Transactional domain command endpoints (single SQLite transaction per workflow)
-app.post('/api/commands/stock/add', authMiddleware, addStockCommandHandler);
+app.post('/api/commands/stock/add', authMiddleware, adminMiddleware, addStockCommandHandler);
 app.post('/api/commands/stock/update-quantity', authMiddleware, updateStockQuantityCommandHandler);
 app.post('/api/commands/stock/adjust', authMiddleware, adjustStockCommandHandler);
 app.post('/api/commands/stock/stock-take', authMiddleware, performStockTakeCommandHandler);
@@ -224,8 +227,8 @@ app.delete('/api/closes/:id', authMiddleware, adminMiddleware, reopenCloseHandle
 app.get('/api/secrets', authMiddleware, adminMiddleware, listSecretsHandler);
 app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler);
 
-app.post('/api/einvoice/generate', authMiddleware, generateEInvoiceHandler);
-app.post('/api/einvoice/ewaybill', authMiddleware, generateEWayBillHandler);
+app.post('/api/einvoice/generate', authMiddleware, adminMiddleware, generateEInvoiceHandler);
+app.post('/api/einvoice/ewaybill', authMiddleware, adminMiddleware, generateEWayBillHandler);
 
 app.post('/api/backup', authMiddleware, adminMiddleware, createBackupHandler);
 app.get('/api/backup', authMiddleware, adminMiddleware, listBackupsHandler);

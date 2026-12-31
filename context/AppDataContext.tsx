@@ -89,21 +89,25 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const { config } = useConfig();
     const { userRole } = useAuth();
 
-    const [inventory, setInventory, invLoading, inventoryHandle] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
-    const [scrapInventory, setScrapInventory, scrapLoading, scrapHandle] = useApiStorage<ScrapItem[]>('scrapInventory', []);
-    const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS);
-    const [transactions, setTransactions, txLoading, transactionsHandle] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
-    const [warrantyLogs, , wtyLoading, warrantyHandle] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
-    const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', INITIAL_EXPENSES);
-    const [inventoryLogs, , logsLoading, inventoryLogsHandle] = useApiStorage<InventoryLog[]>('inventoryLogs', []);
-    const [purchases, , purLoading, purchasesHandle] = useApiStorage<Purchase[]>('purchases', []);
-    const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', []);
-    const [paymentVouchers, setPaymentVouchers, vchLoading] = useApiStorage<PaymentVoucher[]>('paymentVouchers', []);
+    const isAdmin = userRole === 'admin';
+    const staffOpts = useMemo(() => ({ disableAutoPut: !isAdmin }), [isAdmin]);
+    const adminOnlyOpts = useMemo(() => ({ disableAutoPut: !isAdmin, skipRemote: !isAdmin }), [isAdmin]);
+
+    const [inventory, setInventory, invLoading, inventoryHandle] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY), staffOpts);
+    const [scrapInventory, setScrapInventory, scrapLoading, scrapHandle] = useApiStorage<ScrapItem[]>('scrapInventory', [], staffOpts);
+    const [serviceJobs, setServiceJobs, jobsLoading, serviceJobsHandle] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS, staffOpts);
+    const [transactions, setTransactions, txLoading, transactionsHandle] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })), staffOpts);
+    const [warrantyLogs, , wtyLoading, warrantyHandle] = useApiStorage<WarrantyLog[]>('warrantyLogs', [], staffOpts);
+    const [expenses, setExpenses, expLoading] = useApiStorage<Expense[]>('expenses', isAdmin ? INITIAL_EXPENSES : [], adminOnlyOpts);
+    const [inventoryLogs, , logsLoading, inventoryLogsHandle] = useApiStorage<InventoryLog[]>('inventoryLogs', [], staffOpts);
+    const [purchases, , purLoading, purchasesHandle] = useApiStorage<Purchase[]>('purchases', [], adminOnlyOpts);
+    const [purchaseInvoiceQueue, setPurchaseInvoiceQueue, piqLoading] = useApiStorage<PurchaseInvoiceUpload[]>('purchaseInvoiceQueue', [], adminOnlyOpts);
+    const [paymentVouchers, setPaymentVouchers, vchLoading] = useApiStorage<PaymentVoucher[]>('paymentVouchers', [], adminOnlyOpts);
     const [dailyCloses, setDailyCloses] = useState<DailyClose[]>([]);
     const [monthlyCloses, setMonthlyCloses] = useState<MonthlyClose[]>([]);
     const [yearlyCloses, setYearlyCloses] = useState<YearlyClose[]>([]);
     const [closesLoading, setClosesLoading] = useState(true);
-    const [heldBills, setHeldBills, heldBillsLoading] = useApiStorage<HeldBill[]>('heldBills', loadLocalHeldBills());
+    const [heldBills, setHeldBills, heldBillsLoading, heldBillsHandle] = useApiStorage<HeldBill[]>('heldBills', loadLocalHeldBills(), staffOpts);
 
     const refreshCloses = useCallback(async () => {
         try {
@@ -171,23 +175,13 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return true;
     }, [dailyCloses, monthlyCloses, yearlyCloses, addToast]);
 
-    // Mirror held bills to localStorage for offline resilience and prune expired drafts on load.
-    useEffect(() => {
-        if (heldBillsLoading) return;
-        const pruned = pruneExpiredHeldBills(heldBills);
-        saveLocalHeldBills(pruned);
-        if (pruned.length !== heldBills.length) {
-            setHeldBills(pruned);
-        }
-    }, [heldBills, heldBillsLoading, setHeldBills]);
-
     // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes,
     // followed by one-time idempotent backfill of per-line GST breakdowns on
     // legacy transactions (never mutating stored `total` or `taxAmount`).
     // Records inside a closed period are immutable, so they are left as stored:
     // including one would make the server reject the whole write.
     useEffect(() => {
-        if (txLoading || closesLoading) return;
+        if (!isAdmin || txLoading || closesLoading) return;
         setTransactions(prev => {
             const isLocked = (t: Transaction) =>
                 findClientPeriodLock(t.date, t.firmId, { dailyCloses, monthlyCloses, yearlyCloses }) !== null;
@@ -204,14 +198,15 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         });
         // Functional update keeps this self-healing and strictly idempotent.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [txLoading, closesLoading, setTransactions, productTypes, config.firms]);
+    }, [isAdmin, txLoading, closesLoading, setTransactions, productTypes, config.firms]);
 
     useEffect(() => {
+        if (!isAdmin) return;
         const needsSharedFirm = inventory.some(item => item.firmId !== SHARED_INVENTORY_FIRM_ID);
         if (needsSharedFirm) {
             setInventory(prev => normalizeInventoryFirmIds(prev));
         }
-    }, []);
+    }, [isAdmin]);
 
     /** Adopt collections returned by a committed (or rejected) server command. */
     const adoptCommandCollections = useCallback((
@@ -231,7 +226,45 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         adopt('warrantyLogs', warrantyHandle);
         adopt('scrapInventory', scrapHandle);
         adopt('purchases', purchasesHandle);
-    }, [inventoryHandle, inventoryLogsHandle, transactionsHandle, warrantyHandle, scrapHandle, purchasesHandle]);
+        adopt('serviceJobs', serviceJobsHandle);
+        adopt('heldBills', heldBillsHandle);
+    }, [inventoryHandle, inventoryLogsHandle, transactionsHandle, warrantyHandle, scrapHandle, purchasesHandle, serviceJobsHandle, heldBillsHandle]);
+
+    /**
+     * Staff may not overwrite whole collections, so their local change is sent
+     * as a single operation. Admin edits are saved by useApiStorage instead.
+     */
+    const sendStaffChange = useCallback((
+        send: () => Promise<{ collections: Record<string, unknown>; versions: Record<string, number> }>,
+        handle: { reload: () => Promise<void> },
+        failureMessage: string,
+        successMessage?: string,
+    ) => {
+        if (isAdmin) {
+            if (successMessage) addToast(successMessage, 'success');
+            return;
+        }
+        send()
+            .then(res => {
+                adoptCommandCollections(res.collections, res.versions, true);
+                if (successMessage) addToast(successMessage, 'success');
+            })
+            .catch(err => {
+                addToast(err instanceof Error ? err.message : failureMessage, 'error');
+                void handle.reload();
+            });
+    }, [isAdmin, adoptCommandCollections, addToast]);
+
+    // Mirror held bills to localStorage for offline resilience and prune expired drafts on load.
+    useEffect(() => {
+        if (heldBillsLoading) return;
+        const pruned = pruneExpiredHeldBills(heldBills);
+        saveLocalHeldBills(pruned);
+        if (pruned.length !== heldBills.length) {
+            setHeldBills(pruned);
+            sendStaffChange(() => api.opsPruneHeldBills(), heldBillsHandle, 'Failed to sync held bills.');
+        }
+    }, [heldBills, heldBillsLoading, setHeldBills, sendStaffChange, heldBillsHandle]);
 
     const adoptAuditEntry = useCallback((entry: AuditLogEntry | undefined) => {
         if (!entry) return;
@@ -408,11 +441,13 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const addScrapItem = useCallback((item: Omit<ScrapItem, 'id'>) => {
         const newItem: ScrapItem = { ...item, id: `SCRAP${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
         setScrapInventory(prev => [...prev, newItem]);
-    }, [setScrapInventory]);
+        sendStaffChange(() => api.opsCreateScrap(newItem), scrapHandle, 'Failed to save scrap item.');
+    }, [setScrapInventory, sendStaffChange, scrapHandle]);
 
     const markScrapSold = useCallback((id: string) => {
         setScrapInventory(prev => prev.map(item => item.id === id ? { ...item, status: 'Sold' } : item));
-    }, [setScrapInventory]);
+        sendStaffChange(() => api.opsUpdateScrap(id, 'Sold'), scrapHandle, 'Failed to update scrap status.');
+    }, [setScrapInventory, sendStaffChange, scrapHandle]);
 
     const addServiceJob = useCallback((newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => {
         const job: ServiceJob = {
@@ -421,13 +456,13 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             receivedDate: new Date().toISOString(),
         };
         setServiceJobs(prev => [job, ...prev]);
-        addToast('New service job added!', 'success');
-    }, [setServiceJobs, addToast]);
+        sendStaffChange(() => api.opsCreateServiceJob(job), serviceJobsHandle, 'Failed to create service job.', 'New service job added!');
+    }, [setServiceJobs, sendStaffChange, serviceJobsHandle]);
 
     const updateServiceJob = useCallback((updatedJob: ServiceJob) => {
         setServiceJobs(prev => prev.map(job => (job.id === updatedJob.id ? updatedJob : job)));
-        addToast(`Job ${updatedJob.id} updated!`, 'info');
-    }, [setServiceJobs, addToast]);
+        sendStaffChange(() => api.opsUpdateServiceJob(updatedJob), serviceJobsHandle, 'Failed to update service job.', `Job ${updatedJob.id} updated!`);
+    }, [setServiceJobs, sendStaffChange, serviceJobsHandle]);
 
     // A response can be lost after the server already recorded the bill, so the
     // same bill submitted again must reuse the id of the unanswered attempt.
@@ -493,7 +528,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return checkTransactionDeleteReversal(transaction, inventory);
     }, [transactions, inventory]);
 
-    const deleteTransaction = useCallback(async (transactionId: string, _userRole: UserRole, skipConfirm = false): Promise<boolean> => {
+    const deleteTransaction = useCallback(async (transactionId: string, role: UserRole, skipConfirm = false): Promise<boolean> => {
+        if (!isAdmin || role !== 'admin') {
+            addToast('Only administrators can delete transactions.', 'error');
+            return false;
+        }
         const transaction = transactions.find(t => t.id === transactionId);
         if (!transaction) {
             addToast('Transaction not found.', 'error');
@@ -509,7 +548,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (!result) return false;
         addToast('Transaction deleted.', 'warning');
         return true;
-    }, [transactions, runCommand, addToast]);
+    }, [isAdmin, transactions, runCommand, addToast]);
 
     const updateTransactionCompliance = useCallback(async (transactionId: string, updates: Partial<Transaction>): Promise<boolean> => {
         const existing = transactions.find(t => t.id === transactionId);
@@ -802,9 +841,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             saveLocalHeldBills(next);
             return next;
         });
+        sendStaffChange(() => api.opsUpsertHeldBill(held), heldBillsHandle, 'Failed to sync held bill.');
         addToast(`Bill parked for ${held.label}.`, 'info');
         return held;
-    }, [setHeldBills, userRole, addToast]);
+    }, [setHeldBills, userRole, addToast, sendStaffChange, heldBillsHandle]);
 
     const removeHeldBill = useCallback((id: string) => {
         setHeldBills(prev => {
@@ -812,7 +852,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             saveLocalHeldBills(next);
             return next;
         });
-    }, [setHeldBills]);
+        sendStaffChange(() => api.opsDeleteHeldBill(id), heldBillsHandle, 'Failed to remove held bill.');
+    }, [setHeldBills, sendStaffChange, heldBillsHandle]);
 
     const clearExpiredHeldBills = useCallback((): number => {
         const now = new Date();
@@ -823,15 +864,17 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             saveLocalHeldBills(next);
             return next;
         });
+        sendStaffChange(() => api.opsPruneHeldBills(), heldBillsHandle, 'Failed to sync held bills.');
         addToast(`Cleared ${expiredCount} expired held bill${expiredCount === 1 ? '' : 's'}.`, 'info');
         return expiredCount;
-    }, [heldBills, setHeldBills, addToast]);
+    }, [heldBills, setHeldBills, addToast, sendStaffChange, heldBillsHandle]);
 
     const clearAllHeldBills = useCallback(() => {
         setHeldBills([]);
         saveLocalHeldBills([]);
+        sendStaffChange(() => api.opsClearHeldBills(), heldBillsHandle, 'Failed to clear held bills.');
         addToast('All held bills cleared.', 'warning');
-    }, [setHeldBills, addToast]);
+    }, [setHeldBills, addToast, sendStaffChange, heldBillsHandle]);
 
     // Memoized context value: transient toasts or unrelated mutations no
     // longer recreate ~40 functions and re-render every consumer in the tree.

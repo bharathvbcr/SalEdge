@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { BrandMark } from './BrandMark.tsx';
 import { Page, InventoryItem, ProductType, WarrantyLog } from '../types.ts';
 import { useAppData } from '../context/AppDataContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
@@ -279,6 +280,9 @@ const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> 
 };
 
 export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavigate }) => {
+    const { userRole } = useAuth();
+    // Stock-in, vendor bills and price edits write admin-only data.
+    const isAdmin = userRole === 'admin';
     const { inventory, addStock, addTransaction, updateStockQuantity, updateBatchDetails, performStockTake, warrantyLogs, addPurchaseInvoiceUpload } = useAppData();
     const { productTypes, addProductType, updateProductType } = useMasterData();
     const { config } = useConfig();
@@ -1169,9 +1173,9 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
                     <ModeTab label="Scan" active={mode === 'scan'} onClick={() => switchMode('scan')} />
                     <ModeTab label="Sale" active={mode === 'sale'} onClick={() => switchMode('sale')} badge={saleQueue.length} />
-                    <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
+                    {isAdmin && <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />}
                     <ModeTab label="Warranty" active={mode === 'warranty'} onClick={() => switchMode('warranty')} />
-                    <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={addSessionCount || undefined} />
+                    {isAdmin && <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={addSessionCount || undefined} />}
                     <ModeTab label="Count" active={mode === 'count'} onClick={() => switchMode('count')} badge={countRows.length} />
                     <ModeTab label="Stock" active={mode === 'inventory'} onClick={() => switchMode('inventory')} badge={lowStockProducts.length || undefined} />
                 </div>
@@ -1279,8 +1283,8 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     <>
                         <ResultCard
                             result={lookupResult} currencySymbol={currencySymbol}
-                            onAdjust={handleAdjust} onUpdateMrp={handleUpdateMrp}
-                            onAssignBarcode={handleAssignBarcode} onAddToSale={(item) => queueSaleItem(item, lastCode)}
+                            onAdjust={handleAdjust} onUpdateMrp={isAdmin ? handleUpdateMrp : undefined}
+                            onAssignBarcode={isAdmin ? handleAssignBarcode : undefined} onAddToSale={(item) => queueSaleItem(item, lastCode)}
                             scannedCode={lastCode}
                         />
                         {lookupResult.inventoryItem?.serialNumber && (() => {
@@ -1506,8 +1510,8 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                         </div>
                         {lookupResult && (
                             <ResultCard result={lookupResult} currencySymbol={currencySymbol}
-                                onAdjust={handleAdjust} onUpdateMrp={handleUpdateMrp}
-                                onAssignBarcode={handleAssignBarcode} scannedCode={lastCode} />
+                                onAdjust={handleAdjust} onUpdateMrp={isAdmin ? handleUpdateMrp : undefined}
+                                onAssignBarcode={isAdmin ? handleAssignBarcode : undefined} scannedCode={lastCode} />
                         )}
                     </>
                 )}

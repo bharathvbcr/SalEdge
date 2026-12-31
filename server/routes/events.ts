@@ -1,8 +1,19 @@
 import { Request, Response } from 'express';
 import { getAllDataVersions } from '../db.js';
+import { STAFF_READABLE_KEYS } from '../staffAccess.js';
 
-const sseClients = new Set<Response>();
+/** Open streams with whether they belong to an admin. */
+const sseClients = new Map<Response, boolean>();
 const HEARTBEAT_INTERVAL_MS = 25_000;
+// Announced on this stream although they live outside app_data.
+const PSEUDO_KEYS = new Set(['periodCloses', 'saleQueue']);
+
+function visibleVersions(versions: Record<string, number>, isAdmin: boolean): Record<string, number> {
+    if (isAdmin) return versions;
+    return Object.fromEntries(
+        Object.entries(versions).filter(([key]) => STAFF_READABLE_KEYS.has(key) || PSEUDO_KEYS.has(key)),
+    );
+}
 
 function writeSseEvent(res: Response, event: string, payload: unknown): boolean {
     try {
@@ -27,12 +38,13 @@ export function dataEventsHandler(req: Request, res: Response): void {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    sseClients.add(res);
+    const isAdmin = req.user?.role === 'admin';
+    sseClients.set(res, isAdmin);
 
     writeSseEvent(res, 'connected', {
         // periodCloses and saleQueue live outside app_data; the pseudo versions
         // make a (re)connecting client refresh them too.
-        versions: { ...getAllDataVersions(), periodCloses: Date.now(), saleQueue: Date.now() },
+        versions: visibleVersions({ ...getAllDataVersions(), periodCloses: Date.now(), saleQueue: Date.now() }, isAdmin),
         ts: new Date().toISOString(),
     });
 
@@ -59,9 +71,10 @@ export function dataEventsHandler(req: Request, res: Response): void {
 export function broadcastDataVersions(versions: Record<string, number>): void {
     if (sseClients.size === 0) return;
     if (Object.keys(versions).length === 0) return;
-    const payload = { versions, ts: new Date().toISOString() };
-    for (const client of [...sseClients]) {
-        writeSseEvent(client, 'versions', payload);
+    const ts = new Date().toISOString();
+    for (const [client, isAdmin] of [...sseClients]) {
+        const visible = visibleVersions(versions, isAdmin);
+        if (Object.keys(visible).length > 0) writeSseEvent(client, 'versions', { versions: visible, ts });
     }
 }
 
@@ -75,14 +88,14 @@ export function broadcastPeriodCloses(): void {
  * 1 afterwards, so a client holding older state cannot catch up incrementally.
  */
 export function broadcastDataReset(): void {
-    for (const client of [...sseClients]) {
+    for (const client of [...sseClients.keys()]) {
         writeSseEvent(client, 'reset', { reset: true, ts: new Date().toISOString() });
     }
 }
 
 /** Close all open SSE streams on server shutdown so the process exits cleanly. */
 export function closeAllEventStreams(): void {
-    for (const client of [...sseClients]) {
+    for (const client of [...sseClients.keys()]) {
         try {
             client.end();
         } catch { /* ignore */ }

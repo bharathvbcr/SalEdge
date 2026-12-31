@@ -10,7 +10,7 @@
  *  5. The purchase commands manage stock intake, reversal, and audit trails atomically.
  *  6. GET /api/data/events broadcasts committed versions to other connected clients via SSE.
  */
-process.env.TXN_TEST_PORT = String(4100 + Math.floor(Math.random() * 80));
+process.env.TXN_TEST_PORT = String(4900 + Math.floor(Math.random() * 100));
 const PORT = process.env.TXN_TEST_PORT;
 const BASE = `http://127.0.0.1:${PORT}`;
 

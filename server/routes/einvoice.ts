@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { getSecret } from './secrets.js';
+import { appendAuditLog } from './audit.js';
 import { isEInvoiceEligible } from '../../utils/gstCompliance.js';
 import type { Transaction } from '../../types.js';
 
@@ -12,6 +13,19 @@ const ACK_NO_REGEX = /^\d{1,15}$/;
  * reach the browser. Failures are returned loudly — no mock fallback here.
  */
 async function proxyGsp(req: Request, res: Response, path: string, validate: (payload: Record<string, unknown>) => string | null): Promise<void> {
+    if (!req.user || req.user.role !== 'admin') {
+        appendAuditLog({
+            userId: req.user?.userId,
+            username: req.user?.username ?? 'unknown',
+            role: req.user?.role ?? 'unknown',
+            action: 'EINVOICE_FORBIDDEN',
+            entityType: 'EInvoice',
+            details: `Blocked non-admin GSP request to ${path}`,
+        });
+        res.status(403).json({ error: 'Admin access required' });
+        return;
+    }
+
     const apiKey = getSecret('eInvoiceApiKey');
     const gspUrl = getSecret('eInvoiceGspUrl');
 

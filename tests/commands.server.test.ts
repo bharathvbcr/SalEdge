@@ -6,7 +6,7 @@
  * and rollback on HTTP 409 version conflict across sales, purchases, stock
  * operations, and reminder sync.
  */
-const PORT = String(4010 + Math.floor(Math.random() * 40));
+const PORT = String(4500 + Math.floor(Math.random() * 100));
 const BASE = `http://127.0.0.1:${PORT}`;
 
 import { describe, it, before, after } from 'node:test';

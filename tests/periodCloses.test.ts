@@ -20,7 +20,7 @@ import Database from 'better-sqlite3';
 import { findClientPeriodLock, extractDateParts } from '../utils/periodLocks.ts';
 import type { DailyClose, MonthlyClose, YearlyClose } from '../types.ts';
 
-const PORT = String(4010 + Math.floor(Math.random() * 40));
+const PORT = String(4600 + Math.floor(Math.random() * 100));
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-closes-'));
 const DB_FILE = path.join(TMP_ROOT, 'bsms.sqlite');

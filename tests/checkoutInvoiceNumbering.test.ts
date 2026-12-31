@@ -441,7 +441,7 @@ describe('SQLite transactional checkout engine', () => {
 });
 
 describe('Live-server HTTP checkout concurrency & config audit', () => {
-    const PORT = String(3900 + Math.floor(Math.random() * 40));
+    const PORT = String(4400 + Math.floor(Math.random() * 100));
     const BASE = `http://127.0.0.1:${PORT}`;
     const LIVE_TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'saledge-checkout-live-'));
     let child: ReturnType<typeof spawn> | null = null;
