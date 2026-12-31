@@ -208,6 +208,29 @@ export function resolveGstMetadata({
     };
 }
 
+/** Convenience accessor for the Place of Supply part of `resolveGstMetadata`. */
+export function resolvePlaceOfSupply(
+    placeOfSupply?: string,
+    customerGst?: string,
+    sellerGstinOrState?: string,
+): string | undefined {
+    return resolveGstMetadata({ placeOfSupply, customerGst, sellerGstin: sellerGstinOrState }).placeOfSupply;
+}
+
+/**
+ * Return the GST-compliant document heading for a transaction receipt.
+ */
+export function getReceiptDocumentTitle(tx: {
+    status?: string;
+    type?: string;
+    taxRegime?: 'Regular' | 'Composition';
+}): 'Quotation' | 'Credit Note' | 'Bill of Supply' | 'Tax Invoice' {
+    if (tx.status === 'Quotation' || tx.status === 'Converted' || tx.status === 'Expired') return 'Quotation';
+    if (tx.type === 'Return') return 'Credit Note';
+    if (tx.taxRegime === 'Composition') return 'Bill of Supply';
+    return 'Tax Invoice';
+}
+
 // Utility: Check if transaction is interstate
 export function isInterstateTransaction(sellerStateCode: string, buyerStateCode: string): boolean {
     return sellerStateCode !== buyerStateCode;

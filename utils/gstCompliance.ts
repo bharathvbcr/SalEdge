@@ -1,5 +1,5 @@
 import type { Firm, Transaction } from '../types.js';
-import { resolveGstMetadata } from '../indianGST.js';
+import { getReceiptDocumentTitle, resolveGstMetadata } from '../indianGST.js';
 import { isNonSaleStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
@@ -90,16 +90,7 @@ export function isBillOfSupply(
     return !isNonSaleStatus(transaction.status) && transaction.taxRegime === 'Composition';
 }
 
-/**
- * Returns the compliant receipt document title for a transaction.
- */
-export function getReceiptDocumentTitle(
-    transaction: Pick<Transaction, 'taxRegime' | 'status'>
-): 'Quotation' | 'Bill of Supply' | 'Tax Invoice' {
-    if (isNonSaleStatus(transaction.status)) return 'Quotation';
-    if (transaction.taxRegime === 'Composition') return 'Bill of Supply';
-    return 'Tax Invoice';
-}
+export { getReceiptDocumentTitle };
 
 /**
  * Composition dealers are exempt from E-Invoicing (IRN) under CGST Rule 48(4).

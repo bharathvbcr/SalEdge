@@ -8,16 +8,25 @@ import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { INDIAN_STATES, isInterstateTransaction, numberToIndianWords, splitTaxAmount } from '../indianGST.ts';
+import { INDIAN_STATES, getReceiptDocumentTitle, numberToIndianWords, resolveGstMetadata } from '../indianGST.ts';
+import { buildReceiptGstRows } from '../utils/salePricing.ts';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
 import { getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import {
     COMPOSITION_RULE_49_DECLARATION,
-    getReceiptDocumentTitle,
     isBillOfSupply,
     isEInvoiceEligible,
 } from '../utils/gstCompliance.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+
+async function makeUpiQrDataUrl(upiString: string): Promise<string> {
+    const QRCode = await import('qrcode');
+    return QRCode.toDataURL(upiString, {
+        width: 150,
+        margin: 1,
+        color: { dark: '#000000', light: '#ffffff' },
+    });
+}
 
 interface TransactionDetailModalProps {
     transaction: Transaction;
@@ -237,20 +246,36 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         }
     };
 
-    const upiQrCodeUrl = useMemo(() => {
-        if (!firm.financials.upiId || isQuotation || tx.type === 'Return') return null;
+    const upiPayload = useMemo(() => {
+        const upiId = firm.financials.upiId?.trim();
+        if (!upiId || isQuotation || tx.type === 'Return') return null;
 
-        const upiId = firm.financials.upiId;
         const name = encodeURIComponent(firm.shopDetails.name);
         const amount = tx.total.toFixed(2);
         const note = encodeURIComponent(`Invoice ${tx.invoiceNumber || tx.id}`);
 
-        const upiString = `upi://pay?pa=${upiId}&pn=${name}&am=${amount}&tn=${note}`;
+        return `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${name}&am=${amount}&tn=${note}`;
+    }, [firm.financials.upiId, firm.shopDetails.name, tx.total, tx.invoiceNumber, tx.id, tx.type, isQuotation]);
 
-        // Using a reliable public QR code API
-        return `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(upiString)}`;
-    }, [firm, transaction, isQuotation]);
+    const [upiQrDataUrl, setUpiQrDataUrl] = useState<string | null>(null);
 
+    useEffect(() => {
+        if (!upiPayload) {
+            setUpiQrDataUrl(null);
+            return;
+        }
+        let cancelled = false;
+        makeUpiQrDataUrl(upiPayload)
+            .then(dataUrl => {
+                if (!cancelled) setUpiQrDataUrl(dataUrl);
+            })
+            .catch(() => {
+                if (!cancelled) setUpiQrDataUrl(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [upiPayload]);
 
     return (
         <Modal
@@ -372,7 +397,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                             item.specifications?.cRating
                                         ].filter(Boolean).join(' / ');
 
-                                        const hsn = getHsn(item.name);
+                                        const hsn = item.hsnCode || getHsn(item.name);
 
                                         return (
                                             <tr key={item.id + index} className="border-b border-gray-200">
@@ -464,17 +489,36 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                     </div>
                                 )}
 
-                                {/* GST Breakup - Show CGST/SGST or IGST based on interstate */}
+                                {/* GST Breakup - Show CGST/SGST or IGST based on interstate and per-rate buckets */}
                                 {tx.taxRegime === 'Regular' && tx.taxAmount > 0 && (
                                     (() => {
-                                        const sellerStateCode = firm.shopDetails.gstin?.substring(0, 2) || '';
-                                        const buyerStateCode = tx.placeOfSupply || tx.customerGst?.substring(0, 2) || sellerStateCode;
-                                        const isInterstate = isInterstateTransaction(sellerStateCode, buyerStateCode);
+                                        const { placeOfSupply: buyerStateCode, isInterstate: derivedInterstate } = resolveGstMetadata({
+                                            placeOfSupply: tx.placeOfSupply,
+                                            customerGst: tx.customerGst,
+                                            sellerGstin: firm.shopDetails.gstin,
+                                        });
+                                        // The regime saved with the bill wins, so a later firm GSTIN edit cannot relabel tax.
+                                        const isInterstate = tx.isInterstate ?? derivedInterstate;
                                         const placeOfSupplyName = INDIAN_STATES.find(s => s.code === buyerStateCode)?.name;
-                                        // Stored reconciled splits win; derive paise-exact halves otherwise.
-                                        const { cgst, sgst, igst } = (tx.totalCgst != null && tx.totalSgst != null)
-                                            ? { cgst: tx.totalCgst, sgst: tx.totalSgst, igst: tx.totalIgst ?? 0 }
-                                            : splitTaxAmount(tx.taxAmount, isInterstate);
+                                        const gstRows = buildReceiptGstRows({
+                                            items: tx.items.map(item => ({
+                                                price: item.price,
+                                                quantity: item.quantity,
+                                                discount: item.discount,
+                                                hsnCode: item.hsnCode || getHsn(item.name) || undefined,
+                                                gstRate: item.gstRate,
+                                            })),
+                                            additionalChargesAmount: tx.additionalCharges?.amount || 0,
+                                            total: tx.total,
+                                            taxAmount: tx.taxAmount,
+                                            taxRegime: tx.taxRegime,
+                                            fallbackGstRate: firm.financials.gstRate,
+                                            isInterstate,
+                                            totalCgst: tx.totalCgst,
+                                            totalSgst: tx.totalSgst,
+                                            totalIgst: tx.totalIgst,
+                                            taxBuckets: tx.taxBuckets,
+                                        });
                                         const taxPrefix = tx.priceIncludesTax ? '' : '+ ';
 
                                         return (
@@ -485,23 +529,12 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                                         <span>{buyerStateCode} - {placeOfSupplyName}</span>
                                                     </div>
                                                 )}
-                                                {isInterstate ? (
-                                                    <div className="flex justify-between text-gray-600">
-                                                        <span>IGST ({firm.financials.gstRate}%)</span>
-                                                        <span>{taxPrefix}{firm.financials.currencySymbol}{igst.toFixed(2)}</span>
+                                                {gstRows.map(row => (
+                                                    <div key={row.label} className="flex justify-between text-gray-600 text-sm">
+                                                        <span>{row.label}</span>
+                                                        <span>{taxPrefix}{firm.financials.currencySymbol}{row.amount.toFixed(2)}</span>
                                                     </div>
-                                                ) : (
-                                                    <>
-                                                        <div className="flex justify-between text-gray-600 text-sm">
-                                                            <span>CGST ({firm.financials.gstRate / 2}%)</span>
-                                                            <span>{taxPrefix}{firm.financials.currencySymbol}{cgst.toFixed(2)}</span>
-                                                        </div>
-                                                        <div className="flex justify-between text-gray-600 text-sm">
-                                                            <span>SGST ({firm.financials.gstRate / 2}%)</span>
-                                                            <span>{taxPrefix}{firm.financials.currencySymbol}{sgst.toFixed(2)}</span>
-                                                        </div>
-                                                    </>
-                                                )}
+                                                ))}
                                             </>
                                         );
                                     })()
@@ -529,9 +562,9 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                         <div className="flex justify-between items-end pt-6 mt-8 border-t border-gray-200">
                             <div className="w-2/3 pr-4">
                                 {/* UPI QR Code */}
-                                {upiQrCodeUrl && !isQuotation && (
+                                {upiQrDataUrl && !isQuotation && (
                                     <div className="mb-6 flex items-center gap-4 bg-gray-50 p-3 rounded-lg border border-gray-200 w-fit">
-                                        <img src={upiQrCodeUrl} alt="UPI QR" className="h-24 w-24 mix-blend-multiply" />
+                                        <img src={upiQrDataUrl} alt="UPI QR" className="h-24 w-24 mix-blend-multiply" />
                                         <div>
                                             <p className="font-bold text-sm text-black">Scan to Pay</p>
                                             <p className="text-xs text-gray-600">UPI: {firm.financials.upiId}</p>
