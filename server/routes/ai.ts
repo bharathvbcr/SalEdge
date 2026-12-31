@@ -141,7 +141,14 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
         const key = computeExtractionCacheKey(image, INVOICE_EXTRACTION_PROMPT_VERSION, fingerprint);
         const cached = getCachedExtraction(key);
         if (cached) {
-            res.json({ ...cached, warnings: [...cached.warnings, 'Served from extraction cache (identical image).'] });
+            res.json({
+                ...cached,
+                warnings: [...cached.warnings, 'Served from extraction cache (identical image).'],
+                meta: {
+                    ...(cached.meta ?? { provider: resolved.provider, fallback: false }),
+                    cacheHit: true,
+                },
+            });
             return;
         }
 

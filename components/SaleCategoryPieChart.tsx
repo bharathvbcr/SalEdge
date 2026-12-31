@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Transaction } from '../types.ts';
+import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
@@ -21,7 +22,7 @@ export const SaleCategoryPieChart: React.FC<SaleCategoryPieChartProps> = ({ tran
         const categorySales: Record<string, number> = {};
 
         transactions
-            .filter(t => t.type === 'Sale' && t.status !== 'Quotation')
+            .filter(t => t.type === 'Sale' && !isNonSaleTransaction(t))
             .forEach(t => {
                 const label = t.saleCategory || 'Uncategorized';
                 categorySales[label] = (categorySales[label] || 0) + Math.abs(t.total);

@@ -1,4 +1,14 @@
-import type { AiSettings, AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
+import type {
+    AiSettings,
+    AiActionContext,
+    AiBusinessSnapshot,
+    AiChatMessage,
+    AiChatResult,
+    AiEffectiveProvider,
+    AiInsightsResult,
+    AiResponseMeta,
+    PurchaseExtractionResult,
+} from '../../../types.js';
 import type { InvoiceVerificationContext } from './prompts.js';
 
 export interface ResolvedAiSettings {
@@ -11,6 +21,11 @@ export interface ResolvedAiSettings {
     ollamaTextModel: string;
     semanticLayerEnabled: boolean;
     semanticLayerUrl: string;
+    allowCloudFallback: boolean;
+}
+
+export interface AiRequestOptions {
+    timeoutMs?: number;
 }
 
 export interface AiProvider {
@@ -19,9 +34,26 @@ export interface AiProvider {
         imageBase64: string,
         mimeType: string,
         verification?: InvoiceVerificationContext,
+        options?: AiRequestOptions,
     ): Promise<PurchaseExtractionResult>;
-    generateInsights(snapshot: AiBusinessSnapshot, periodLabel: string): Promise<AiInsightsResult>;
-    chat(messages: AiChatMessage[], snapshot: AiBusinessSnapshot, actionContext: AiActionContext): Promise<AiChatResult>;
+    generateInsights(
+        snapshot: AiBusinessSnapshot,
+        periodLabel: string,
+        options?: AiRequestOptions,
+    ): Promise<AiInsightsResult>;
+    chat(
+        messages: AiChatMessage[],
+        snapshot: AiBusinessSnapshot,
+        actionContext: AiActionContext,
+        options?: AiRequestOptions,
+    ): Promise<AiChatResult>;
 }
 
-export type { AiSettings, AiBusinessSnapshot, AiInsightsResult, PurchaseExtractionResult };
+export type {
+    AiSettings,
+    AiBusinessSnapshot,
+    AiEffectiveProvider,
+    AiInsightsResult,
+    AiResponseMeta,
+    PurchaseExtractionResult,
+};
