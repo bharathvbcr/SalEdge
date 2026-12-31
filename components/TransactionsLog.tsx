@@ -189,13 +189,47 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                                     </button>
                                                 )}
                                             </div>
-                                        ) : t.eInvoiceIrn ? (
-                                            <span className="text-green-600 font-semibold" title={t.eInvoiceIrn}>IRN ✓</span>
-                                        ) : t.eWayBillNo ? (
-                                            <span className="text-purple-600 font-semibold">EWB ✓</span>
-                                        ) : (
-                                            <span className="text-text-muted">—</span>
-                                        )}
+                                        ) : (() => {
+                                            const hasLiveIrn = t.eInvoiceStatus === 'Generated' && Boolean(t.eInvoiceIrn);
+                                            const hasMockIrn = t.eInvoiceStatus === 'MockGenerated' && Boolean(t.eInvoiceIrn);
+                                            const hasLiveEwb = t.eWayBillStatus === 'Generated' && Boolean(t.eWayBillNo);
+                                            const hasMockEwb = t.eWayBillStatus === 'MockGenerated' && Boolean(t.eWayBillNo);
+
+                                            if (!hasLiveIrn && !hasMockIrn && !hasLiveEwb && !hasMockEwb) {
+                                                return <span className="text-text-muted">—</span>;
+                                            }
+
+                                            return (
+                                                <div className="flex items-center justify-center gap-1 flex-wrap">
+                                                    {hasLiveIrn && (
+                                                        <span className="text-green-600 font-semibold" title={`Live IRN: ${t.eInvoiceIrn}`}>
+                                                            IRN ✓
+                                                        </span>
+                                                    )}
+                                                    {hasMockIrn && (
+                                                        <span
+                                                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700"
+                                                            title={`Sandbox Mock IRN (not filed with IRP): ${t.eInvoiceIrn}`}
+                                                        >
+                                                            Mock IRN
+                                                        </span>
+                                                    )}
+                                                    {hasLiveEwb && (
+                                                        <span className="text-purple-600 font-semibold" title={`Live E-Way Bill: ${t.eWayBillNo}`}>
+                                                            EWB ✓
+                                                        </span>
+                                                    )}
+                                                    {hasMockEwb && (
+                                                        <span
+                                                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700"
+                                                            title={`Sandbox Mock E-Way Bill (not filed with portal): ${t.eWayBillNo}`}
+                                                        >
+                                                            Mock EWB
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
                                     </td>
                                     <td className="text-right">
                                         <div className="flex flex-wrap justify-end items-center gap-1">

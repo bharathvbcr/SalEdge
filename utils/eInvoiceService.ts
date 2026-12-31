@@ -1,6 +1,9 @@
 import { Transaction } from '../types.ts';
 import { api } from './api.ts';
 import { isEInvoiceEligible, isEInvoiceRequired } from './gstCompliance.ts';
+import { isNonSaleStatus } from './transactionStatus.ts';
+
+export { isEInvoiceEligible };
 
 const IRN_REGEX = /^[a-f0-9]{64}$/i;
 const EWAY_BILL_REGEX = /^\d{12}$/;
@@ -62,7 +65,7 @@ export async function generateEInvoice(
     mode: EInvoiceMode = 'mock'
 ): Promise<EInvoiceGenerateResult> {
     if (!isEInvoiceEligible(transaction)) {
-        throw new Error('E-Invoice (IRN) is not applicable for Composition scheme supplies or non-sale documents.');
+        throw new Error('E-Invoice (IRN) is not applicable for Composition scheme supplies, B2C invoices, or non-sale/return documents.');
     }
 
     if (mode === 'live') {
@@ -111,13 +114,19 @@ export async function generateEWayBill(
 
 /**
  * The e-invoicing mandate applies by aggregate annual TURNOVER (configured per
- * firm in Settings), not per-invoice value — so any B2B invoice from a
- * mandate-covered firm needs an IRN.
+ * firm in Settings), not per-invoice value — so any eligible B2B invoice or
+ * credit note from a mandate-covered firm needs an IRN.
  */
 export function requiresEInvoice(transaction: Transaction, mandateApplied = false): boolean {
     return isEInvoiceRequired(transaction, mandateApplied);
 }
 
+/**
+ * E-Way Bills apply to non-quotation Sale/Return goods movements when
+ * consignment value is at least ₹50,000 or the movement is interstate.
+ */
 export function requiresEWayBill(transaction: Transaction): boolean {
-    return transaction.total >= 50000 && transaction.type === 'Sale';
+    if (isNonSaleStatus(transaction.status)) return false;
+    if (transaction.type !== 'Sale' && transaction.type !== 'Return') return false;
+    return Math.abs(transaction.total) >= 50000 || Boolean(transaction.isInterstate);
 }

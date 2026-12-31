@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import {
     generateEInvoice,
     generateEWayBill,
+    isEInvoiceEligible,
     requiresEInvoice,
     requiresEWayBill,
     isValidIrn,
@@ -87,28 +88,62 @@ describe('generateEWayBill', () => {
 });
 
 describe('applicability rules', () => {
-    it('e-invoice applies to B2B when the turnover mandate is enabled — regardless of invoice value', () => {
+    it('e-invoice applies to B2B Regular sales when the turnover mandate is enabled — regardless of invoice value', () => {
         // Regression: old logic keyed on ₹50k invoice value, which is the
         // E-WAY BILL threshold; the e-invoice mandate is turnover-based.
         const smallB2B = { ...baseTransaction, total: 5000 };
+        assert.equal(isEInvoiceEligible(smallB2B), true);
         assert.equal(requiresEInvoice(smallB2B, true), true);
         assert.equal(requiresEInvoice(smallB2B, false), false);
     });
 
-    it('B2C invoices never require an IRN even with the mandate on', () => {
+    it('e-invoice applies to B2B Regular Return credit notes when the turnover mandate is enabled', () => {
+        const b2bReturn = { ...baseTransaction, type: 'Return' as const, total: -5000 };
+        assert.equal(isEInvoiceEligible(b2bReturn), true);
+        assert.equal(requiresEInvoice(b2bReturn, true), true);
+        assert.equal(requiresEInvoice(b2bReturn, false), false);
+    });
+
+    it('B2C and whitespace-only GSTIN invoices never qualify for an IRN', () => {
         const b2c = { ...baseTransaction, customerGst: undefined };
+        const emptyGst = { ...baseTransaction, customerGst: '' };
+        const whitespaceGst = { ...baseTransaction, customerGst: '   \t  ' };
+        assert.equal(isEInvoiceEligible(b2c), false);
         assert.equal(requiresEInvoice(b2c, true), false);
+        assert.equal(isEInvoiceEligible(emptyGst), false);
+        assert.equal(requiresEInvoice(emptyGst, true), false);
+        assert.equal(isEInvoiceEligible(whitespaceGst), false);
+        assert.equal(requiresEInvoice(whitespaceGst, true), false);
     });
 
-    it('Composition sales never require an IRN even for B2B with mandate on', () => {
-        const compB2B = { ...baseTransaction, taxRegime: 'Composition' as const };
-        assert.equal(requiresEInvoice(compB2B, true), false);
+    it('Quotations and Composition bills never qualify for an IRN even with B2B GSTIN and mandate on', () => {
+        const quotation = { ...baseTransaction, status: 'Quotation' as const };
+        const compositionSale = { ...baseTransaction, taxRegime: 'Composition' as const };
+        const compositionReturn = { ...baseTransaction, type: 'Return' as const, taxRegime: 'Composition' as const };
+        assert.equal(isEInvoiceEligible(quotation), false);
+        assert.equal(requiresEInvoice(quotation, true), false);
+        assert.equal(isEInvoiceEligible(compositionSale), false);
+        assert.equal(requiresEInvoice(compositionSale, true), false);
+        assert.equal(isEInvoiceEligible(compositionReturn), false);
+        assert.equal(requiresEInvoice(compositionReturn, true), false);
     });
 
-    it('e-way bill still keys on the ₹50k movement threshold for sales (including Composition)', () => {
-        assert.equal(requiresEWayBill({ ...baseTransaction, total: 49999 }), false);
-        assert.equal(requiresEWayBill({ ...baseTransaction, total: 50000 }), true);
-        assert.equal(requiresEWayBill({ ...baseTransaction, taxRegime: 'Composition' as const, total: 50000 }), true);
-        assert.equal(requiresEWayBill({ ...baseTransaction, total: 99999, type: 'Return' as const }), false);
+    it('e-way bill keys on ₹50k threshold or interstate movement for non-quotation sales (including Composition) and returns', () => {
+        // Intrastate sales (Regular & Composition)
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: 49999, isInterstate: false }), false);
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: 50000, isInterstate: false }), true);
+        assert.equal(requiresEWayBill({ ...baseTransaction, taxRegime: 'Composition' as const, total: 50000, isInterstate: false }), true);
+
+        // Interstate sales under ₹50k
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: 1000, isInterstate: true }), true);
+
+        // High-value and interstate Quotations are excluded
+        assert.equal(requiresEWayBill({ ...baseTransaction, status: 'Quotation' as const, total: 100000, isInterstate: true }), false);
+
+        // Returns (positive or negative totals)
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: 99999, type: 'Return' as const }), true);
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: -50000, type: 'Return' as const }), true);
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: -49999, type: 'Return' as const, isInterstate: false }), false);
+        assert.equal(requiresEWayBill({ ...baseTransaction, total: -5000, type: 'Return' as const, isInterstate: true }), true);
     });
 });

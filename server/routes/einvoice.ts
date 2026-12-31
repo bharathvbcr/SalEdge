@@ -126,10 +126,11 @@ export function createEInvoiceRoutes(deps: EInvoiceRouteDeps) {
                 taxRegime: transaction.taxRegime ?? 'Regular',
                 type: transaction.type ?? 'Sale',
                 status: transaction.status ?? 'Paid',
+                customerGst: transaction.customerGst,
             };
             if (!isEInvoiceEligible(checkTx)) {
                 res.status(400).json({
-                    error: 'E-Invoice (IRN) is not applicable for Composition scheme supplies or non-sale documents.',
+                    error: 'E-Invoice (IRN) is not applicable for Composition scheme supplies, B2C invoices, or non-sale/return documents.',
                 });
                 return;
             }

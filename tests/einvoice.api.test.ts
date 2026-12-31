@@ -2,6 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestApp, type TestAppHandle } from './helpers/testApp.ts';
 
+const B2B_GSTIN = '27AAAAA0000A1Z5';
 const VALID_IRN = 'a'.repeat(64);
 const VALID_ACK_NO = '123456789012';
 const VALID_EWAY_NO = '123456789012';
@@ -29,7 +30,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         const res = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
-            body: { transaction: { id: 'INV-1' } },
+            body: { transaction: { id: 'INV-1', customerGst: B2B_GSTIN } },
         });
         assert.equal(res.status, 400);
         assert.match(res.json.error, /not configured/i);
@@ -87,12 +88,22 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         assert.match(res.json.error, /transaction/i);
     });
 
+    it('refuses an IRN for a B2C sale', async () => {
+        const res = await app.request('/api/einvoice/generate', {
+            method: 'POST',
+            token: staffToken,
+            body: { transaction: { id: 'INV-B2C', total: 5000 } },
+        });
+        assert.equal(res.status, 400);
+        assert.match(res.json.error, /not applicable/i);
+    });
+
     it('returns 502 when upstream GSP responds with an HTTP error or network error', async () => {
         nextFetchHandler = async () => new Response('upstream bad gateway', { status: 503 });
         const httpErr = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
-            body: { transaction: { id: 'INV-2' } },
+            body: { transaction: { id: 'INV-2', customerGst: B2B_GSTIN } },
         });
         assert.equal(httpErr.status, 502);
         assert.match(httpErr.json.error, /503/);
@@ -114,7 +125,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         const badIrn = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
-            body: { transaction: { id: 'INV-4' } },
+            body: { transaction: { id: 'INV-4', customerGst: B2B_GSTIN } },
         });
         assert.equal(badIrn.status, 502);
         assert.match(badIrn.json.error, /invalid IRN format/);
@@ -123,7 +134,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         const badAck = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
-            body: { transaction: { id: 'INV-5' } },
+            body: { transaction: { id: 'INV-5', customerGst: B2B_GSTIN } },
         });
         assert.equal(badAck.status, 502);
         assert.match(badAck.json.error, /invalid Ack No format/);
@@ -152,7 +163,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         const einv = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
-            body: { transaction: { id: 'INV-7', total: 1180 } },
+            body: { transaction: { id: 'INV-7', customerGst: B2B_GSTIN, total: 1180 } },
         });
         assert.equal(einv.status, 200);
         assert.equal(einv.json.irn, VALID_IRN);
@@ -186,7 +197,7 @@ describe('e-invoice and e-way-bill GSP proxy (in-process API)', () => {
         const afterClear = await app.request('/api/einvoice/generate', {
             method: 'POST',
             token: staffToken,
-            body: { transaction: { id: 'INV-8' } },
+            body: { transaction: { id: 'INV-8', customerGst: B2B_GSTIN } },
         });
         assert.equal(afterClear.status, 400);
     });
