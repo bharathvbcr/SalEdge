@@ -2,7 +2,7 @@
  * Auto-start and lifecycle management for the Python semantic layer.
  * Boots alongside the Express server so `bun run dev` is enough — no separate terminal.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -33,8 +33,20 @@ const REPO_ROOT = resolveRepoRoot();
 const PREFERRED_HOST = '127.0.0.1';
 const PREFERRED_PORT = 8090;
 const PORT_SCAN_MAX = 30;
+const MAX_RESTART_ATTEMPTS = 5;
+const BASE_RESTART_DELAY_MS = 2_000;
+const MAX_RESTART_DELAY_MS = 30_000;
 
 let child: ChildProcess | null = null;
+let shuttingDown = false;
+let restartAttempts = 0;
+let restartTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Compute bounded exponential backoff delay for sidecar crash restarts. */
+export function computeRestartDelayMs(attempt: number): number {
+    const exp = Math.max(0, attempt - 1);
+    return Math.min(MAX_RESTART_DELAY_MS, BASE_RESTART_DELAY_MS * (2 ** exp));
+}
 
 // Per-launch identity: lets waitForHealthy() prove it is talking to THIS
 // build's child rather than a stale orphan squatting on the port.
@@ -123,12 +135,13 @@ interface SemanticLayerTarget {
 }
 
 async function resolveSemanticLayerTarget(): Promise<SemanticLayerTarget> {
+    const instanceCheck = { expectInstance: INSTANCE_TOKEN };
     const explicit = configuredSemanticLayerUrl();
     if (explicit) {
         const parsed = new URL(explicit);
         const host = parsed.hostname || semanticHost();
         const port = Number(parsed.port) || PREFERRED_PORT;
-        const health = await checkSemanticLayerHealth(explicit, 1200);
+        const health = await checkSemanticLayerHealth(explicit, 1200, instanceCheck);
         if (health.available) activeSemanticLayerUrl = explicit;
         return { host, port, url: explicit, alreadyRunning: health.available };
     }
@@ -136,7 +149,7 @@ async function resolveSemanticLayerTarget(): Promise<SemanticLayerTarget> {
     const host = semanticHost();
 
     if (activeSemanticLayerUrl) {
-        const health = await checkSemanticLayerHealth(activeSemanticLayerUrl, 1200);
+        const health = await checkSemanticLayerHealth(activeSemanticLayerUrl, 1200, instanceCheck);
         if (health.available) {
             const parsed = new URL(activeSemanticLayerUrl);
             return {
@@ -151,7 +164,7 @@ async function resolveSemanticLayerTarget(): Promise<SemanticLayerTarget> {
 
     for (let port = PREFERRED_PORT; port < PREFERRED_PORT + PORT_SCAN_MAX; port++) {
         const url = buildSemanticUrl(host, port);
-        const health = await checkSemanticLayerHealth(url, 800);
+        const health = await checkSemanticLayerHealth(url, 800, instanceCheck);
         if (health.available) {
             activeSemanticLayerUrl = url;
             return { host, port, url, alreadyRunning: true };
@@ -164,19 +177,29 @@ async function resolveSemanticLayerTarget(): Promise<SemanticLayerTarget> {
     return { host, port, url, alreadyRunning: false };
 }
 
-function ensureVenv(): void {
+function ensureVenv(): Promise<void> {
     const python = venvPythonPath();
-    if (existsSync(python)) return;
+    if (existsSync(python)) return Promise.resolve();
 
     console.log('[semantic] First-run setup — creating Python environment (one time)...');
-    const setup = spawnSync(process.execPath, ['scripts/semantic-setup.mjs'], {
-        cwd: REPO_ROOT,
-        stdio: 'inherit',
-        env: process.env,
+    return new Promise<void>((resolve, reject) => {
+        const setup = spawn(process.execPath, ['scripts/semantic-setup.mjs'], {
+            cwd: REPO_ROOT,
+            stdio: 'inherit',
+            env: process.env,
+        });
+        setup.once('error', err => {
+            reject(new Error(`Semantic layer setup failed: ${err.message}. Run: bun run semantic:setup`));
+        });
+        setup.once('exit', (code, signal) => {
+            if (code === 0) {
+                resolve();
+            } else {
+                const detail = signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`;
+                reject(new Error(`Semantic layer setup failed (${detail}). Run: bun run semantic:setup`));
+            }
+        });
     });
-    if (setup.status !== 0) {
-        throw new Error('Semantic layer setup failed. Run: bun run semantic:setup');
-    }
 }
 
 function spawnSemanticLayer(port: string, host: string, extraEnv: Record<string, string> = {}): void {
@@ -233,6 +256,29 @@ function spawnSemanticLayer(port: string, host: string, extraEnv: Record<string,
         }
         child = null;
         starting = false;
+        activeSemanticLayerUrl = null;
+
+        if (!shuttingDown && shouldAutoStart()) {
+            if (restartAttempts < MAX_RESTART_ATTEMPTS) {
+                restartAttempts += 1;
+                const delayMs = computeRestartDelayMs(restartAttempts);
+                console.warn(
+                    `[semantic] scheduling restart attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS} in ${delayMs}ms...`,
+                );
+                if (restartTimer) clearTimeout(restartTimer);
+                restartTimer = setTimeout(() => {
+                    restartTimer = null;
+                    if (!shuttingDown) {
+                        void ensureSemanticLayerRunning();
+                    }
+                }, delayMs);
+                restartTimer.unref?.();
+            } else {
+                console.warn(
+                    `[semantic] reached max restart attempts (${MAX_RESTART_ATTEMPTS}) — staying on direct Ollama/failover until server restart.`,
+                );
+            }
+        }
     });
 }
 
@@ -260,17 +306,18 @@ async function waitForHealthy(url: string, timeoutMs: number): Promise<boolean> 
  * Skips if already healthy, another process is starting, or auto-start is disabled.
  */
 export async function ensureSemanticLayerRunning(): Promise<void> {
-    if (!shouldAutoStart() || starting) return;
+    if (!shouldAutoStart() || starting || shuttingDown) return;
 
     starting = true;
     try {
         const target = await resolveSemanticLayerTarget();
 
         if (target.alreadyRunning) {
+            restartAttempts = 0;
             return;
         }
 
-        ensureVenv();
+        await ensureVenv();
 
         const ollamaBase =
             process.env.SEMANTIC_OLLAMA_BASE_URL
@@ -300,7 +347,9 @@ export async function ensureSemanticLayerRunning(): Promise<void> {
         spawnSemanticLayer(String(target.port), target.host, tierEnv);
 
         const ready = await waitForHealthy(target.url, 60_000);
-        if (!ready) {
+        if (ready) {
+            restartAttempts = 0;
+        } else {
             console.warn(
                 '[semantic] not ready yet — chat and insights will use direct Ollama until it is.',
             );
@@ -317,6 +366,11 @@ export async function ensureSemanticLayerRunning(): Promise<void> {
 }
 
 export function shutdownSemanticLayer(): void {
+    shuttingDown = true;
+    if (restartTimer) {
+        clearTimeout(restartTimer);
+        restartTimer = null;
+    }
     if (child && !child.killed) {
         child.kill('SIGTERM');
         child = null;
