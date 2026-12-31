@@ -26,7 +26,7 @@ type DailyCloseSectionProps = {
 };
 
 export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter }) => {
-    const { transactions, expenses, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
+    const { transactions, expenses, purchases, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
     const { defaultFirm } = useConfig();
     const { t } = useTerminology();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
@@ -40,8 +40,8 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
     const [showConfirm, setShowConfirm] = useState(false);
 
     const dayBook = useMemo(
-        () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers),
-        [transactions, expenses, closeDate, firmFilter, paymentVouchers]
+        () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases),
+        [transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases]
     );
 
     const existingClose = useMemo(
