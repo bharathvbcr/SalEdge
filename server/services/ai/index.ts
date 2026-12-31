@@ -1,6 +1,5 @@
-import type { AiSettings } from '../../../types.ts';
-import { createGeminiProvider } from './geminiProvider.js';
-import { createOllamaProvider } from './ollamaProvider.js';
+import type { AiSettings } from '../../../types.js';
+import { createAiRouter } from './router.js';
 import { getActiveSemanticLayerUrl } from './semanticLayerProcess.js';
 import type { AiProvider, ResolvedAiSettings } from './types.js';
 
@@ -12,6 +11,13 @@ export {
     resolveModelsFromList,
     type ResolvedOllamaModels,
 } from './ollamaModels.js';
+export {
+    CircuitBreaker,
+    CircuitBreakerRegistry,
+    RequestBudget,
+    defaultCircuitBreakers,
+} from './circuitBreaker.js';
+export { createAiRouter, type AiRouterDependencies } from './router.js';
 
 function parseBoolEnv(value: string | undefined, defaultValue: boolean): boolean {
     if (value === undefined || value === '') return defaultValue;
@@ -25,8 +31,11 @@ export function resolveAiSettings(settings: AiSettings): ResolvedAiSettings {
 
     const semanticLayerEnabled =
         settings.provider === 'ollama'
+        && settings.semanticLayerEnabled !== false
         && parseBoolEnv(process.env.SEMANTIC_LAYER_ENABLED, true);
 
+    // Cloud failover from local Ollama to Gemini requires explicit opt-in.
+    const allowCloudFallback = settings.allowCloudFallback === true;
 
     return {
         enabled: settings.enabled,
@@ -36,14 +45,12 @@ export function resolveAiSettings(settings: AiSettings): ResolvedAiSettings {
         ollamaBaseUrl: settings.ollamaBaseUrl?.trim() || process.env.OLLAMA_BASE_URL?.trim() || 'http://127.0.0.1:11434',
         ollamaVisionModel: settings.ollamaVisionModel?.trim() || 'auto',
         ollamaTextModel: settings.ollamaTextModel?.trim() || 'auto',
-        semanticLayerEnabled: settings.provider === 'ollama' && semanticLayerEnabled,
+        semanticLayerEnabled,
         semanticLayerUrl,
+        allowCloudFallback,
     };
 }
 
 export function createAiProvider(settings: ResolvedAiSettings): AiProvider {
-    if (settings.provider === 'ollama') {
-        return createOllamaProvider(settings);
-    }
-    return createGeminiProvider(settings);
+    return createAiRouter(settings);
 }
