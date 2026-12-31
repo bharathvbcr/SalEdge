@@ -370,3 +370,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
 
 process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });
 process.on('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });
+if (process.env.BSMS_DESKTOP_MANAGED === 'true') {
+    process.stdin.resume();
+    process.stdin.on('end', () => { void gracefulShutdown('STDIN_EOF'); });
+}

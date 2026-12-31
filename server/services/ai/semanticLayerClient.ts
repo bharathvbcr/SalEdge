@@ -66,12 +66,10 @@ export async function checkSemanticLayerHealth(
             };
         }
         // A stale orphan of a PREVIOUS app build can occupy the port and pass
-        // the generic fingerprint — reject version mismatches outright.
+        // the generic fingerprint — reject missing or mismatched instance tokens outright.
         if (
             options?.expectInstance !== undefined &&
-            typeof bodyJson.instance === 'string' &&
-            bodyJson.instance.length > 0 &&
-            bodyJson.instance !== options.expectInstance
+            (typeof bodyJson.instance !== 'string' || bodyJson.instance !== options.expectInstance)
         ) {
             return {
                 available: false,
