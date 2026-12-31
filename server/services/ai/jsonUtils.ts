@@ -351,15 +351,35 @@ export function validatePurchaseExtraction(raw: unknown): PurchaseExtractionResu
             throw new Error(`Item ${idx + 1}: invalid unit price.`);
         }
         const mrp = finiteNumber(row.mrp);
-        const taxRateRaw = finiteNumber(row.taxRate);
+        const cgstRaw = finiteOrUndefined(row.cgstRate);
+        const sgstRaw = finiteOrUndefined(row.sgstRate);
+        const igstRaw = finiteOrUndefined(row.igstRate);
+        const cgstRate = cgstRaw !== undefined ? Math.min(Math.max(0, cgstRaw), MAX_TAX_RATE) : undefined;
+        const sgstRate = sgstRaw !== undefined ? Math.min(Math.max(0, sgstRaw), MAX_TAX_RATE) : undefined;
+        const igstRate = igstRaw !== undefined ? Math.min(Math.max(0, igstRaw), MAX_TAX_RATE) : undefined;
+
+        let taxRateRaw = finiteOrUndefined(row.taxRate);
+        // Sum split CGST + SGST when taxRate is missing or only reflects one half.
+        if (cgstRate !== undefined && sgstRate !== undefined && cgstRate > 0 && sgstRate > 0) {
+            const combined = cgstRate + sgstRate;
+            if (taxRateRaw === undefined || Math.abs(taxRateRaw - cgstRate) < 0.01) {
+                taxRateRaw = combined;
+            }
+        } else if (taxRateRaw === undefined && igstRate !== undefined) {
+            taxRateRaw = igstRate;
+        }
+
         return {
             description,
             quantity,
             unitPrice,
             mrp: mrp !== undefined ? Math.max(0, mrp) : undefined,
             taxRate: taxRateRaw !== undefined ? Math.min(Math.max(0, taxRateRaw), MAX_TAX_RATE) : undefined,
-            hsnCode: row.hsnCode ? String(row.hsnCode) : undefined,
-            batchNumber: row.batchNumber ? String(row.batchNumber) : undefined,
+            ...(cgstRate !== undefined ? { cgstRate } : {}),
+            ...(sgstRate !== undefined ? { sgstRate } : {}),
+            ...(igstRate !== undefined ? { igstRate } : {}),
+            hsnCode: row.hsnCode ? String(row.hsnCode).trim() : undefined,
+            batchNumber: row.batchNumber ? String(row.batchNumber).trim() : undefined,
         };
     });
 
@@ -368,15 +388,16 @@ export function validatePurchaseExtraction(raw: unknown): PurchaseExtractionResu
     // Derive confidence from completeness rather than trusting the model:
     // missing supplier/date/lines downgrade whatever the LLM claimed.
     const hasIdentity = !!(obj.supplierInvoiceNumber && obj.date);
-    const hasSupplier = !!obj.supplierName;
+    const hasSupplier = !!(obj.supplierName || obj.supplierGstin);
     if (items.length === 0 || !hasSupplier) confidence = 'low';
     else if (!hasIdentity && confidence === 'high') confidence = 'medium';
 
     return {
-        supplierName: obj.supplierName ? String(obj.supplierName) : undefined,
-        supplierGstin: obj.supplierGstin ? String(obj.supplierGstin).toUpperCase() : undefined,
-        supplierInvoiceNumber: obj.supplierInvoiceNumber ? String(obj.supplierInvoiceNumber) : undefined,
-        date: obj.date ? String(obj.date) : undefined,
+        supplierName: obj.supplierName ? String(obj.supplierName).trim() : undefined,
+        supplierGstin: obj.supplierGstin ? String(obj.supplierGstin).trim().toUpperCase() : undefined,
+        supplierInvoiceNumber: obj.supplierInvoiceNumber ? String(obj.supplierInvoiceNumber).trim() : undefined,
+        date: obj.date ? String(obj.date).trim() : undefined,
+        ...(typeof obj.priceIncludesTax === 'boolean' ? { priceIncludesTax: obj.priceIncludesTax } : {}),
         items,
         subtotal: finiteOrUndefined(obj.subtotal),
         totalTax: finiteOrUndefined(obj.totalTax),

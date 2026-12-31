@@ -37,7 +37,7 @@ import {
     OllamaNoVisionModelError,
     createOllamaProvider,
 } from './ollamaProvider.js';
-import { CHAT_SYSTEM, INSIGHTS_SYSTEM } from './prompts.js';
+import { CHAT_SYSTEM, INSIGHTS_SYSTEM, type InvoiceVerificationContext } from './prompts.js';
 import {
     buildChatHistoryMessages,
     buildChatRagChunks,
@@ -280,8 +280,8 @@ export function createAiRouter(
         const gemini = makeGemini(settings);
         return {
             testConnection: () => gemini.testConnection(),
-            extractPurchaseInvoice: (imageBase64, mimeType, catalog, options) =>
-                gemini.extractPurchaseInvoice(imageBase64, mimeType, catalog, {
+            extractPurchaseInvoice: (imageBase64, mimeType, verification, options) =>
+                gemini.extractPurchaseInvoice(imageBase64, mimeType, verification, {
                     timeoutMs: options?.timeoutMs ?? visionBudgetMs,
                 }),
             generateInsights: (snapshot, periodLabel, options) =>
@@ -349,7 +349,7 @@ export function createAiRouter(
         async extractPurchaseInvoice(
             imageBase64: string,
             mimeType: string,
-            catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] },
+            verification?: InvoiceVerificationContext,
             options?: AiRequestOptions,
         ): Promise<PurchaseExtractionResult> {
             const budget = new RequestBudget(options?.timeoutMs ?? visionBudgetMs, now);
@@ -370,7 +370,7 @@ export function createAiRouter(
                 if (hopMs > 0) {
                     attempted.push('ollama');
                     try {
-                        const res = await ollama.extractPurchaseInvoice(imageBase64, mimeType, catalog, {
+                        const res = await ollama.extractPurchaseInvoice(imageBase64, mimeType, verification, {
                             timeoutMs: hopMs,
                         });
                         ollamaBreaker.recordSuccess();
@@ -403,7 +403,7 @@ export function createAiRouter(
                 if (hopMs > 0) {
                     attempted.push('gemini');
                     try {
-                        const res = await getGemini().extractPurchaseInvoice(imageBase64, mimeType, catalog, {
+                        const res = await getGemini().extractPurchaseInvoice(imageBase64, mimeType, verification, {
                             timeoutMs: hopMs,
                         });
                         return {

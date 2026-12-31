@@ -14,7 +14,9 @@
   },
   "files": [
     "types.ts",
+    "indianGST.ts",
     "utils/transactionStatus.ts",
-    "utils/gstCompliance.ts"
+    "utils/gstCompliance.ts",
+    "utils/purchaseMatching.ts"
   ]
 }

@@ -502,20 +502,28 @@ export interface PurchaseExtractionResult {
     supplierGstin?: string;
     supplierInvoiceNumber?: string;
     date?: string;
+    priceIncludesTax?: boolean;
     items: Array<{
         description: string;
         quantity: number;
         unitPrice: number;
         mrp?: number;
         taxRate?: number;
+        cgstRate?: number;
+        sgstRate?: number;
+        igstRate?: number;
         hsnCode?: string;
         batchNumber?: string;
+        matchedProductTypeId?: string;
     }>;
     subtotal?: number;
     totalTax?: number;
     totalAmount?: number;
     confidence: 'high' | 'medium' | 'low';
     warnings: string[];
+    matchedSupplierId?: string;
+    taxNormalized?: boolean;
+    passesUsed?: 1 | 2;
     meta?: AiResponseMeta;
 }
 

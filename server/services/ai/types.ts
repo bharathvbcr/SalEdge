@@ -9,6 +9,7 @@ import type {
     AiResponseMeta,
     PurchaseExtractionResult,
 } from '../../../types.js';
+import type { InvoiceVerificationContext } from './prompts.js';
 
 export interface ResolvedAiSettings {
     enabled: boolean;
@@ -35,7 +36,7 @@ export interface AiProvider {
     extractPurchaseInvoice(
         imageBase64: string,
         mimeType: string,
-        catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] },
+        verification?: InvoiceVerificationContext,
         options?: AiRequestOptions,
     ): Promise<PurchaseExtractionResult>;
     generateInsights(

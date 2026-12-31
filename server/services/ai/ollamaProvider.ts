@@ -1,5 +1,5 @@
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
-import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
+import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, buildInvoiceVerificationPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import { clearOllamaModelCache, isVisionCapableModel, resolveOllamaModels, type ResolvedOllamaModels } from './ollamaModels.js';
 import type { AiProvider, AiRequestOptions, ResolvedAiSettings } from './types.js';
@@ -118,7 +118,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
         async extractPurchaseInvoice(
             imageBase64,
             mimeType,
-            catalog,
+            verification,
             options?: AiRequestOptions,
         ): Promise<PurchaseExtractionResult> {
             void mimeType;
@@ -133,7 +133,9 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
             }
 
             const remainingMs = Math.max(1, totalBudget - (Date.now() - startedAt));
-            const prompt = buildInvoiceExtractionPrompt(catalog);
+            const prompt = verification
+                ? buildInvoiceVerificationPrompt(verification)
+                : buildInvoiceExtractionPrompt();
             const text = await ollamaChat(baseUrl, models.visionModel, [
                 { role: 'user', content: prompt, images: [imageBase64] },
             ], {
