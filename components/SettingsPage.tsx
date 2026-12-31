@@ -428,10 +428,12 @@ export const SettingsPage: React.FC = () => {
                                             {firmData.shopDetails.logo && (
                                                 <div className="relative group">
                                                     <img src={firmData.shopDetails.logo} alt="Logo Preview" className="h-16 w-16 object-contain border border-border-color rounded bg-white" />
-                                                    <button 
+                                                    <button
+                                                        type="button"
                                                         onClick={() => handleFirmDataChange('shopDetails', 'logo', undefined)}
-                                                        className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                                                        className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                                                         title="Remove Logo"
+                                                        aria-label="Remove logo"
                                                     >
                                                         <IconX className="h-3 w-3" />
                                                     </button>

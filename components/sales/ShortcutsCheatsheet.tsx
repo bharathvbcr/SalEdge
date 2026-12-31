@@ -1,17 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { SALES_SHORTCUTS } from '../../utils/shortcuts.ts';
+import { useOverlayDialog } from '../../hooks/useOverlayDialog.ts';
 
 export const ShortcutsCheatsheet: React.FC = () => {
     const [open, setOpen] = useState(false);
-
-    useEffect(() => {
-        if (!open) return;
-        const handleKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setOpen(false);
-        };
-        document.addEventListener('keydown', handleKey);
-        return () => document.removeEventListener('keydown', handleKey);
-    }, [open]);
+    const closeSheet = useCallback(() => setOpen(false), []);
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: open,
+        onClose: closeSheet,
+        ariaLabel: 'Keyboard shortcuts',
+        lockScroll: false,
+    });
 
     return (
         <div className="relative">
@@ -22,13 +21,17 @@ export const ShortcutsCheatsheet: React.FC = () => {
                 title="Keyboard shortcuts"
                 aria-label="Keyboard shortcuts"
                 aria-expanded={open}
+                aria-haspopup="dialog"
             >
                 ?
             </button>
             {open && (
                 <>
-                    <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-                    <div className="absolute bottom-full right-0 mb-2 z-50 w-56 bg-bg-secondary border border-border-color rounded-lg shadow-xl p-3 text-sm">
+                    <div aria-hidden="true" className="fixed inset-0 z-40" onClick={closeSheet} />
+                    <div
+                        {...dialogProps}
+                        className="absolute bottom-full right-0 mb-2 z-50 w-56 bg-bg-secondary border border-border-color rounded-lg shadow-xl p-3 text-sm"
+                    >
                         <p className="font-bold text-text-primary mb-2">Keyboard Shortcuts</p>
                         <ul className="space-y-1">
                             {SALES_SHORTCUTS.map(s => (

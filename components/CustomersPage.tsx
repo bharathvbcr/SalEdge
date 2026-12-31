@@ -24,7 +24,20 @@ const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ c
     }
 
     return (
-        <div onClick={onClick} className="card card-interactive p-4 cursor-pointer transition-all group relative overflow-hidden">
+        <div
+            role="button"
+            tabIndex={0}
+            aria-label={`View customer details for ${customer.name}`}
+            onClick={onClick}
+            onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onClick();
+                }
+            }}
+            className="card card-interactive p-4 cursor-pointer transition-all group relative overflow-hidden"
+        >
             <div className="absolute top-0 right-0 p-2 flex items-center gap-1">
                 <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-status-blue-bg text-status-blue-text border border-status-blue-text/20">
                      {customer.loyaltyPoints} Pts

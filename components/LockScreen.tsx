@@ -112,7 +112,11 @@ export const LockScreen: React.FC = () => {
                         />
                     </div>
                     {error && (
-                        <div className="bg-status-red-bg text-status-red-text text-sm font-medium text-center py-2 px-3 rounded-lg">
+                        <div
+                            role="alert"
+                            aria-live="assertive"
+                            className="bg-status-red-bg text-status-red-text text-sm font-medium text-center py-2 px-3 rounded-lg"
+                        >
                             {error}
                         </div>
                     )}

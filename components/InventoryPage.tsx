@@ -16,6 +16,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { BarcodeModal } from './BarcodeModal.tsx';
 import { StockTakeModal } from './StockTakeModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
+import { TabBar } from './TabBar.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
@@ -455,26 +456,17 @@ export const InventoryPage: React.FC = () => {
                 </div>
             )}
             
-            <div className="tab-bar mt-2">
-                <button 
-                    onClick={() => setActiveTab('stock')}
-                    className={`tab-btn ${activeTab === 'stock' ? 'active' : ''}`}
-                >
-                    Current Stock
-                </button>
-                <button 
-                    onClick={() => setActiveTab('scrap')}
-                    className={`tab-btn ${activeTab === 'scrap' ? 'active' : ''}`}
-                >
-                    Scrap / Old Batteries ({scrapInventory.filter(s => s.status === 'In Stock').length})
-                </button>
-                <button 
-                    onClick={() => setActiveTab('suppliers')}
-                    className={`tab-btn ${activeTab === 'suppliers' ? 'active' : ''}`}
-                >
-                    Suppliers
-                </button>
-            </div>
+            <TabBar
+                tabs={[
+                    { id: 'stock' as const, label: 'Current Stock' },
+                    { id: 'scrap' as const, label: `Scrap / Old Batteries (${scrapInventory.filter(s => s.status === 'In Stock').length})` },
+                    { id: 'suppliers' as const, label: 'Suppliers' },
+                ]}
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                ariaLabel="Inventory views"
+                className="mt-2"
+            />
 
             {activeTab === 'stock' && (
                 <div className="card-section">
@@ -499,7 +491,19 @@ export const InventoryPage: React.FC = () => {
                                     
                                     return (
                                     <React.Fragment key={p.id}>
-                                        <tr className="border-b border-border-color hover:bg-bg-tertiary cursor-pointer" onClick={() => setExpandedProductId(expandedProductId === p.id ? null : p.id)}>
+                                        <tr
+                                            tabIndex={0}
+                                            aria-expanded={isExpanded}
+                                            className="border-b border-border-color hover:bg-bg-tertiary cursor-pointer"
+                                            onClick={() => setExpandedProductId(expandedProductId === p.id ? null : p.id)}
+                                            onKeyDown={(e) => {
+                                                if (e.target !== e.currentTarget) return;
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    setExpandedProductId(expandedProductId === p.id ? null : p.id);
+                                                }
+                                            }}
+                                        >
                                             <td className="p-4"><IconChevronDown className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`} /></td>
                                             <td className="p-4 font-medium text-text-primary">
                                                 {p.brandName} {p.name}

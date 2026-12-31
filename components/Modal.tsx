@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { IconX } from './icons.tsx';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 
 type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'full';
 
@@ -10,8 +11,6 @@ const SIZE_CLASSES: Record<ModalSize, string> = {
     xl: 'max-w-4xl',
     full: 'max-w-[95vw] max-h-[95vh]',
 };
-
-const FOCUSABLE_SELECTOR = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 interface ModalProps {
     onClose: () => void;
@@ -34,77 +33,20 @@ export const Modal: React.FC<ModalProps> = ({
     overlayClassName = '',
     closeOnBackdrop = true,
 }) => {
-    const panelRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        const previouslyFocused = document.activeElement as HTMLElement | null;
-
-        const panel = panelRef.current;
-        if (panel) {
-            const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-                .filter((el) => !el.hasAttribute('disabled'));
-            (focusables.length > 0 ? focusables[0] : panel).focus();
-        }
-
-        return () => {
-            if (previouslyFocused?.isConnected) {
-                previouslyFocused.focus();
-            }
-        };
-    }, []);
-
-    useEffect(() => {
-        const handleTab = (e: KeyboardEvent) => {
-            if (e.key !== 'Tab') return;
-            const panel = panelRef.current;
-            if (!panel) return;
-            const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-                .filter((el) => !el.hasAttribute('disabled'));
-            if (focusables.length === 0) {
-                e.preventDefault();
-                panel.focus();
-                return;
-            }
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            const active = document.activeElement;
-            if (e.shiftKey) {
-                if (active === first || active === panel || !panel.contains(active)) {
-                    e.preventDefault();
-                    last.focus();
-                }
-            } else if (active === last || !panel.contains(active)) {
-                e.preventDefault();
-                first.focus();
-            }
-        };
-        document.addEventListener('keydown', handleTab);
-        return () => document.removeEventListener('keydown', handleTab);
-    }, []);
-
-    useEffect(() => {
-        const handleKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
-        };
-        document.addEventListener('keydown', handleKey);
-        document.body.style.overflow = 'hidden';
-        return () => {
-            document.removeEventListener('keydown', handleKey);
-            document.body.style.overflow = '';
-        };
-    }, [onClose]);
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen: true,
+        onClose,
+        ariaLabel,
+        lockScroll: true,
+    });
 
     return (
         <div
             className={`modal-overlay ${overlayClassName}`}
             onClick={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}
-            role="dialog"
-            aria-modal="true"
-            aria-label={ariaLabel}
         >
             <div
-                ref={panelRef}
-                tabIndex={-1}
+                {...dialogProps}
                 className={`modal-panel ${SIZE_CLASSES[size]} ${className}`}
             >
                 {showClose && (

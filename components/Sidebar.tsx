@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Page } from '../types.ts';
 import { IconDashboard, IconSales, IconInventory, IconCharging, IconSettings, IconCustomers, IconReceipt, IconShieldCheck, IconReports, IconShoppingBag, IconBuildingBank, IconChevronDown, IconScan, IconX } from './icons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -7,6 +7,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { isPageAllowed } from '../utils/roleAccess.ts';
 import { BrandMark } from './BrandMark.tsx';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 
 interface NavLinkProps {
   icon: React.ReactElement<{ className?: string }>;
@@ -78,6 +79,31 @@ export const Sidebar: React.FC<SidebarProps> = ({ isSidebarOpen, setSidebarOpen,
   const { inventory, transactions } = useAppData();
   const { productTypes } = useMasterData();
   const { unreadCount: notificationCount } = useNotifications();
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const handleChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  const isMobileDrawerOpen = !isDesktop && isSidebarOpen;
+  const isMobileDrawerClosed = !isDesktop && !isSidebarOpen;
+  const closeSidebar = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
+
+  const { dialogProps } = useOverlayDialog<HTMLElement>({
+    isOpen: isMobileDrawerOpen,
+    onClose: closeSidebar,
+    ariaLabel: 'Navigation menu',
+    lockScroll: true,
+  });
 
   const { lowStockCount, overdueCount } = useMemo(() => {
     const lowStock = productTypes.filter(pt => {
@@ -116,8 +142,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ isSidebarOpen, setSidebarOpen,
 
   return (
     <>
-      <div className={`fixed inset-0 bg-black/40 z-30 transition-opacity md:hidden ${isSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`} onClick={() => setSidebarOpen(false)}></div>
-      <aside className={`flex-shrink-0 w-64 flex flex-col bg-glass-bg border-r border-glass-border shadow-lg backdrop-blur-lg backdrop-saturate-150 p-4 fixed md:relative h-full z-40 transition-transform duration-300 ease-out ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0`}>
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 bg-black/40 z-30 transition-opacity md:hidden ${isSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+        onClick={closeSidebar}
+      ></div>
+      <aside
+        {...dialogProps}
+        aria-label={isMobileDrawerOpen ? 'Navigation menu' : 'Sidebar navigation'}
+        aria-hidden={isMobileDrawerClosed ? 'true' : undefined}
+        inert={isMobileDrawerClosed ? true : undefined}
+        className={`flex-shrink-0 w-64 flex flex-col bg-glass-bg border-r border-glass-border shadow-lg backdrop-blur-lg backdrop-saturate-150 p-4 fixed md:relative h-full z-40 transition-transform duration-300 ease-out ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0`}
+      >
         <div className="flex items-center justify-between pb-4 border-b border-border-color">
           <div className="flex items-center space-x-2">
             <div className="flex-shrink-0">

@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Customer, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, PaymentVoucher, CustomerProfile } from '../types.ts';
 import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales } from './icons.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
+import { TabBar } from './TabBar.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
@@ -41,18 +42,6 @@ export const CustomerDetailModal: React.FC<{
         existingProfile?.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
         return map;
     });
-    
-    const TabButton: React.FC<{tab: typeof activeTab, label: string}> = ({ tab, label }) => {
-        const isActive = activeTab === tab;
-        return (
-            <button 
-                onClick={() => setActiveTab(tab)}
-                className={`tab-btn whitespace-nowrap ${isActive ? 'active' : ''}`}
-            >
-                {label}
-            </button>
-        )
-    };
 
     const statementData = useMemo(() => {
         let entries: Array<{ date: string, description: string, debit: number, credit: number, ref?: string }> = [];
@@ -198,13 +187,19 @@ export const CustomerDetailModal: React.FC<{
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-6 space-y-4">
-                    <div className="tab-bar overflow-x-auto">
-                         <TabButton tab="transactions" label={`Transactions (${transactions.length})`} />
-                         <TabButton tab="statement" label="Statement (Ledger)" />
-                         <TabButton tab="services" label={`Service Jobs (${serviceJobs.length})`} />
-                         <TabButton tab="warranty" label={`Warranties (${warrantyLogs.length})`} />
-                         <TabButton tab="pricing" label="Pricing & Credit" />
-                    </div>
+                    <TabBar
+                        tabs={[
+                            { id: 'transactions' as const, label: `Transactions (${transactions.length})` },
+                            { id: 'statement' as const, label: 'Statement (Ledger)' },
+                            { id: 'services' as const, label: `Service Jobs (${serviceJobs.length})` },
+                            { id: 'warranty' as const, label: `Warranties (${warrantyLogs.length})` },
+                            { id: 'pricing' as const, label: 'Pricing & Credit' },
+                        ]}
+                        activeTab={activeTab}
+                        onChange={setActiveTab}
+                        ariaLabel="Customer details"
+                        className="overflow-x-auto"
+                    />
                     
                     {activeTab === 'transactions' && (
                         <div className="space-y-2">

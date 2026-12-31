@@ -11,6 +11,7 @@ import { AI_PERIOD_LABELS, AiSnapshotPeriod, buildAiBusinessSnapshot } from '../
 import { AiActionCard } from './AiActionCard.tsx';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { IconSparkles, IconX } from './icons.tsx';
+import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 
 const SUGGESTED_QUESTIONS = [
     'Log ₹5000 rent expense in cash',
@@ -34,6 +35,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
     const aiSettings = config.preferences.aiSettings;
 
     const [isOpen, setIsOpen] = useState(false);
+    const closeChat = useCallback(() => setIsOpen(false), []);
+    const { dialogProps } = useOverlayDialog<HTMLDivElement>({
+        isOpen,
+        onClose: closeChat,
+        ariaLabel: 'AI Assistant',
+        lockScroll: false,
+    });
     const [messages, setMessages] = useState<AiChatMessage[]>([]);
     const [input, setInput] = useState('');
     const [loading, setLoading] = useState(false);
@@ -133,13 +141,18 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                 onClick={() => setIsOpen(open => !open)}
                 className="btn-icon relative"
                 aria-label={isOpen ? 'Close AI chat' : 'Open AI chat'}
+                aria-expanded={isOpen}
+                aria-haspopup="dialog"
                 title="Ask or run quick actions"
             >
                 <IconSparkles className="h-5 w-5 text-brand-red" />
             </button>
 
             {isOpen && (
-                <div className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(70vh,32rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden">
+                <div
+                    {...dialogProps}
+                    className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(70vh,32rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden"
+                >
                     <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border-color bg-bg-tertiary/60">
                         <div>
                             <h2 className="font-bold text-text-primary flex items-center gap-2">

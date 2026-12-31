@@ -180,11 +180,21 @@ const ResultCard: React.FC<{
             {item && onAdjust && !isSerialTrackedItem(item) && (
                 <div className="flex items-center gap-3">
                     <span className="text-sm text-text-muted">Adjust:</span>
-                    <button onClick={() => onAdjust(item, -1)} className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-red-bg text-status-red-text">
+                    <button
+                        type="button"
+                        onClick={() => onAdjust(item, -1)}
+                        className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-red-bg text-status-red-text"
+                        aria-label="Decrease stock"
+                    >
                         <IconMinus className="h-5 w-5" />
                     </button>
                     <span className="font-bold text-lg w-8 text-center">{item.stock}</span>
-                    <button onClick={() => onAdjust(item, 1)} className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-green-bg text-status-green-text">
+                    <button
+                        type="button"
+                        onClick={() => onAdjust(item, 1)}
+                        className="p-2 rounded-lg bg-bg-tertiary hover:bg-status-green-bg text-status-green-text"
+                        aria-label="Increase stock"
+                    >
                         <IconPlus className="h-5 w-5" />
                     </button>
                 </div>
@@ -1170,6 +1180,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 {mode !== 'inventory' && showScanner && (
                     <BarcodeScanner
                         onScan={processCode}
+                        onClose={prefs.fullscreenScanner ? () => setShowScanner(false) : undefined}
                         pauseOnScan={pauseOnScan}
                         scanSound={prefs.scanSound}
                         fullscreen={prefs.fullscreenScanner}
