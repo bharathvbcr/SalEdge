@@ -27,8 +27,9 @@ import { MobileModelPickerSheet } from './mobile/MobileModelPickerSheet.tsx';
 import { MobileConnectPanel } from './MobileConnectPanel.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
 import { DEFAULT_SALE_CATEGORIES } from '../constants.ts';
-import { extractGstFromFinalMulti } from '../utils/salePricing.ts';
-import { getGstRateForHsn, splitTaxAmount } from '../indianGST.ts';
+import { computeSaleTotals } from '../utils/salePricing.ts';
+import { getGstRateForHsn, getStateCodeFromGSTIN } from '../indianGST.ts';
+import { CartItem } from './sales/types.ts';
 
 type MobileMode = 'scan' | 'sale' | 'add' | 'count' | 'inventory' | 'warranty' | 'purchase';
 
@@ -605,23 +606,50 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     }, [addProductType, assignModelForSerial]);
 
     const computeQuickSaleTotals = useCallback((queue: MobileSaleQueueItem[]) => {
-        let subtotal = 0;
+        const cart: CartItem[] = [];
         for (const q of queue) {
             const inv = inventory.find(i => i.id === q.inventoryItemId);
-            if (inv && inv.stock > 0) subtotal += inv.mrp;
+            if (!inv || inv.stock <= 0) continue;
+            const pt = productTypes.find(p => p.id === inv.productTypeId);
+            const serial = q.serialNumber ?? q.scannedCode ?? inv.serialNumber ?? '';
+            cart.push({
+                itemId: inv.id,
+                name: q.label,
+                quantity: 1,
+                price: inv.mrp,
+                purchasePrice: inv.purchasePrice,
+                serialNumbers: serial ? [serial] : [''],
+                discount: { type: 'fixed', value: 0 },
+                hsnCode: pt?.hsnCode,
+                gstRate: getGstRateForHsn(pt?.hsnCode),
+                guaranteePeriodMonths: pt?.defaultGuaranteeMonths ?? 0,
+                warrantyPeriodMonths: pt?.defaultWarrantyMonths ?? 0,
+            });
         }
         const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
-        const total = subtotal;
-        // Per-item HSN rates so mixed-brand carts are taxed correctly.
-        const buckets = queue.flatMap(q => {
-            const inv = inventory.find(i => i.id === q.inventoryItemId);
-            if (!inv || inv.stock <= 0) return [];
-            const pt = productTypes.find(p => p.id === inv.productTypeId);
-            return [{ rate: getGstRateForHsn(pt?.hsnCode) ?? gstRate, net: inv.mrp }];
+        const totals = computeSaleTotals({
+            cart,
+            overallDiscount: { type: 'fixed', value: 0 },
+            additionalCharges: { description: '', amount: 0 },
+            pointsToRedeem: 0,
+            pointsRedemptionValue: 0,
+            taxRegime,
+            gstRate,
+            finalPriceOverride: null,
+            finalPriceLocked: false,
+            pricingMode: 'discount-drives',
+            isReturnMode: false,
+            clubBuybackWithDiscount: false,
+            isInterstate: false,
         });
-        const { taxAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
-        return { subtotal, total, taxAmount, taxRegime };
+        return {
+            subtotal: totals.itemsTotal,
+            total: totals.total,
+            taxAmount: totals.taxAmount,
+            taxRegime,
+            totals,
+        };
     }, [inventory, productTypes, activeFirm]);
 
     const executeQuickSale = useCallback(() => {
@@ -631,7 +659,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             return;
         }
 
-        const items: Parameters<typeof addTransaction>[0]['items'] = [];
+        const cart: CartItem[] = [];
         const skipped: string[] = [];
         for (const q of queue) {
             const inv = inventory.find(i => i.id === q.inventoryItemId);
@@ -641,13 +669,13 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             }
             const pt = productTypes.find(p => p.id === inv.productTypeId);
             const serial = q.serialNumber ?? q.scannedCode ?? inv.serialNumber ?? '';
-            items.push({
-                id: inv.id,
+            cart.push({
+                itemId: inv.id,
                 name: q.label,
                 quantity: 1,
                 price: inv.mrp,
                 purchasePrice: inv.purchasePrice,
-                serialNumbers: serial,
+                serialNumbers: serial ? [serial] : [''],
                 discount: { type: 'fixed', value: 0 },
                 hsnCode: pt?.hsnCode,
                 gstRate: getGstRateForHsn(pt?.hsnCode),
@@ -662,25 +690,57 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             addToast(`${skipped.length} item(s) no longer in stock and were skipped.`, 'warning');
         }
 
-        if (items.length === 0) {
+        if (cart.length === 0) {
             clearSaleQueue();
             setSaleQueue([]);
             setLastSaleScan(null);
             return;
         }
 
-        const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
         const taxRegime = activeFirm?.financials.taxRegime ?? 'Regular';
         const gstRate = activeFirm?.financials.gstRate ?? 0;
-        const total = subtotal;
-        // Per-item HSN rates + reconciled component split (matches desktop POS).
-        const buckets = items.map(item => ({
-            rate: item.gstRate ?? gstRate,
-            net: item.price * item.quantity,
-        }));
-        const { taxAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
-        const splits = splitTaxAmount(taxAmount, false);
+        const totals = computeSaleTotals({
+            cart,
+            overallDiscount: { type: 'fixed', value: 0 },
+            additionalCharges: { description: '', amount: 0 },
+            pointsToRedeem: 0,
+            pointsRedemptionValue: 0,
+            taxRegime,
+            gstRate,
+            finalPriceOverride: null,
+            finalPriceLocked: false,
+            pricingMode: 'discount-drives',
+            isReturnMode: false,
+            clubBuybackWithDiscount: false,
+            isInterstate: false,
+        });
 
+        const items: Parameters<typeof addTransaction>[0]['items'] = cart.map((c, idx) => {
+            const breakdown = totals.lineBreakdowns?.[idx];
+            return {
+                id: c.itemId,
+                name: c.name,
+                quantity: c.quantity,
+                price: c.price,
+                purchasePrice: c.purchasePrice,
+                serialNumbers: c.serialNumbers.join(', '),
+                discount: c.discount,
+                hsnCode: breakdown?.hsnCode ?? c.hsnCode,
+                gstRate: breakdown?.gstRate ?? c.gstRate,
+                cgstRate: breakdown?.cgstRate,
+                sgstRate: breakdown?.sgstRate,
+                igstRate: breakdown?.igstRate,
+                taxableValue: breakdown?.taxableValue,
+                cgstAmount: breakdown?.cgstAmount,
+                sgstAmount: breakdown?.sgstAmount,
+                igstAmount: breakdown?.igstAmount,
+                lineTotal: breakdown?.lineTotal,
+                guaranteePeriodMonths: c.guaranteePeriodMonths,
+                warrantyPeriodMonths: c.warrantyPeriodMonths,
+            };
+        });
+
+        const total = totals.total;
         addTransaction({
             firmId,
             type: 'Sale',
@@ -688,14 +748,17 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             customerName: 'Walk-in',
             customerPhone: '',
             items,
-            subtotal,
+            subtotal: totals.itemsTotal,
             discount: { type: 'percentage', value: 0 },
             taxRegime,
-            taxAmount,
+            taxAmount: totals.taxAmount,
             total,
-            totalCgst: splits.cgst,
-            totalSgst: splits.sgst,
-            totalIgst: 0,
+            placeOfSupply: getStateCodeFromGSTIN(activeFirm?.shopDetails.gstin || '') || undefined,
+            isInterstate: false,
+            totalCgst: totals.totalCgst,
+            totalSgst: totals.totalSgst,
+            totalIgst: totals.totalIgst ?? 0,
+            taxBuckets: totals.taxBuckets,
             priceIncludesTax: true,
             payments: [{ method: 'Cash', amount: total }],
             status: 'Paid',
@@ -1044,7 +1107,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 {showSettings && (
                     <div className="mb-3 p-3 bg-bg-secondary rounded-lg border border-border-color space-y-2 text-sm">
                         <label className="flex items-center justify-between">
-                            <span>Continuous scan (Sale/Count/Add/Bill)</span>
+                            <span>Continuous scan (Sale/Count/Add/Vendor Bill)</span>
                             <input type="checkbox" checked={prefs.continuousScan} onChange={e => updatePrefs({ continuousScan: e.target.checked })} />
                         </label>
                         <label className="flex items-center justify-between">
@@ -1060,7 +1123,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                 <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
                     <ModeTab label="Scan" active={mode === 'scan'} onClick={() => switchMode('scan')} />
                     <ModeTab label="Sale" active={mode === 'sale'} onClick={() => switchMode('sale')} badge={saleQueue.length} />
-                    <ModeTab label="Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
+                    <ModeTab label="Vendor Bill" active={mode === 'purchase'} onClick={() => switchMode('purchase')} />
                     <ModeTab label="Warranty" active={mode === 'warranty'} onClick={() => switchMode('warranty')} />
                     <ModeTab label="Add" active={mode === 'add'} onClick={() => switchMode('add')} badge={addSessionCount || undefined} />
                     <ModeTab label="Count" active={mode === 'count'} onClick={() => switchMode('count')} badge={countRows.length} />

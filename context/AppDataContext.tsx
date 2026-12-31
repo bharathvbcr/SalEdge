@@ -6,6 +6,7 @@ import { api } from '../utils/api.ts';
 import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, HeldBill } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
+import { backfillTransactionsTaxLines, needsTaxLineBackfill } from '../utils/gstBackfill.ts';
 import { useToast } from './ToastContext.tsx';
 import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
@@ -183,21 +184,21 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
     }, [heldBills, heldBillsLoading, isAdmin, setHeldBills, adoptOpsResponse]);
 
-    // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes.
-    // SalesForm used to persist returns with negative total/tax/item prices,
-    // while every report helper assumes positive values and flips direction
-    // off `type === 'Return'` — a full refund inflated customer spend/dues and
-    // drawer balances. Normalize once; the storage layer persists the fix.
+    // One-shot heal for legacy credit notes stored with NEGATIVE magnitudes,
+    // followed by one-time idempotent backfill of per-line GST breakdowns on
+    // legacy transactions (never mutating stored `total` or `taxAmount`).
     useEffect(() => {
         if (!isAdmin || txLoading) return;
         setTransactions(prev => {
-            if (!hasLegacyNegativeReturns(prev)) return prev;
-            return normalizeLegacyReturnSigns(prev);
+            const normalized = hasLegacyNegativeReturns(prev)
+                ? normalizeLegacyReturnSigns(prev)
+                : prev;
+            if (!needsTaxLineBackfill(normalized)) return normalized;
+            return backfillTransactionsTaxLines(normalized, productTypes, config.firms);
         });
-        // Runs once per mount; functional update keeps it self-healing but
-        // idempotent, so no loop is possible.
+        // Functional update keeps this self-healing and strictly idempotent.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isAdmin, txLoading, setTransactions]);
+    }, [isAdmin, txLoading, setTransactions, productTypes, config.firms]);
 
     const addAuditLog = useCallback((log: Omit<AuditLog, 'id' | 'date'>) => {
         const entry: AuditLog = {
