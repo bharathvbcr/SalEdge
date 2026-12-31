@@ -17,7 +17,6 @@ import { getDevFrontendPort } from './devRuntime.js';
 
 export interface CreateAppOptions {
     db?: DbStore;
-    jwtSecret?: string;
     allowRegistration?: boolean;
     allowedOrigins?: string[];
     distPath?: string;
@@ -65,8 +64,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
     const auth = createAuth({
         db,
-        jwtSecret: options.jwtSecret,
         allowRegistration: options.allowRegistration,
+        isCookieSecure: getServerUsesHttps,
     });
     const usersRoutes = createUsersRoutes(db);
     const dataRoutes = createDataRoutes(db);
@@ -192,6 +191,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.post('/api/auth/login', authRateLimiter, auth.loginHandler);
     app.post('/api/auth/register', registerRateLimiter, auth.registerHandler);
     app.post('/api/auth/change-password', auth.authMiddleware, changePasswordRateLimiter, auth.changePasswordHandler);
+    app.post('/api/auth/logout', auth.authMiddleware, auth.logoutHandler);
+    app.post('/api/auth/logout-all', auth.authMiddleware, auth.logoutAllHandler);
     app.get('/api/auth/me', auth.authMiddleware, auth.meHandler);
 
     app.get('/api/users', auth.authMiddleware, auth.adminMiddleware, usersRoutes.listUsersHandler);

@@ -107,7 +107,19 @@ before(async () => {
         body: JSON.stringify({ username: 'admin', password: 'admin123' }),
     });
     assert.equal(login.status, 200, 'seeded admin login must work');
-    adminToken = ((await login.json()) as { token: string }).token;
+    const loginBody = (await login.json()) as { token: string; mustChangePassword: boolean };
+    assert.equal(loginBody.mustChangePassword, true, 'seeded admin must rotate password first');
+
+    const rotated = await fetch(`${BASE}/api/auth/change-password`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${loginBody.token}`,
+        },
+        body: JSON.stringify({ currentPassword: 'admin123', newPassword: 'AdminStressPassword!1' }),
+    });
+    assert.equal(rotated.status, 200, 'password rotation must grant full session');
+    adminToken = ((await rotated.json()) as { token: string }).token;
 });
 
 after(async () => {
@@ -315,7 +327,7 @@ describe('stress: brute-force protection (run LAST — saturates limiter)', () =
         const valid = await fetch(`${BASE}/api/auth/login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: 'admin', password: 'admin123' }),
+            body: JSON.stringify({ username: 'admin', password: 'AdminStressPassword!1' }),
         });
         assert.equal(valid.status, 429, 'even correct creds are throttled once saturated');
     });

@@ -8,6 +8,11 @@ import { createDb, type DbStore } from '../../server/db.ts';
 
 export interface TestAppOptions extends Omit<CreateAppOptions, 'db'> {
     seedUsers?: boolean;
+    /**
+     * Seeded accounts must rotate their password before a session may touch
+     * business endpoints. Suites that are not about that flow start with it done.
+     */
+    seededPasswordsRotated?: boolean;
 }
 
 export interface ApiResponse<T = any> {
@@ -47,12 +52,14 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
     db.init();
     if (options.seedUsers !== false) {
         db.seedUsersIfEmpty();
+        if (options.seededPasswordsRotated !== false) {
+            for (const user of db.listUsers()) db.clearMustChangePasswordFlag(user.id);
+        }
     }
 
     let port = 0;
     const app = createApp({
         db,
-        jwtSecret: options.jwtSecret ?? 'test-jwt-secret-0123456789abcdef0123456789abcdef',
         allowRegistration: options.allowRegistration ?? false,
         allowedOrigins: options.allowedOrigins,
         isDevMode: options.isDevMode ?? true,

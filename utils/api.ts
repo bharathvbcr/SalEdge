@@ -13,11 +13,13 @@ export interface ApiUser {
 }
 export class ApiError extends Error {
     status: number;
+    code?: string;
     conflictData?: unknown;
     conflictVersion?: number;
-    constructor(message: string, status: number, extras?: { conflictData?: unknown; conflictVersion?: number }) {
+    constructor(message: string, status: number, extras?: { code?: string; conflictData?: unknown; conflictVersion?: number }) {
         super(message);
         this.status = status;
+        this.code = extras?.code;
         this.conflictData = extras?.conflictData;
         this.conflictVersion = extras?.conflictVersion;
     }
@@ -60,6 +62,7 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 
     const res = await fetch(path, {
         ...options,
+        credentials: 'include',
         headers,
         // Bound every request so a hung connection can never stall saves forever.
         signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
@@ -67,23 +70,28 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 
     if (!res.ok) {
         let message = `Request failed (${res.status})`;
+        let code: string | undefined;
         let conflictData: unknown;
         let conflictVersion: number | undefined;
         try {
             const body = await res.json();
             if (body.error) message = body.error;
+            if (typeof body.code === 'string') code = body.code;
             if (body.data !== undefined) conflictData = body.data;
             if (typeof body.version === 'number') conflictVersion = body.version;
         } catch { /* ignore */ }
         // An expired or invalidated session is not a "connection problem" —
         // surface it by ending the session so the lock screen re-authenticates
         // instead of letting users retry into the same 401.
-        // Login/register failures are excluded: there they are just bad credentials.
-        const isAuthEndpoint = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register');
+        // Login/register/logout failures are excluded.
+        const isAuthEndpoint =
+            path.startsWith('/api/auth/login')
+            || path.startsWith('/api/auth/register')
+            || path.startsWith('/api/auth/logout');
         if (res.status === 401 && !isAuthEndpoint) {
             notifyUnauthorized();
         }
-        throw new ApiError(message, res.status, { conflictData, conflictVersion });
+        throw new ApiError(message, res.status, { code, conflictData, conflictVersion });
     }
 
     if (res.status === 204) return undefined as T;
@@ -142,9 +150,21 @@ export const api = {
     },
 
     changePassword(currentPassword: string, newPassword: string) {
-        return request<{ ok: boolean; user: ApiUser }>('/api/auth/change-password', {
+        return request<{ ok: boolean; token?: string; user: ApiUser }>('/api/auth/change-password', {
             method: 'POST',
             body: JSON.stringify({ currentPassword, newPassword }),
+        });
+    },
+
+    logout() {
+        return request<{ ok: boolean }>('/api/auth/logout', {
+            method: 'POST',
+        });
+    },
+
+    logoutAll() {
+        return request<{ ok: boolean; revokedCount?: number }>('/api/auth/logout-all', {
+            method: 'POST',
         });
     },
 

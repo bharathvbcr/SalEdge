@@ -5,6 +5,8 @@ import { hashPassword } from './passwords.js';
 
 const MAX_BACKUPS = 10;
 const MAX_SNAPSHOTS = 5;
+const SESSION_PRUNE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_PRUNE_BATCH_SIZE = 500;
 
 export interface DbOptions {
     dataDir?: string;
@@ -20,6 +22,20 @@ export interface DbUser {
     is_active: number;
     created_at: string;
     must_change_password?: number;
+}
+
+export type SessionScope = 'full' | 'password_change_only';
+
+export interface DbSession {
+    id: number;
+    token_hash: string;
+    user_id: number;
+    scope: SessionScope;
+    created_at: string;
+    last_active_at: string;
+    expires_at: string;
+    revoked_at: string | null;
+    user_agent: string | null;
 }
 
 export type UserUpdateErrorCode = 'INVALID_PASSWORD' | 'LAST_ACTIVE_ADMIN';
@@ -70,6 +86,32 @@ export interface DbStore {
         id: number,
         updates: { displayName?: string; role?: 'admin' | 'staff'; isActive?: boolean; password?: string }
     ): DbUser | undefined;
+    createSession(params: {
+        tokenHash: string;
+        userId: number;
+        scope: SessionScope;
+        createdAt: string;
+        lastActiveAt: string;
+        expiresAt: string;
+        userAgent?: string | null;
+    }): DbSession;
+    getSessionByTokenHash(tokenHash: string): DbSession | undefined;
+    touchSessionActivity(sessionId: number, lastActiveAt: string): void;
+    revokeSessionById(sessionId: number, revokedAt?: string): number;
+    revokeAllUserSessions(
+        userId: number,
+        exceptSessionId?: number,
+        revokedAt?: string,
+    ): number;
+    rotateUserSessionOnPasswordChange(params: {
+        userId: number;
+        passwordHash: string;
+        newTokenHash: string;
+        nowIso: string;
+        expiresAt: string;
+        userAgent?: string | null;
+    }): DbSession;
+    pruneExpiredSessions(nowMs?: number): number;
     getData<T = unknown>(key: string): DataEnvelope<T> | null;
     setData(
         key: string,
@@ -229,6 +271,19 @@ export function createDb(options: DbOptions = {}): DbStore {
                     details TEXT,
                     snapshot TEXT
                 );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    scope TEXT NOT NULL DEFAULT 'full',
+                    created_at TEXT NOT NULL,
+                    last_active_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    user_agent TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+                CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
             `);
 
             // Append-only enforcement at the database level: no UPDATE or DELETE can ever succeed.
@@ -352,10 +407,132 @@ export function createDb(options: DbOptions = {}): DbStore {
                     `).run(displayName, role, isActive, id);
                 }
 
+                // A password reset or deactivation must end every live session at once.
+                if (passwordHash !== undefined || updates.isActive === false) {
+                    storeApi.revokeAllUserSessions(id);
+                }
+
                 return storeApi.getUserById(id);
             });
 
             return applyUpdate.immediate();
+        },
+
+        createSession(params: {
+            tokenHash: string;
+            userId: number;
+            scope: SessionScope;
+            createdAt: string;
+            lastActiveAt: string;
+            expiresAt: string;
+            userAgent?: string | null;
+        }): DbSession {
+            const result = requireDb().prepare(`
+                INSERT INTO sessions (token_hash, user_id, scope, created_at, last_active_at, expires_at, revoked_at, user_agent)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+            `).run(
+                params.tokenHash,
+                params.userId,
+                params.scope,
+                params.createdAt,
+                params.lastActiveAt,
+                params.expiresAt,
+                params.userAgent ?? null,
+            );
+            return requireDb().prepare('SELECT * FROM sessions WHERE id = ?').get(Number(result.lastInsertRowid)) as DbSession;
+        },
+
+        getSessionByTokenHash(tokenHash: string): DbSession | undefined {
+            return requireDb().prepare('SELECT * FROM sessions WHERE token_hash = ?').get(tokenHash) as DbSession | undefined;
+        },
+
+        touchSessionActivity(sessionId: number, lastActiveAt: string): void {
+            requireDb().prepare(`
+                UPDATE sessions SET last_active_at = ?
+                WHERE id = ? AND revoked_at IS NULL
+            `).run(lastActiveAt, sessionId);
+        },
+
+        revokeSessionById(sessionId: number, revokedAt = new Date().toISOString()): number {
+            const result = requireDb().prepare(`
+                UPDATE sessions SET revoked_at = ?
+                WHERE id = ? AND revoked_at IS NULL
+            `).run(revokedAt, sessionId);
+            return result.changes;
+        },
+
+        revokeAllUserSessions(
+            userId: number,
+            exceptSessionId?: number,
+            revokedAt = new Date().toISOString(),
+        ): number {
+            if (exceptSessionId !== undefined) {
+                const result = requireDb().prepare(`
+                    UPDATE sessions SET revoked_at = ?
+                    WHERE user_id = ? AND id != ? AND revoked_at IS NULL
+                `).run(revokedAt, userId, exceptSessionId);
+                return result.changes;
+            }
+            const result = requireDb().prepare(`
+                UPDATE sessions SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL
+            `).run(revokedAt, userId);
+            return result.changes;
+        },
+
+        /**
+         * Atomically updates the user's password, clears must_change_password, revokes
+         * every prior session (including the caller's old token), and creates a new
+         * full-scope session for the active device.
+         */
+        rotateUserSessionOnPasswordChange(params: {
+            userId: number;
+            passwordHash: string;
+            newTokenHash: string;
+            nowIso: string;
+            expiresAt: string;
+            userAgent?: string | null;
+        }): DbSession {
+            const tx = requireDb().transaction(() => {
+                requireDb().prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
+                    .run(params.passwordHash, params.userId);
+                requireDb().prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+                    .run(params.nowIso, params.userId);
+                return storeApi.createSession({
+                    tokenHash: params.newTokenHash,
+                    userId: params.userId,
+                    scope: 'full',
+                    createdAt: params.nowIso,
+                    lastActiveAt: params.nowIso,
+                    expiresAt: params.expiresAt,
+                    userAgent: params.userAgent ?? null,
+                });
+            });
+            return tx();
+        },
+
+        /**
+         * Deletes expired or revoked session rows older than 7 days in bounded batches
+         * so WAL writers are never stalled.
+         */
+        pruneExpiredSessions(nowMs = Date.now()): number {
+            const cutoffIso = new Date(nowMs - SESSION_PRUNE_RETENTION_MS).toISOString();
+            const stmt = requireDb().prepare(`
+                DELETE FROM sessions
+                WHERE id IN (
+                    SELECT id FROM sessions
+                    WHERE (revoked_at IS NOT NULL AND revoked_at < ?)
+                       OR expires_at < ?
+                    LIMIT ?
+                )
+            `);
+            let totalDeleted = 0;
+            while (true) {
+                const result = stmt.run(cutoffIso, cutoffIso, SESSION_PRUNE_BATCH_SIZE);
+                totalDeleted += result.changes;
+                if (result.changes < SESSION_PRUNE_BATCH_SIZE) break;
+            }
+            return totalDeleted;
         },
 
         getData<T = unknown>(key: string): DataEnvelope<T> | null {
@@ -591,6 +768,62 @@ export function updateUser(
     updates: { displayName?: string; role?: 'admin' | 'staff'; isActive?: boolean; password?: string }
 ): DbUser | undefined {
     return getDefaultDb().updateUser(id, updates);
+}
+
+export function createSession(params: {
+    tokenHash: string;
+    userId: number;
+    scope: SessionScope;
+    createdAt: string;
+    lastActiveAt: string;
+    expiresAt: string;
+    userAgent?: string | null;
+}): DbSession {
+    return getDefaultDb().createSession(params);
+}
+
+export function getSessionByTokenHash(tokenHash: string): DbSession | undefined {
+    return getDefaultDb().getSessionByTokenHash(tokenHash);
+}
+
+export function touchSessionActivity(sessionId: number, lastActiveAt: string): void {
+    getDefaultDb().touchSessionActivity(sessionId, lastActiveAt);
+}
+
+export function revokeSessionById(sessionId: number, revokedAt?: string): number {
+    return getDefaultDb().revokeSessionById(sessionId, revokedAt);
+}
+
+export function revokeAllUserSessions(
+    userId: number,
+    exceptSessionId?: number,
+    revokedAt?: string,
+): number {
+    return getDefaultDb().revokeAllUserSessions(userId, exceptSessionId, revokedAt);
+}
+
+/**
+ * Atomically updates the user's password, clears must_change_password, revokes
+ * every prior session (including the caller's old token), and creates a new
+ * full-scope session for the active device.
+ */
+export function rotateUserSessionOnPasswordChange(params: {
+    userId: number;
+    passwordHash: string;
+    newTokenHash: string;
+    nowIso: string;
+    expiresAt: string;
+    userAgent?: string | null;
+}): DbSession {
+    return getDefaultDb().rotateUserSessionOnPasswordChange(params);
+}
+
+/**
+ * Deletes expired or revoked session rows older than 7 days in bounded batches
+ * so WAL writers are never stalled.
+ */
+export function pruneExpiredSessions(nowMs?: number): number {
+    return getDefaultDb().pruneExpiredSessions(nowMs);
 }
 
 export function getData<T = unknown>(key: string): DataEnvelope<T> | null {

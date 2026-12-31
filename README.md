@@ -123,7 +123,7 @@ A production-grade, multi-user ERP and shop management system custom-built for m
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │                   Express API Server                   │
-│ (JWT Auth + Rate Limiting, GST Engine, E-Invoice GSP   │
+│ (Session Auth + Rate Limit, GST Engine, E-Invoice GSP   │
 │  Proxy, Append-Only Audit Log, SQLite Backups)         │
 └────────────────────┬───────────────┬───────────────────┘
                      │               │
@@ -244,7 +244,7 @@ Configure application parameters using a `.env` file in the root directory:
 | :--- | :--- | :--- |
 | `PORT` | `auto` | Express API port. If `auto`, it will bind to the first free port starting from 3001. |
 | `DATABASE_PATH` | `data/bsms.sqlite` | Absolute or relative path to the SQLite DB file. |
-| `JWT_SECRET` | *(dev fallback)* | JWT signing key. **Required in production — the server refuses to boot without it.** Generate with `openssl rand -hex 32`. |
+| `TRUST_PROXY` | *(disabled)* | Express `trust proxy` value (`true`, hop count, or subnet list). Set only when running behind a reverse proxy. |
 | `ALLOWED_ORIGINS` | *(localhost only)* | Comma-separated extra origins accepted by CORS (e.g., a LAN dev front-end). |
 | `ALLOW_REGISTRATION` | `false` | Enables self-registration UI on the lock screen. |
 | `SEMANTIC_LAYER_ENABLED` | `true` | Route assistant questions through the Python Semantic Layer. |

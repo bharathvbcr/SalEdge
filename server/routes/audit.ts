@@ -5,7 +5,7 @@ const MAX_SNAPSHOT_LENGTH = 20_000;
 
 export function createAuditRoutes(db: DbStore = getDefaultDb()) {
     /**
-     * Client-forwarded audit entry. Identity is stamped from the verified JWT —
+     * Client-forwarded audit entry. Identity is stamped from the verified session —
      * client-supplied user fields are ignored.
      */
     function createAuditHandler(req: Request, res: Response): void {

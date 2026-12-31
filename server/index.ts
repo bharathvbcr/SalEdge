@@ -4,7 +4,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import type { Server } from 'node:http';
-import { initDb, seedUsersIfEmpty, closeDb, backupDatabase } from './db.js';
+import { initDb, seedUsersIfEmpty, closeDb, backupDatabase, pruneExpiredSessions } from './db.js';
 import { createApp } from './app.js';
 import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai/semanticLayerProcess.js';
 import { logNetworkAccess } from './networkInfo.js';
@@ -14,6 +14,17 @@ import { getDevFrontendPort, writeDevRuntime } from './devRuntime.js';
 
 initDb();
 seedUsersIfEmpty();
+pruneExpiredSessions();
+
+const SESSION_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const sessionPruneTimer = setInterval(() => {
+    try {
+        pruneExpiredSessions();
+    } catch (err) {
+        console.warn('[sessions] Periodic prune failed:', err instanceof Error ? err.message : err);
+    }
+}, SESSION_PRUNE_INTERVAL_MS);
+sessionPruneTimer.unref();
 
 const distPath = path.resolve(process.cwd(), 'dist');
 const isDevMode = process.env.BSMS_DEV === 'true';
@@ -89,6 +100,7 @@ function gracefulShutdown(signal: string) {
     let exiting = false;
     const exit = () => { if (!exiting) { exiting = true; process.exit(0); } };
 
+    clearInterval(sessionPruneTimer);
     shutdownSemanticLayer();
 
     // Production builds persist one last online backup before closing.

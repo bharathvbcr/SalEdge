@@ -42,8 +42,26 @@ describe('auth lifecycle and user management (in-process API)', () => {
             assert.equal(res.status, 200);
             assert.equal(res.json.user.username, 'admin');
             assert.equal(res.json.user.role, 'admin');
-            assert.equal(res.json.user.mustChangePassword, true);
+            assert.equal(res.json.user.mustChangePassword, false);
             assert.equal(res.json.allowRegistration, false);
+        });
+
+        it('limits un-rotated seeded accounts to the password-change flow', async () => {
+            const fresh = await startTestApp({ seededPasswordsRotated: false });
+            try {
+                const login = await fresh.login('admin', 'admin123');
+                assert.equal(login.mustChangePassword, true);
+
+                const me = await fresh.request('/api/auth/me', { token: login.token });
+                assert.equal(me.status, 200);
+                assert.equal(me.json.user.mustChangePassword, true);
+
+                const blocked = await fresh.request('/api/data', { token: login.token });
+                assert.equal(blocked.status, 403);
+                assert.equal(blocked.json.code, 'PASSWORD_CHANGE_REQUIRED');
+            } finally {
+                await fresh.close();
+            }
         });
 
         it('validates and executes POST /api/auth/change-password and clears mustChangePassword', async () => {
@@ -249,10 +267,13 @@ describe('auth lifecycle and user management (in-process API)', () => {
             assert.equal(deactivated.status, 200);
             assert.equal(deactivated.json.user.isActive, false);
 
-            // Existing JWT for deactivated user must now fail with 401
+            // The password reset revoked the old session outright.
             const rejected = await app.request('/api/auth/me', { token: staffBefore.token });
             assert.equal(rejected.status, 401);
-            assert.equal(rejected.json.error, 'User not found or deactivated');
+            assert.equal(rejected.json.error, 'Invalid or expired session');
+            // Deactivation also ends the session opened after the reset.
+            const reloginRejected = await app.request('/api/auth/me', { token: relogin.token });
+            assert.equal(reloginRejected.status, 401);
         });
     });
 });

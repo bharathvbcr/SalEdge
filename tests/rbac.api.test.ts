@@ -94,14 +94,14 @@ describe('RBAC and middleware enforcement (in-process API)', () => {
 
             const badToken = await app.request(route.path, {
                 method: route.method,
-                token: 'not-a-valid-jwt',
+                token: 'not-a-valid-token',
                 body: route.body,
             });
             assert.equal(badToken.status, 401, `${route.method} ${route.path} should return 401 with invalid token`);
         }
     });
 
-    it('returns 403 for a valid staff JWT across every adminMiddleware route', async () => {
+    it('returns 403 for a valid staff session across every adminMiddleware route', async () => {
         for (const route of ADMIN_ROUTES) {
             const res = await app.request(route.path, {
                 method: route.method,
@@ -113,7 +113,7 @@ describe('RBAC and middleware enforcement (in-process API)', () => {
         }
     });
 
-    it('allows a valid admin JWT past adminMiddleware on every admin route', async () => {
+    it('allows a valid admin session past adminMiddleware on every admin route', async () => {
         for (const route of ADMIN_ROUTES) {
             const res = await app.request(route.path, {
                 method: route.method,
