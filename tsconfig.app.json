@@ -45,6 +45,7 @@
     "node_modules",
     "dist",
     "dist-server",
+    "dist-tauri-runtime",
     ".tsbuild",
     "server",
     "tests",
