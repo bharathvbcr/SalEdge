@@ -1,12 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Transaction, Firm, InvoicePaperSize } from '../types.ts';
-import { IconDownload, IconPrint } from './icons.tsx';
+import { IconClock, IconDownload, IconPrint } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { generateEInvoice, generateEWayBill, requiresEInvoice, requiresEWayBill } from '../utils/eInvoiceService.ts';
-import { getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
+import { computeTransactionBalanceDue, getEffectiveQuotationStatus, isNonSaleTransaction } from '../utils/transactionStatus.ts';
 import {
     isBillOfSupply,
     isEInvoiceEligible,
@@ -15,13 +15,27 @@ import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
 import { InvoiceTemplateRenderer } from './InvoiceTemplateRenderer.tsx';
 import {
     applyDynamicPrintPageStyle,
+    buildInvoiceUpiLink,
     normalizeInvoiceDocumentFromTransaction,
     PAPER_SIZE_META,
     PAPER_SIZE_ORDER,
     removeDynamicPrintPageStyle,
     resolveInvoiceTemplate,
 } from '../utils/invoiceTemplate.ts';
-import { downloadInvoicePdf } from '../utils/invoicePdfGenerator.ts';
+import { createReceiptPdfFile } from '../utils/documentPdf.ts';
+import {
+    mergeWhatsAppTemplates,
+    openWhatsApp,
+    renderWhatsAppTemplate,
+    shareFileOrDownload,
+} from '../utils/whatsappShare.ts';
+import {
+    buildCustomerKey,
+    formatRelativeReminderTime,
+    getLatestReminderForCustomer,
+    getLatestReminderForTransaction,
+    isWithinCooldown,
+} from '../utils/reminderLogs.ts';
 
 interface TransactionDetailModalProps {
     transaction: Transaction;
@@ -47,7 +61,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     const { config } = useConfig();
     const { productTypes } = useMasterData();
     const { addToast } = useToast();
-    const { updateTransactionCompliance, transactions } = useAppData();
+    const { updateTransactionCompliance, transactions, reminderLogs, logReminder } = useAppData();
+    const [confirmReminderCooldown, setConfirmReminderCooldown] = useState(false);
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
     const [isGeneratingEInvoice, setIsGeneratingEInvoice] = useState(false);
     const [isGeneratingEWayBill, setIsGeneratingEWayBill] = useState(false);
@@ -83,26 +98,93 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         [tx, firm, productTypes, loyaltySettings]
     );
 
-    const handleDownloadPdf = async () => {
+    const isQuotation = isNonSaleTransaction(tx);
+    const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
+    const balanceDue = computeTransactionBalanceDue(tx);
+    const customerKey = buildCustomerKey(tx.customerName, tx.customerPhone);
+    const latestReminder = useMemo(
+        () => getLatestReminderForTransaction(reminderLogs, tx.id) || getLatestReminderForCustomer(reminderLogs, customerKey),
+        [reminderLogs, tx.id, customerKey]
+    );
+    const inReminderCooldown = isWithinCooldown(latestReminder);
+
+    const buildWhatsappMessage = (mode: 'document' | 'reminder') => {
+        const templates = mergeWhatsAppTemplates(config.preferences.whatsappTemplates);
+        const currency = firm.financials.currencySymbol || '₹';
+        const dueDateMs = Date.parse(tx.paymentDueDate || tx.date);
+        const overdueDays = Number.isFinite(dueDateMs) && Date.now() > dueDateMs
+            ? Math.floor((Date.now() - dueDateMs) / 86400000)
+            : 0;
+        const templateText = mode === 'reminder'
+            ? templates.paymentReminder
+            : isQuotation ? templates.quotation : templates.invoice;
+
+        return renderWhatsAppTemplate(templateText, {
+            customerName: tx.customerName,
+            shopName: firm.shopDetails.name,
+            shopPhone: firm.shopDetails.phone || '',
+            documentType: invoiceDoc.documentTitle,
+            invoiceNumber: tx.invoiceNumber || tx.id,
+            date: new Date(tx.date).toLocaleDateString('en-IN'),
+            dueDate: new Date(tx.paymentDueDate || tx.date).toLocaleDateString('en-IN'),
+            totalAmount: `${currency}${tx.total.toFixed(2)}`,
+            amountDue: `${currency}${balanceDue.toFixed(2)}`,
+            overdueDays: overdueDays > 0 ? `${overdueDays} day${overdueDays === 1 ? '' : 's'} overdue` : 'Due now',
+            itemsSummary: tx.items.map(item => `${item.quantity}x ${item.name}`).join(', ') || 'Items',
+            upiLink: buildInvoiceUpiLink(invoiceDoc, firm),
+        });
+    };
+
+    const handlePdf = async (mode: 'download' | 'share') => {
         setIsGeneratingPdf(true);
         try {
-            await downloadInvoicePdf(invoiceDoc, firm, template, {
+            const prefix = isQuotation ? 'quotation' : (isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice');
+            const { pdf, file, filename } = await createReceiptPdfFile(invoiceDoc, firm, template, {
                 paperSize: selectedPaperSize,
-                filename: `${isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice'}-${tx.invoiceNumber || tx.id}.pdf`,
+                filename: `${prefix}-${tx.invoiceNumber || tx.id}.pdf`,
             });
+            if (mode === 'download') {
+                pdf.save(filename);
+                return;
+            }
+            const outcome = await shareFileOrDownload(
+                file,
+                `${invoiceDoc.documentTitle} #${tx.invoiceNumber || tx.id}`,
+                buildWhatsappMessage('document'),
+                () => pdf.save(filename)
+            );
+            if (outcome === 'downloaded') addToast(`Saved ${filename}`, 'success');
         } catch (err) {
             console.error('PDF generation failed:', err);
-            addToast('Failed to generate PDF.', 'error');
+            addToast(mode === 'share' ? 'Failed to share PDF.' : 'Failed to generate PDF.', 'error');
         } finally {
             setIsGeneratingPdf(false);
         }
     };
 
     const handleShareWhatsapp = () => {
-        const docLabel = isBillOfSupply(tx) ? 'Bill of Supply' : (isQuotation ? 'quotation' : 'invoice');
-        const message = `Hello ${tx.customerName},\nHere is your ${docLabel} #${tx.invoiceNumber || tx.id} from ${firm.shopDetails.name}.\nDate: ${new Date(tx.date).toLocaleDateString()}\nTotal Amount: ${firm.financials.currencySymbol}${tx.total.toFixed(2)}\n\nThank you for your business!`;
-        const encodedMessage = encodeURIComponent(message);
-        window.open(`https://wa.me/${tx.customerPhone ? '91' + tx.customerPhone : ''}?text=${encodedMessage}`, '_blank');
+        openWhatsApp(tx.customerPhone, buildWhatsappMessage('document'));
+    };
+
+    const handleSendPaymentReminder = () => {
+        if (inReminderCooldown && !confirmReminderCooldown) {
+            setConfirmReminderCooldown(true);
+            addToast(
+                `Reminded ${formatRelativeReminderTime(latestReminder!.sentAt)} — click "Send Anyway" to open WhatsApp again.`,
+                'warning'
+            );
+            return;
+        }
+        const message = buildWhatsappMessage('reminder');
+        openWhatsApp(tx.customerPhone, message);
+        logReminder({
+            customerId: customerKey,
+            transactionId: tx.id,
+            amountDue: balanceDue,
+            channel: 'whatsapp',
+        });
+        setConfirmReminderCooldown(false);
+        addToast('WhatsApp launched and reminder logged (delivery not confirmed).', 'success');
     };
 
     const handlePrint = () => {
@@ -126,8 +208,6 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         }
     }, [autoPrint, selectedPaperSize]);
 
-    const isQuotation = isNonSaleTransaction(tx);
-    const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
     const eInvoiceAllowed = isEInvoiceEligible(tx);
 
     const handleGenerateEInvoice = async () => {
@@ -353,8 +433,34 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     )}
                 </div>
                 <div className="flex gap-3 ml-auto flex-wrap">
+                    {!isQuotation && tx.type === 'Sale' && balanceDue > 0 && (
+                        <button
+                            type="button"
+                            onClick={handleSendPaymentReminder}
+                            className={confirmReminderCooldown ? 'btn-warning btn-sm' : 'btn-success btn-sm'}
+                            title={
+                                latestReminder
+                                    ? `Last reminded ${formatRelativeReminderTime(latestReminder.sentAt)}`
+                                    : 'Send WhatsApp payment reminder with UPI link'
+                            }
+                        >
+                            {confirmReminderCooldown
+                                ? 'Send Anyway'
+                                : latestReminder
+                                    ? <span className="inline-flex items-center gap-1"><IconClock className="h-3.5 w-3.5" /> Remind ({formatRelativeReminderTime(latestReminder.sentAt)})</span>
+                                    : 'Payment Reminder'}
+                        </button>
+                    )}
                     <button type="button" onClick={handleShareWhatsapp} className="btn-success">
-                        WhatsApp
+                        {isQuotation ? 'WhatsApp Quote' : 'WhatsApp'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handlePdf('share')}
+                        className="btn-secondary disabled:opacity-50"
+                        disabled={isGeneratingPdf}
+                    >
+                        Share PDF
                     </button>
                     {autoPrint ? (
                         <button type="button" onClick={handlePrintAndClose} className="btn-primary">
@@ -367,7 +473,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                     )}
                     <button
                         type="button"
-                        onClick={handleDownloadPdf}
+                        onClick={() => handlePdf('download')}
                         className="btn-secondary disabled:opacity-50"
                         disabled={isGeneratingPdf}
                     >

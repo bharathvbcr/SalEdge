@@ -1024,13 +1024,3 @@ export async function createInvoicePdfFile(
     const file = new File([pdf.output('blob')], filename, { type: 'application/pdf' });
     return { pdf, file, filename };
 }
-
-export async function downloadInvoicePdf(
-    doc: InvoiceDocumentData,
-    firm: Firm,
-    templateInput?: Partial<InvoiceTemplateConfig>,
-    options: { paperSize?: InvoicePaperSize; filename?: string } = {}
-): Promise<void> {
-    const { pdf, filename } = await createInvoicePdfFile(doc, firm, templateInput, options);
-    pdf.save(filename);
-}

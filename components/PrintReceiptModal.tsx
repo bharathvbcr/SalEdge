@@ -13,7 +13,14 @@ import {
     removeDynamicPrintPageStyle,
     resolveInvoiceTemplate,
 } from '../utils/invoiceTemplate.ts';
-import { downloadInvoicePdf } from '../utils/invoicePdfGenerator.ts';
+import { createReceiptPdfFile } from '../utils/documentPdf.ts';
+import { buildUpiPayLink } from '../utils/upiQr.ts';
+import {
+    mergeWhatsAppTemplates,
+    openWhatsApp,
+    renderWhatsAppTemplate,
+    shareFileOrDownload,
+} from '../utils/whatsappShare.ts';
 
 interface PrintReceiptModalProps {
     job: ServiceJob;
@@ -50,14 +57,42 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({ job, onClo
         window.print();
     };
 
-    const handleDownloadPdf = async () => {
+    const buildReceiptMessage = () => {
+        const amount = invoiceDoc?.amountPayable ?? 0;
+        const amountText = `${firm.financials.currencySymbol || '₹'}${amount.toFixed(2)}`;
+        return renderWhatsAppTemplate(mergeWhatsAppTemplates(config.preferences.whatsappTemplates).serviceReceipt, {
+            customerName: job.customerName,
+            shopName: firm.shopDetails.name,
+            shopPhone: firm.shopDetails.phone || '',
+            jobId: job.id,
+            date: new Date().toLocaleDateString('en-IN'),
+            vehicleDetails: job.vehicleDetails || 'N/A',
+            serviceDescription: job.issueDescription || 'Service',
+            totalAmount: amountText,
+            amountDue: amountText,
+            upiLink: buildUpiPayLink({
+                upiId: firm.financials.upiId,
+                payeeName: firm.shopDetails.name,
+                amount,
+                note: `Service Job ${job.id}`,
+            }),
+        });
+    };
+
+    const handlePdf = async (mode: 'download' | 'share') => {
         if (!firm || !invoiceDoc) return;
         setIsGeneratingPdf(true);
         try {
-            await downloadInvoicePdf(invoiceDoc, firm, template, {
+            const { pdf, file, filename } = await createReceiptPdfFile(invoiceDoc, firm, template, {
                 paperSize: selectedPaperSize,
                 filename: `service-receipt-${job.id}.pdf`,
             });
+            if (mode === 'download') {
+                pdf.save(filename);
+                return;
+            }
+            const outcome = await shareFileOrDownload(file, `Service Receipt ${job.id}`, buildReceiptMessage(), () => pdf.save(filename));
+            if (outcome === 'downloaded') addToast(`Saved ${filename}`, 'success');
         } catch (err) {
             console.error('Service receipt PDF generation failed:', err);
             addToast('Failed to generate service receipt PDF.', 'error');
@@ -114,10 +149,21 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({ job, onClo
 
             <ModalFooter className="print-hidden">
                 <button type="button" onClick={onClose} className="btn-secondary">Close</button>
-                <div className="flex gap-2">
+                <div className="flex gap-2 flex-wrap">
+                    <button type="button" onClick={() => openWhatsApp(job.customerPhone, buildReceiptMessage())} className="btn-success">
+                        WhatsApp
+                    </button>
                     <button
                         type="button"
-                        onClick={handleDownloadPdf}
+                        onClick={() => handlePdf('share')}
+                        disabled={isGeneratingPdf}
+                        className="btn-secondary disabled:opacity-50"
+                    >
+                        Share PDF
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handlePdf('download')}
                         disabled={isGeneratingPdf}
                         className="btn-secondary disabled:opacity-50"
                     >

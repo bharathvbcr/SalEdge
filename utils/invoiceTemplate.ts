@@ -602,6 +602,11 @@ export function sanitizePdfText(text: string): string {
         .replace(/[^\x09\x0A\x0D\x20-\xFF]/g, '');
 }
 
+/** True when any text in `value` would be dropped by `sanitizePdfText` (e.g. Devanagari names). */
+export function hasUnsupportedPdfText(value: unknown): boolean {
+    return /[^\x00-\xFF₹–—‘’“”•×]/.test(JSON.stringify(value) ?? '');
+}
+
 const DYNAMIC_PRINT_STYLE_ID = 'saledge-dynamic-print-page';
 
 export function applyDynamicPrintPageStyle(paperSize: InvoicePaperSize): void {

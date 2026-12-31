@@ -690,6 +690,34 @@ export interface AiChatResult {
     meta?: AiResponseMeta;
 }
 
+export type WhatsAppTemplatePreset = 'english' | 'hinglish';
+
+export type WhatsAppTemplateKey =
+    | 'invoice'
+    | 'quotation'
+    | 'paymentReminder'
+    | 'ledgerStatement'
+    | 'serviceReceipt';
+
+export interface WhatsAppTemplatesConfig {
+    preset: WhatsAppTemplatePreset;
+    invoice: string;
+    quotation: string;
+    paymentReminder: string;
+    ledgerStatement: string;
+    serviceReceipt: string;
+}
+
+export interface ReminderLog {
+    id: string;
+    customerId: string;
+    transactionId?: string;
+    sentAt: string; // ISO string
+    amountDue: number;
+    channel: 'whatsapp' | 'web_share';
+    sentByRole: UserRole;
+}
+
 export interface AppPreferences {
     defaultDashboardView: ReportPeriodPreference;
     defaultLowStockAlert: number;
@@ -705,6 +733,7 @@ export interface AppPreferences {
     /** True when the firm's aggregate turnover crosses the e-invoicing mandate threshold. */
     eInvoiceMandateApplied?: boolean;
     aiSettings?: AiSettings;
+    whatsappTemplates?: WhatsAppTemplatesConfig;
 }
 
 export interface Firm {

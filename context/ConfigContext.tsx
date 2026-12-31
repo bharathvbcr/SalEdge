@@ -3,6 +3,7 @@ import useApiStorage from '../hooks/useApiStorage.tsx';
 import { AppConfig, Firm, AppPreferences } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 import { resolveInvoiceTemplate } from '../utils/invoiceTemplate.ts';
+import { DEFAULT_WHATSAPP_TEMPLATES, mergeWhatsAppTemplates } from '../utils/whatsappShare.ts';
 
 const DEFAULT_TIER_DISCOUNTS = {
     silver: 0,
@@ -71,6 +72,7 @@ export const INITIAL_CONFIG: AppConfig = {
             ollamaVisionModel: 'auto',
             ollamaTextModel: 'auto',
         },
+        whatsappTemplates: { ...DEFAULT_WHATSAPP_TEMPLATES.english },
     },
 };
 
@@ -150,6 +152,7 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                     ...INITIAL_CONFIG.preferences.aiSettings!,
                     ...(config.preferences?.aiSettings || {}),
                 },
+                whatsappTemplates: mergeWhatsAppTemplates(config.preferences?.whatsappTemplates),
             },
         };
     }, [config]);
