@@ -92,6 +92,7 @@ def create_orchestrator(
             cache_dir=cfg.cache_dir,
             max_entries=cfg.cache_max_entries,
             ttl_seconds=cfg.cache_ttl_seconds,
+            tier1_ttl_seconds=cfg.tier1_cache_ttl_seconds,
             vector_backend=cfg.vector_backend.value,  # "faiss" | "chroma" (normalized in cache)
             threshold=ThresholdConfig(
                 initial_threshold=cfg.similarity_threshold,
@@ -184,6 +185,10 @@ class QueryInput(BaseModel):
     intent: str | None = None
     messages: list[ChatMessageInput] = Field(default_factory=list)
     response_format: Literal["json", "text"] | None = None
+    domains: list[str] | None = None
+    cache_scope: str | None = None
+    allow_template_cache: bool = False
+    skip_cache: bool = False
 
 
 class QueryOutput(BaseModel):
@@ -194,12 +199,29 @@ class QueryOutput(BaseModel):
     semantic_latency_ms: float
     total_latency_ms: float
     diagnostics: dict[str, Any]
+    entry_id: str | None = None
+    cache_tier: str | None = None
+    template: dict[str, Any] | None = None
 
 
 class FeedbackInput(BaseModel):
     entry_id: str
     was_valid: bool
     similarity: float = 0.0
+
+
+class InvalidateInput(BaseModel):
+    domains: list[str] = Field(default_factory=list)
+    all: bool = False
+    include_templates: bool = False
+
+
+class TemplateStoreInput(BaseModel):
+    query: str
+    system_prompt: str = "You are a helpful assistant."
+    template: dict[str, Any]
+    domains: list[str] = Field(default_factory=list)
+    cache_scope: str | None = None
 
 
 def _map_inference_exception(exc: Exception) -> HTTPException:
@@ -264,6 +286,10 @@ def query_endpoint(body: QueryInput) -> QueryOutput:
                 intent=body.intent,
                 messages=history,
                 response_format=body.response_format,
+                domains=body.domains,
+                cache_scope=body.cache_scope,
+                allow_template_cache=body.allow_template_cache,
+                skip_cache=body.skip_cache,
             )
         )
     except HTTPException:
@@ -280,6 +306,9 @@ def query_endpoint(body: QueryInput) -> QueryOutput:
         semantic_latency_ms=result.semantic_latency_ms,
         total_latency_ms=result.total_latency_ms,
         diagnostics=result.diagnostics,
+        entry_id=result.entry_id,
+        cache_tier=result.cache_tier,
+        template=result.template,
     )
 
 
@@ -291,6 +320,32 @@ def cache_feedback(body: FeedbackInput) -> dict[str, str]:
     if not body.was_valid:
         metrics.record_false_positive()
     return {"status": "ok"}
+
+
+@app.post("/v1/cache/invalidate")
+def cache_invalidate(body: InvalidateInput) -> dict[str, Any]:
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Orchestrator not initialized")
+    invalidated = orchestrator.cache.invalidate_domains(
+        body.domains,
+        invalidate_all=body.all,
+        include_templates=body.include_templates,
+    )
+    return {"status": "ok", "invalidated": invalidated}
+
+
+@app.post("/v1/cache/templates")
+def cache_store_template(body: TemplateStoreInput) -> dict[str, str]:
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Orchestrator not initialized")
+    entry_id = orchestrator.store_template(
+        query=body.query,
+        system_prompt=body.system_prompt,
+        template=body.template,
+        domains=body.domains,
+        cache_scope=body.cache_scope,
+    )
+    return {"status": "ok", "entry_id": entry_id}
 
 
 @app.get("/health")

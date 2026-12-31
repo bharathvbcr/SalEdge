@@ -25,7 +25,10 @@ export interface ResolvedAiSettings {
 
 export interface AiRequestOptions {
     timeoutMs?: number;
+    sessionId?: string;
 }
+
+export type AiProviderCallOptions = AiRequestOptions;
 
 export interface AiProvider {
     testConnection(): Promise<{ ok: boolean; message: string }>;

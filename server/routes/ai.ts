@@ -111,12 +111,22 @@ export async function extractPurchaseInvoiceHandler(req: Request, res: Response)
     }
 }
 
+/** Cache sessions are always owned by the signed-in user; the client may only subdivide its own. */
+function resolveAiSessionId(req: Request, clientSessionId: unknown): string | undefined {
+    const parts = [
+        req.user?.userId ? `user-${req.user.userId}` : '',
+        typeof clientSessionId === 'string' ? clientSessionId.trim().slice(0, 100) : '',
+    ].filter(Boolean);
+    return parts.length ? parts.join(':') : undefined;
+}
+
 export async function insightsHandler(req: Request, res: Response): Promise<void> {
     try {
-        const { period, businessSnapshot } = req.body as {
+        const { period, businessSnapshot, sessionId } = req.body as {
             aiSettings?: AiSettings;
             period?: string;
             businessSnapshot?: AiBusinessSnapshot;
+            sessionId?: string;
         };
 
         if (!businessSnapshot) {
@@ -129,7 +139,8 @@ export async function insightsHandler(req: Request, res: Response): Promise<void
 
         const provider = createAiProvider(resolved);
         const periodLabel = period || businessSnapshot.period || 'current period';
-        const result = await provider.generateInsights(businessSnapshot, periodLabel);
+        const effectiveSessionId = resolveAiSessionId(req, sessionId);
+        const result = await provider.generateInsights(businessSnapshot, periodLabel, { sessionId: effectiveSessionId });
         res.json({ ...result, generatedAt: new Date().toISOString() });
     } catch (err) {
         console.error('AI insights error:', err);
@@ -228,11 +239,12 @@ export async function ollamaModelsHandler(req: Request, res: Response): Promise<
 
 export async function chatHandler(req: Request, res: Response): Promise<void> {
     try {
-        const { messages, businessSnapshot, actionContext } = req.body as {
+        const { messages, businessSnapshot, actionContext, sessionId } = req.body as {
             aiSettings?: AiSettings;
             messages?: AiChatMessage[];
             businessSnapshot?: AiBusinessSnapshot;
             actionContext?: AiActionContext;
+            sessionId?: string;
         };
 
         if (!businessSnapshot) {
@@ -256,7 +268,8 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
-        const result = await provider.chat(messages, businessSnapshot, actionContext);
+        const effectiveSessionId = resolveAiSessionId(req, sessionId);
+        const result = await provider.chat(messages, businessSnapshot, actionContext, { sessionId: effectiveSessionId });
         res.json(result);
     } catch (err) {
         console.error('AI chat error:', err);
