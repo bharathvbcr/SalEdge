@@ -2,6 +2,7 @@ import { Transaction, Expense, Purchase, PaymentVoucher } from '../types.ts';
 import { PeriodSummarySnapshot, MonthlyBreakdownRow } from '../types.ts';
 import { computeCashMovements } from './cashLedger.ts';
 import { computeProfitLoss } from './reports.ts';
+import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export type DayBookTotals = {
     cashIn: number;
@@ -37,7 +38,7 @@ export function computeDayBook(
         return inDay(date) && (!firmId || firmId === 'all' || ownerFirmId === firmId);
     };
 
-    const dayTxns = transactions.filter(t => inDayInFirm(t.date, t.firmId));
+    const dayTxns = transactions.filter(t => !isNonSaleTransaction(t) && inDayInFirm(t.date, t.firmId));
     const dayExps = expenses.filter(e => inDay(e.date));
     const dayPurchases = purchases.filter(p => inDayInFirm(p.date, p.firmId));
     // Contra entries move money between the drawer and the bank, so they are
@@ -67,7 +68,7 @@ export function computePeriodSummary(
     const pl = computeProfitLoss(transactions, expenses);
     const movements = computeCashMovements(transactions, expenses);
     const transactionCount = transactions.filter(
-        t => t.status !== 'Quotation' && t.type !== 'Return'
+        t => !isNonSaleTransaction(t) && t.type !== 'Return'
     ).length;
 
     return {

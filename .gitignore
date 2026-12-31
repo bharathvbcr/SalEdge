@@ -22,6 +22,7 @@ src-tauri/WixTools/
 
 # Test Coverage & Tool Caches
 coverage/
+.tsbuild/
 *.tsbuildinfo
 .eslintcache
 
