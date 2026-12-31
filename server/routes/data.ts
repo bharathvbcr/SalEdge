@@ -3,7 +3,7 @@ import { getDefaultDb, type DbStore } from '../db.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 
-const ALLOWED_KEYS = new Set([
+export const ALLOWED_KEYS = new Set([
     'inventory',
     'scrapInventory',
     'serviceJobs',
@@ -14,6 +14,9 @@ const ALLOWED_KEYS = new Set([
     'purchases',
     'purchaseInvoiceQueue',
     'paymentVouchers',
+    'dailyCloses',
+    'monthlyCloses',
+    'yearlyCloses',
     'heldBills',
     'productTypes',
     'suppliers',

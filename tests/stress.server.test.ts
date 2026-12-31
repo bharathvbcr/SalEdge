@@ -229,6 +229,101 @@ describe('stress: adversarial payloads', () => {
     });
 });
 
+describe('stress: period-close persistence & allowlist', () => {
+    const periodCloseKeys = ['dailyCloses', 'monthlyCloses', 'yearlyCloses'] as const;
+
+    it('supports first-time 404, PUT/GET persistence, optimistic concurrency, and GET /api/data versions', async () => {
+        for (const key of periodCloseKeys) {
+            const initialGet = await req(`/api/data/${key}`);
+            assert.equal(initialGet.status, 404, `${key} should return 404 before first write`);
+
+            const initialPayload = [{ id: `${key}-1`, closedAt: '2026-01-01T00:00:00.000Z' }];
+            const createRes = await req(`/api/data/${key}`, {
+                method: 'PUT',
+                body: JSON.stringify({ value: initialPayload }),
+            });
+            assert.equal(createRes.status, 200, `${key} initial versionless PUT should succeed`);
+            const created = (await createRes.json()) as { ok: boolean; version: number };
+            assert.equal(created.ok, true);
+            assert.equal(created.version, 1);
+
+            const readBack = await req(`/api/data/${key}`);
+            assert.equal(readBack.status, 200);
+            const readJson = (await readBack.json()) as { data: unknown; version: number };
+            assert.deepEqual(readJson.data, initialPayload);
+            assert.equal(readJson.version, 1);
+
+            // Versionless overwrite and stale version must both be rejected with 409.
+            const versionlessConflict = await req(`/api/data/${key}`, {
+                method: 'PUT',
+                body: JSON.stringify({ value: [{ id: `${key}-clobber` }] }),
+            });
+            assert.equal(versionlessConflict.status, 409, `${key} versionless overwrite must return 409`);
+
+            const updatedPayload = [...initialPayload, { id: `${key}-2`, closedAt: '2026-01-02T00:00:00.000Z' }];
+            const updateRes = await req(`/api/data/${key}`, {
+                method: 'PUT',
+                body: JSON.stringify({ value: updatedPayload, version: 1 }),
+            });
+            assert.equal(updateRes.status, 200, `${key} matching-version PUT should succeed`);
+            const updated = (await updateRes.json()) as { ok: boolean; version: number };
+            assert.equal(updated.version, 2);
+
+            const staleConflict = await req(`/api/data/${key}`, {
+                method: 'PUT',
+                body: JSON.stringify({ value: [{ id: `${key}-stale` }], version: 1 }),
+            });
+            assert.equal(staleConflict.status, 409, `${key} stale-version PUT must return 409`);
+        }
+
+        const allRes = await req('/api/data');
+        assert.equal(allRes.status, 200);
+        const allData = (await allRes.json()) as Record<string, unknown> & { __versions: Record<string, number> };
+        for (const key of periodCloseKeys) {
+            assert.ok(Array.isArray(allData[key]), `GET /api/data must include ${key}`);
+            assert.equal((allData[key] as unknown[]).length, 2);
+            assert.equal(allData.__versions[key], 2, `GET /api/data __versions must include ${key}`);
+        }
+    });
+
+    it('imports period-close keys via POST /api/data/import and still rejects unknown keys with 400', async () => {
+        const importPayload = {
+            dailyCloses: [{ id: 'DC-import-1', date: '2026-03-31' }],
+            monthlyCloses: [{ id: 'MC-import-1', year: 2026, month: 3 }],
+            yearlyCloses: [{ id: 'YC-import-1', year: 2026 }],
+            notARealKey: [{ evil: true }],
+        };
+
+        const importRes = await req('/api/data/import', {
+            method: 'POST',
+            body: JSON.stringify(importPayload),
+        });
+        assert.equal(importRes.status, 200);
+        const importJson = (await importRes.json()) as { ok: boolean; imported: string[] };
+        assert.equal(importJson.ok, true);
+        assert.deepEqual([...importJson.imported].sort(), ['dailyCloses', 'monthlyCloses', 'yearlyCloses']);
+
+        const allRes = await req('/api/data');
+        assert.equal(allRes.status, 200);
+        const allData = (await allRes.json()) as Record<string, unknown> & { __versions: Record<string, number> };
+        assert.deepEqual(allData.dailyCloses, importPayload.dailyCloses);
+        assert.deepEqual(allData.monthlyCloses, importPayload.monthlyCloses);
+        assert.deepEqual(allData.yearlyCloses, importPayload.yearlyCloses);
+        assert.equal(allData.notARealKey, undefined);
+        for (const key of periodCloseKeys) {
+            assert.equal(allData.__versions[key], 3, `${key} version should increment after import`);
+        }
+
+        const unknownGet = await req('/api/data/notARealKey');
+        assert.equal(unknownGet.status, 400);
+        const unknownPut = await req('/api/data/notARealKey', {
+            method: 'PUT',
+            body: JSON.stringify({ value: [] }),
+        });
+        assert.equal(unknownPut.status, 400);
+    });
+});
+
 describe('stress: audit flood', () => {
     it('100 concurrent audit posts all persist, newest first', async () => {
         const results = await Promise.all(Array.from({ length: 100 }, (_, i) =>
