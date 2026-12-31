@@ -25,12 +25,37 @@ export function normalizeLegacyReturnSigns(transactions: Transaction[]): Transac
             taxAmount: Math.abs(t.taxAmount),
             subtotal: Math.abs(t.subtotal),
             additionalCharges: t.additionalCharges
-                ? { ...t.additionalCharges, amount: Math.abs(t.additionalCharges.amount) }
+                ? {
+                    ...t.additionalCharges,
+                    amount: Math.abs(t.additionalCharges.amount),
+                    taxableValue: abs(t.additionalCharges.taxableValue),
+                    cgstAmount: abs(t.additionalCharges.cgstAmount),
+                    sgstAmount: abs(t.additionalCharges.sgstAmount),
+                    igstAmount: abs(t.additionalCharges.igstAmount),
+                    lineTotal: abs(t.additionalCharges.lineTotal),
+                }
                 : t.additionalCharges,
-            items: t.items.map(i => ({ ...i, price: Math.abs(i.price) })),
+            items: t.items.map(i => ({
+                ...i,
+                price: Math.abs(i.price),
+                taxableValue: abs(i.taxableValue),
+                cgstAmount: abs(i.cgstAmount),
+                sgstAmount: abs(i.sgstAmount),
+                igstAmount: abs(i.igstAmount),
+                lineTotal: abs(i.lineTotal),
+            })),
             totalCgst: abs(t.totalCgst),
             totalSgst: abs(t.totalSgst),
             totalIgst: abs(t.totalIgst),
+            taxBuckets: t.taxBuckets?.map(b => ({
+                ...b,
+                taxableValue: Math.abs(b.taxableValue),
+                cgstAmount: Math.abs(b.cgstAmount),
+                sgstAmount: Math.abs(b.sgstAmount),
+                igstAmount: Math.abs(b.igstAmount),
+                taxAmount: Math.abs(b.taxAmount),
+                lineTotal: Math.abs(b.lineTotal),
+            })),
         };
     });
 }
