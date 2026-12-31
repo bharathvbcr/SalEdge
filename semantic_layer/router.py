@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
+from typing import Callable
 
 import numpy as np
 from numpy.typing import NDArray
+
+logger = logging.getLogger(__name__)
 
 
 class ModelTier(str, Enum):
@@ -48,6 +53,9 @@ class SemanticRouter:
         threshold_high: float = 0.7,
         prototype_embeddings: NDArray[np.float32] | None = None,
         config: RouterConfig | None = None,
+        tier_refresh_fn: Callable[[], tuple[str | None, str | None, str | None]] | None = None,
+        tier_refresh_cooldown_s: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # RouterConfig uses slots=True, so class-attribute access returns slot
         # descriptors rather than field defaults. Read defaults from an instance.
@@ -68,9 +76,59 @@ class SemanticRouter:
         self.threshold_low = cfg.threshold_low
         self.threshold_high = cfg.threshold_high
         self._prototype_embeddings = prototype_embeddings
+        self._tier_refresh_fn = tier_refresh_fn
+        self._tier_refresh_cooldown_s = max(0.0, tier_refresh_cooldown_s)
+        self._clock = clock
+        self._refresh_lock = threading.Lock()
+        self._last_refresh_attempt: float | None = None
 
     def set_prototype_embeddings(self, embeddings: NDArray[np.float32]) -> None:
         self._prototype_embeddings = embeddings
+
+    def update_tier_models(
+        self,
+        small: str | None,
+        medium: str | None,
+        large: str | None,
+    ) -> None:
+        if small:
+            self.tier_models[ModelTier.SMALL] = small
+        if medium:
+            self.tier_models[ModelTier.MEDIUM] = medium
+        if large:
+            self.tier_models[ModelTier.LARGE] = large
+
+    def _ensure_tier_model(self, tier: ModelTier) -> str:
+        model_id = self.tier_models[tier]
+        if model_id:
+            return model_id
+
+        with self._refresh_lock:
+            model_id = self.tier_models[tier]
+            if model_id:
+                return model_id
+
+            if self._tier_refresh_fn is not None:
+                now = self._clock()
+                cooldown_elapsed = (
+                    self._last_refresh_attempt is None
+                    or (now - self._last_refresh_attempt) >= self._tier_refresh_cooldown_s
+                )
+                if cooldown_elapsed:
+                    self._last_refresh_attempt = now
+                    try:
+                        small, medium, large = self._tier_refresh_fn()
+                        self.update_tier_models(small, medium, large)
+                    except Exception as exc:
+                        logger.warning("Lazy Ollama tier discovery failed: %s", exc)
+
+            model_id = self.tier_models[tier]
+
+        if not model_id:
+            raise RuntimeError(
+                "No Ollama tier models are available; Ollama may be unreachable or have no models installed."
+            )
+        return model_id
 
     def route(self, query: str, query_embedding: NDArray[np.float32]) -> RouteDecision:
         t0 = time.perf_counter()
@@ -89,9 +147,11 @@ class SemanticRouter:
             max_tokens, temperature = 4096, 0.7
             rationale = f"High complexity ({score:.2f}): multi-step reasoning/code"
 
+        model_id = self._ensure_tier_model(tier)
+
         return RouteDecision(
             tier=tier,
-            model_id=self.tier_models[tier],
+            model_id=model_id,
             complexity_score=score,
             max_tokens=max_tokens,
             temperature=temperature,
