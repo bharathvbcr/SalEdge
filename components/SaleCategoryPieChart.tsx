@@ -74,7 +74,7 @@ export const SaleCategoryPieChart: React.FC<SaleCategoryPieChartProps> = ({ tran
                             ))}
                         </Pie>
                         <Tooltip
-                            formatter={(value: number) => `${defaultFirm?.financials.currencySymbol || '₹'}${value.toLocaleString('en-IN')}`}
+                            formatter={(value) => `${defaultFirm?.financials.currencySymbol || '₹'}${Number(value).toLocaleString('en-IN')}`}
                             contentStyle={{
                                 backgroundColor: 'var(--bg-secondary)',
                                 borderColor: 'var(--border-color)',

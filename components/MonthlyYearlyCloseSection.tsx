@@ -399,7 +399,7 @@ export const AnnualSummarySection: React.FC<{
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis dataKey="label" tick={{ fontSize: 10 }} />
                         <YAxis tick={{ fontSize: 10 }} />
-                        <Tooltip formatter={(v: number) => `${currencySymbol}${v.toLocaleString('en-IN')}`} />
+                        <Tooltip formatter={(v) => `${currencySymbol}${Number(v).toLocaleString('en-IN')}`} />
                         <Bar dataKey="revenue" fill="#3b82f6" name="Revenue" />
                         <Bar dataKey="profit" fill="#16a34a" name="Profit" />
                     </BarChart>

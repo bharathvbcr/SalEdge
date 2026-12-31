@@ -878,7 +878,7 @@ export const ReportsPage: React.FC = () => {
                                     <CartesianGrid strokeDasharray="3 3" />
                                     <XAxis dataKey="label" tick={{ fontSize: 10 }} />
                                     <YAxis tick={{ fontSize: 10 }} />
-                                    <Tooltip formatter={(v: number) => `${currencySymbol}${v.toLocaleString('en-IN')}`} />
+                                    <Tooltip formatter={(v) => `${currencySymbol}${Number(v).toLocaleString('en-IN')}`} />
                                     <Bar dataKey="revenue" fill="#D32F2F" name="Revenue" />
                                 </BarChart>
                             </ResponsiveContainer>
@@ -896,7 +896,7 @@ export const ReportsPage: React.FC = () => {
                                 <CartesianGrid strokeDasharray="3 3" />
                                 <XAxis dataKey="label" tick={{ fontSize: 10 }} />
                                 <YAxis tick={{ fontSize: 10 }} />
-                                <Tooltip formatter={(v: number) => `${currencySymbol}${v.toLocaleString('en-IN')}`} />
+                                <Tooltip formatter={(v) => `${currencySymbol}${Number(v).toLocaleString('en-IN')}`} />
                                 <Legend />
                                 <Bar dataKey="currentYear" fill="#3b82f6" name="This Year" />
                                 <Bar dataKey="previousYear" fill="#94a3b8" name="Last Year" />
@@ -910,7 +910,7 @@ export const ReportsPage: React.FC = () => {
                                 <CartesianGrid strokeDasharray="3 3" />
                                 <XAxis dataKey="date" tick={{ fontSize: 9 }} tickFormatter={d => d.slice(5)} />
                                 <YAxis tick={{ fontSize: 10 }} />
-                                <Tooltip formatter={(v: number) => `${currencySymbol}${v.toLocaleString('en-IN')}`} />
+                                <Tooltip formatter={(v) => `${currencySymbol}${Number(v).toLocaleString('en-IN')}`} />
                                 <Line type="monotone" dataKey="predicted" stroke="#D32F2F" strokeWidth={2} dot={false} name="Revenue" strokeDasharray="4 4" />
                             </LineChart>
                         </ResponsiveContainer>

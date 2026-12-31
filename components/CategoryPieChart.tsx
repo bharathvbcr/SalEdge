@@ -103,7 +103,7 @@ export const CategoryPieChart: React.FC<CategoryPieChartProps> = ({ transactions
                         </Pie>
                         <Tooltip
                             // Fix: Use defaultFirm for currency symbol.
-                            formatter={(value: number) => `${defaultFirm?.financials.currencySymbol || '₹'}${value.toLocaleString('en-IN')}`}
+                            formatter={(value) => `${defaultFirm?.financials.currencySymbol || '₹'}${Number(value).toLocaleString('en-IN')}`}
                             contentStyle={{
                                 backgroundColor: 'var(--bg-secondary)',
                                 borderColor: 'var(--border-color)',

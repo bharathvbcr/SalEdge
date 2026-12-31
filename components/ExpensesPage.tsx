@@ -136,7 +136,7 @@ export const ExpensesPage: React.FC = () => {
                                     ))}
                                 </Pie>
                                 <Tooltip 
-                                     formatter={(value: number) => `${defaultFirm?.financials.currencySymbol || '₹'}${value.toLocaleString('en-IN')}`}
+                                     formatter={(value) => `${defaultFirm?.financials.currencySymbol || '₹'}${Number(value).toLocaleString('en-IN')}`}
                                      contentStyle={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)', borderRadius: '0.5rem' }}
                                 />
                                 <Legend 
