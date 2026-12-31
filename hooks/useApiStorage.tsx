@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
 import { api, ApiError } from '../utils/api.ts';
 import type { ConflictItem } from '../utils/dataPatchTypes.ts';
+import { subscribeDataVersionEvents } from '../utils/dataEvents.ts';
 
 type ConflictHandler = (message: string) => void;
 type SaveErrorHandler = (message: string, key: string) => void;
@@ -102,10 +103,9 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
-function useApiStorage<T>(
-    key: string,
-    initialValue: T
-): [T, Dispatch<SetStateAction<T>>, boolean, (data: T, version: number) => void] {
+export type AdoptServerValue<T> = (data: T, version: number) => void;
+
+function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean, AdoptServerValue<T>] {
     const [storedValue, setStoredValue] = useState<T>(initialValue);
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
@@ -145,6 +145,8 @@ function useApiStorage<T>(
             }
             return data;
         });
+        markHydrationRecovered(key);
+
         const channel = getSyncChannel();
         channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
     }, [clearTimers, key]);
@@ -336,10 +338,19 @@ function useApiStorage<T>(
             unsubscribe = () => channel.removeEventListener('message', onMessage);
         }
 
+        const unsubscribeSse = subscribeDataVersionEvents(versions => {
+            const remoteVersion = versions[key];
+            if (typeof remoteVersion !== 'number') return;
+            if (versionRef.current === undefined || remoteVersion > versionRef.current) {
+                void refreshIfStale();
+            }
+        });
+
         return () => {
             window.removeEventListener('focus', onFocus);
             document.removeEventListener('visibilitychange', onFocus);
             unsubscribe?.();
+            unsubscribeSse();
         };
     }, [refreshIfStale, key]);
 

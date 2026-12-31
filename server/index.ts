@@ -27,6 +27,18 @@ import {
     createBackupHandler,
     listBackupsHandler,
 } from './routes/data.js';
+import { dataEventsHandler, closeAllEventStreams } from './routes/events.js';
+import {
+    createTransactionHandler,
+    convertQuotationHandler,
+    updateTransactionHandler,
+    deleteTransactionHandler,
+} from './routes/transactions.js';
+import {
+    createPurchaseHandler,
+    updatePurchaseHandler,
+    deletePurchaseHandler,
+} from './routes/purchases.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
@@ -158,12 +170,22 @@ app.post('/api/users', authMiddleware, adminMiddleware, createUserHandler);
 app.patch('/api/users/:id', authMiddleware, adminMiddleware, updateUserHandler);
 
 app.get('/api/data', authMiddleware, getAllDataHandler);
+app.get('/api/data/events', authMiddleware, dataEventsHandler);
 app.get('/api/data/:key', authMiddleware, getDataHandler);
 app.put('/api/data/:key', authMiddleware, putDataHandler);
 app.patch('/api/data/:key', authMiddleware, patchDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
 app.post('/api/transactions/commit', authMiddleware, commitTransactionHandler);
+
+app.post('/api/transactions', authMiddleware, createTransactionHandler);
+app.post('/api/transactions/:id/convert', authMiddleware, convertQuotationHandler);
+app.put('/api/transactions/:id', authMiddleware, updateTransactionHandler);
+app.delete('/api/transactions/:id', authMiddleware, adminMiddleware, deleteTransactionHandler);
+
+app.post('/api/purchases', authMiddleware, adminMiddleware, createPurchaseHandler);
+app.put('/api/purchases/:id', authMiddleware, adminMiddleware, updatePurchaseHandler);
+app.delete('/api/purchases/:id', authMiddleware, adminMiddleware, deletePurchaseHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);
@@ -274,6 +296,7 @@ function gracefulShutdown(signal: string) {
     const exit = () => { if (!exiting) { exiting = true; process.exit(0); } };
 
     shutdownSemanticLayer();
+    closeAllEventStreams();
 
     // Production builds persist one last online backup before closing.
     const finish = () => {

@@ -14,6 +14,7 @@ import {
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
 import type { CommitTransactionRequest, EntityPatchOp, PatchDataOptions } from '../../utils/dataPatchTypes.js';
+import { broadcastDataVersions } from './events.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 
@@ -134,6 +135,7 @@ export function putDataHandler(req: Request, res: Response): void {
             });
             return;
         }
+        broadcastDataVersions({ [key]: result.version });
         res.json({ ok: true, version: result.version });
         return;
     }
@@ -149,6 +151,7 @@ export function putDataHandler(req: Request, res: Response): void {
         return;
     }
 
+    broadcastDataVersions({ [key]: result.version });
     res.json({ ok: true, version: result.version });
 }
 
@@ -198,6 +201,7 @@ export function patchDataHandler(req: Request, res: Response): void {
             res.status(409).json(result);
             return;
         }
+        broadcastDataVersions({ [key]: result.version });
         res.json(result);
     } catch (err) {
         console.error(`[patch:${key}] failed:`, err instanceof Error ? err.message : err);
@@ -270,6 +274,9 @@ export function commitTransactionHandler(req: Request, res: Response): void {
         return;
     }
 
+    broadcastDataVersions(Object.fromEntries(
+        Object.entries(result.collections).filter(([, c]) => c.version > 0).map(([k, c]) => [k, c.version]),
+    ));
     res.json(result);
 }
 
@@ -296,6 +303,7 @@ export function bulkImportHandler(req: Request, res: Response): void {
     const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
     setBulkData(filtered);
+    broadcastDataVersions(getAllDataVersions());
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
@@ -318,6 +326,7 @@ export function resetDataHandler(req: Request, res: Response): void {
 
     const snapshotKey = createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
     clearAllData();
+    broadcastDataVersions(getAllDataVersions());
 
     appendAuditLog({
         userId: req.user?.userId,

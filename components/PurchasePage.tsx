@@ -28,8 +28,8 @@ import { QuickCreateEntityDrawer, QuickCreateEntityRequest } from './QuickCreate
 
 const PurchaseFormModal: React.FC<{
     onClose: () => void;
-    onSave: (purchase: Omit<Purchase, 'id'>) => void;
-    onUpdate?: (purchase: Purchase) => void;
+    onSave: (purchase: Omit<Purchase, 'id'>) => Promise<Purchase | null> | void;
+    onUpdate?: (purchase: Purchase) => Promise<boolean> | void;
     existingPurchase?: Purchase | null;
     initialInvoiceImage?: string;
     linkedUploadId?: string;
@@ -418,14 +418,17 @@ const PurchaseFormModal: React.FC<{
         };
     }, [items]);
 
+    const [isSaving, setIsSaving] = useState(false);
+
     useEffect(() => {
         if (formData.paymentStatus === 'Paid') {
             setFormData(prev => prev.paidAmount === totals.total ? prev : { ...prev, paidAmount: totals.total });
         }
     }, [formData.paymentStatus, totals.total]);
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isSaving) return;
         if (items.length === 0) {
             addToast('Please add items to purchase', 'warning');
             return;
@@ -470,13 +473,20 @@ const PurchaseFormModal: React.FC<{
             invoiceImage,
         };
 
-        if (isEdit && existingPurchase && onUpdate) {
-            onUpdate({ ...payload, id: existingPurchase.id });
-        } else {
-            onSave(payload);
-            if (linkedUploadId) onConsumeUpload?.(linkedUploadId);
+        setIsSaving(true);
+        try {
+            if (isEdit && existingPurchase && onUpdate) {
+                const ok = await onUpdate({ ...payload, id: existingPurchase.id });
+                if (ok === false) return;
+            } else {
+                const created = await onSave(payload);
+                if (created === null) return;
+                if (linkedUploadId) onConsumeUpload?.(linkedUploadId);
+            }
+            onClose();
+        } finally {
+            setIsSaving(false);
         }
-        onClose();
     };
 
     const handleInvoiceImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1178,7 +1188,7 @@ export const PurchasePage: React.FC = () => {
         [purchases],
     );
 
-    const handleAttachPhoto = () => {
+    const handleAttachPhoto = async () => {
         if (!attachUpload || !attachPurchaseId) {
             addToast('Select a purchase bill to attach the photo.', 'warning');
             return;
@@ -1188,12 +1198,13 @@ export const PurchasePage: React.FC = () => {
             addToast('Purchase not found.', 'error');
             return;
         }
-        updatePurchase({
+        const ok = await updatePurchase({
             ...target,
             invoiceImage: attachUpload.image,
             supplierInvoiceNumber: target.supplierInvoiceNumber || attachUpload.supplierInvoiceNumber || '',
             notes: [target.notes, attachUpload.notes].filter(Boolean).join('\n') || target.notes,
         });
+        if (!ok) return;
         removePurchaseInvoiceUpload(attachUpload.id);
         setAttachUpload(null);
         setAttachPurchaseId('');
@@ -1525,8 +1536,8 @@ export const PurchasePage: React.FC = () => {
                     title="Delete Purchase"
                     message={`Delete purchase ${purchaseToDelete.supplierInvoiceNumber}? Stock will be reversed if received.`}
                     confirmText="Delete"
-                    onConfirm={() => {
-                        deletePurchase(purchaseToDelete.id, userRole!, true);
+                    onConfirm={async () => {
+                        await deletePurchase(purchaseToDelete.id, userRole!, true);
                         setPurchaseToDelete(null);
                     }}
                     onCancel={() => setPurchaseToDelete(null)}

@@ -62,6 +62,7 @@ export function initDb(): void {
     db = new Database(DB_PATH);
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
 
     db.exec(`
         CREATE TABLE IF NOT EXISTS users (
@@ -1106,6 +1107,16 @@ export function setBulkData(data: Record<string, unknown>): void {
         }
     });
     insert(Object.entries(data));
+}
+
+/**
+ * Execute a multi-collection mutation inside a SQLite BEGIN IMMEDIATE
+ * transaction so concurrent writers serialize cleanly and any thrown error
+ * rolls back all reads/writes (including audit_log entries) atomically.
+ */
+export function runImmediateTransaction<T>(fn: () => T): T {
+    const txn = db.transaction(fn);
+    return txn.immediate();
 }
 
 export function clearAllData(): void {
