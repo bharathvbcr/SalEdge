@@ -27,6 +27,7 @@ import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { DailyCloseSection } from './DailyCloseSection.tsx';
 import { WeeklySummarySection, AnnualSummarySection, MonthlyYearlyCloseSection } from './MonthlyYearlyCloseSection.tsx';
 import {
+    buildGstLookup,
     buildGstr1Report,
     computeCmp08,
     computeGstr3b,
@@ -80,7 +81,7 @@ export const ReportsPage: React.FC = () => {
 
     usePageIntent(applyReportsFilterIntent);
 
-    const { filteredTransactions, periodTransactions, periodPurchases, filteredExpenses, periodDays } = useMemo(() => {
+    const { filteredTransactions, periodTransactions, filteredPurchases, filteredExpenses, periodDays } = useMemo(() => {
         const range = getReportDateRange(filter);
         const inRangeTransactions = filterByDateRange(transactions, range);
         const inRangePurchases = filterByDateRange(purchases, range);
@@ -89,7 +90,7 @@ export const ReportsPage: React.FC = () => {
         return {
             filteredTransactions: firmFiltered,
             periodTransactions: inRangeTransactions,
-            periodPurchases: inRangePurchases,
+            filteredPurchases: inRangePurchases.filter(p => firmFilter === 'all' || p.firmId === firmFilter),
             filteredExpenses: filterByDateRange(expenses, range),
             periodDays: range.periodDays,
         };
@@ -195,6 +196,11 @@ export const ReportsPage: React.FC = () => {
         return purchases.filter(p => p.firmId === firmFilter);
     }, [purchases, firmFilter]);
 
+    const gstLookup = useMemo(
+        () => buildGstLookup(config.firms, suppliers),
+        [config.firms, suppliers]
+    );
+
     const allFirmTransactions = useMemo(() => {
         if (firmFilter === 'all') return transactions;
         return transactions.filter(t => t.firmId === firmFilter);
@@ -257,8 +263,8 @@ export const ReportsPage: React.FC = () => {
     );
 
     const gstr3b = useMemo(
-        () => (isRegularFirm ? computeGstr3b(filteredTransactions, periodPurchases.filter(p => p.firmId === firmFilter), config.firms) : null),
-        [isRegularFirm, filteredTransactions, periodPurchases, firmFilter, config.firms]
+        () => (isRegularFirm ? computeGstr3b(filteredTransactions, filteredPurchases, gstLookup) : null),
+        [isRegularFirm, filteredTransactions, filteredPurchases, gstLookup]
     );
 
     const cmp08 = useMemo(
@@ -823,6 +829,11 @@ export const ReportsPage: React.FC = () => {
                             <span>CGST out: {currencySymbol}{gstr3b.outwardCgst.toFixed(2)}</span>
                             <span>SGST out: {currencySymbol}{gstr3b.outwardSgst.toFixed(2)}</span>
                             <span>IGST out: {currencySymbol}{gstr3b.outwardIgst.toFixed(2)}</span>
+                        </div>
+                        <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-text-muted">
+                            <span>ITC CGST: {currencySymbol}{gstr3b.itcCgst.toFixed(2)}</span>
+                            <span>ITC SGST: {currencySymbol}{gstr3b.itcSgst.toFixed(2)}</span>
+                            <span>ITC IGST: {currencySymbol}{gstr3b.itcIgst.toFixed(2)}</span>
                         </div>
                     </div>
 

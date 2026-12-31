@@ -1,12 +1,14 @@
-import { InventoryItem, PaymentMethod, ProductType, Purchase, PurchaseItem, Supplier } from '../types.ts';
+import { Firm, InventoryItem, PaymentMethod, ProductType, Purchase, PurchaseItem, Supplier } from '../types.ts';
 import { findProduct, findSupplier } from './purchaseMatching.ts';
 import { validateBatterySerials } from './serialNumbers.ts';
-import { roundPaise } from '../indianGST.ts';
+import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.ts';
+import { resolvePurchaseSupply } from './gstCompliance.ts';
 
 export interface PurchaseImportContext {
     suppliers: Supplier[];
     productTypes: ProductType[];
     defaultFirmId: string;
+    firms?: Firm[];
 }
 
 export interface ParsedPurchaseDraft extends Omit<Purchase, 'id'> {}
@@ -36,7 +38,9 @@ export type PurchaseImportFieldKey =
     | 'paidAmount'
     | 'paymentMethod'
     | 'notes'
-    | 'serialNumbers';
+    | 'serialNumbers'
+    | 'isInterstate'
+    | 'placeOfSupply';
 
 export interface PurchaseImportFieldDefinition {
     key: PurchaseImportFieldKey;
@@ -214,6 +218,24 @@ export const PURCHASE_IMPORT_FIELDS: readonly PurchaseImportFieldDefinition[] = 
         hint: 'Optional remarks for this bill.',
         aliases: ['notes', 'remarks', 'memo', 'comment', 'comments'],
     },
+    {
+        key: 'isInterstate',
+        label: 'Interstate (IGST)',
+        plainHeader: 'Interstate (IGST)',
+        legacyHeader: 'isInterstate',
+        required: false,
+        hint: 'true or false. Leave blank to derive it from the supplier and firm GSTINs.',
+        aliases: ['isinterstate', 'interstateigst', 'interstate'],
+    },
+    {
+        key: 'placeOfSupply',
+        label: 'Supplier State Code',
+        plainHeader: 'Supplier State Code',
+        legacyHeader: 'placeOfSupply',
+        required: false,
+        hint: '2-digit GST state code, e.g. 27. Leave blank to use the supplier GSTIN.',
+        aliases: ['placeofsupply', 'supplierstatecode', 'supplierstate'],
+    },
 ] as const;
 
 export const LEGACY_CSV_HEADERS = [
@@ -234,6 +256,8 @@ export const LEGACY_CSV_HEADERS = [
     'paymentMethod',
     'notes',
     'serialNumbers',
+    'isInterstate',
+    'placeOfSupply',
 ] as const;
 
 export const PLAIN_CSV_HEADERS = [
@@ -254,6 +278,8 @@ export const PLAIN_CSV_HEADERS = [
     'Payment Method',
     'Notes',
     'Serial Numbers',
+    'Interstate (IGST)',
+    'Supplier State Code',
 ] as const;
 
 export function normalizeHeader(value: string): string {
@@ -370,6 +396,10 @@ export interface StagingPurchaseRow {
     paymentMethod: PaymentMethod;
     notes: string;
     serialNumbersRaw: string;
+    /** Raw flag text; blank derives it from the supplier and firm GSTINs. */
+    isInterstate?: string;
+    placeOfSupply?: string;
+    hsnCode?: string;
 }
 
 export type StagingFieldErrorKey =
@@ -422,6 +452,33 @@ function normalizeItemType(raw: string): 'New' | 'Refurbished' {
     return raw.trim().toLowerCase() === 'refurbished' ? 'Refurbished' : 'New';
 }
 
+function parseBooleanFlag(value: unknown): boolean | undefined {
+    const normalized = String(value ?? '').trim().toLowerCase();
+    if (['true', 'yes', 'y', '1'].includes(normalized)) return true;
+    if (['false', 'no', 'n', '0'].includes(normalized)) return false;
+    return undefined;
+}
+
+function resolveDraftSupply(
+    rawIsInterstate: unknown,
+    rawPlaceOfSupply: unknown,
+    supplierId: string,
+    firmId: string,
+    ctx: PurchaseImportContext,
+): { isInterstate: boolean; placeOfSupply?: string } {
+    return resolvePurchaseSupply({
+        isInterstate: parseBooleanFlag(rawIsInterstate),
+        placeOfSupply: rawPlaceOfSupply == null ? undefined : String(rawPlaceOfSupply),
+        supplierGstin: ctx.suppliers.find(s => s.id === supplierId)?.gstin,
+        firmGstin: ctx.firms?.find(f => f.id === firmId)?.shopDetails?.gstin,
+    });
+}
+
+/** Statutory rate for the item's HSN, or 18% when the HSN is unknown. */
+function defaultTaxRate(hsnCode?: string): number {
+    return getGstRateForHsn(hsnCode) ?? 18;
+}
+
 export function buildStagingRowsFromCsv(
     rawRows: string[][],
     rawHeaders: string[],
@@ -464,7 +521,7 @@ export function buildStagingRowsFromCsv(
             quantity: getCell(cells, 'quantity') || '1',
             unitPrice: getCell(cells, 'unitPrice'),
             mrp: getCell(cells, 'mrp'),
-            taxRate: taxRateRaw !== '' ? taxRateRaw : '18',
+            taxRate: taxRateRaw !== '' ? taxRateRaw : matchedProduct ? String(defaultTaxRate(matchedProduct.hsnCode)) : '',
             batchNumber: getCell(cells, 'batchNumber'),
             type: normalizeItemType(getCell(cells, 'type')),
             status: normalizeOrderStatus(getCell(cells, 'status')),
@@ -474,6 +531,8 @@ export function buildStagingRowsFromCsv(
             paymentMethod: normalizePaymentMethod(getCell(cells, 'paymentMethod')),
             notes: getCell(cells, 'notes'),
             serialNumbersRaw: getCell(cells, 'serialNumbers'),
+            isInterstate: getCell(cells, 'isInterstate'),
+            placeOfSupply: getCell(cells, 'placeOfSupply'),
         };
     });
 }
@@ -553,6 +612,7 @@ export function buildStagingRowsFromJson(
             const matchedProduct = productTypeIdRaw
                 ? ctx.productTypes.find(p => p.id === productTypeIdRaw)
                 : findProduct(ctx.productTypes, rawProductName);
+            const hsnCode = item.hsnCode ? String(item.hsnCode).trim() : undefined;
 
             const serialsArr = Array.isArray(item.serialNumbers)
                 ? item.serialNumbers.map(s => String(s ?? '').trim()).filter(Boolean)
@@ -572,7 +632,9 @@ export function buildStagingRowsFromJson(
                 quantity: item.quantity !== undefined ? String(item.quantity) : '1',
                 unitPrice: item.unitPrice !== undefined ? String(item.unitPrice) : '',
                 mrp: item.mrp !== undefined ? String(item.mrp) : '',
-                taxRate: item.taxRate !== undefined ? String(item.taxRate) : '18',
+                taxRate: item.taxRate !== undefined
+                    ? String(item.taxRate)
+                    : matchedProduct ? String(defaultTaxRate(hsnCode ?? matchedProduct.hsnCode)) : '',
                 batchNumber: item.batchNumber ? String(item.batchNumber) : '',
                 type: normalizeItemType(String(item.type ?? 'New')),
                 status: normalizeOrderStatus(String(raw.status ?? 'Received')),
@@ -582,6 +644,9 @@ export function buildStagingRowsFromJson(
                 paymentMethod: normalizePaymentMethod(String(raw.paymentMethod ?? 'Bank Transfer')),
                 notes: raw.notes ? String(raw.notes) : '',
                 serialNumbersRaw: serialsArr.join('|'),
+                isInterstate: raw.isInterstate !== undefined ? String(raw.isInterstate) : '',
+                placeOfSupply: raw.placeOfSupply ? String(raw.placeOfSupply) : '',
+                hsnCode,
             });
         });
     });
@@ -600,7 +665,7 @@ export function validateStagingRows(
     delimiter: SerialDelimiterOption = 'auto',
 ): StagingValidationSummary {
     const supplierIds = new Set(ctx.suppliers.map(s => s.id));
-    const productIds = new Set(ctx.productTypes.map(p => p.id));
+    const productHsnById = new Map(ctx.productTypes.map(p => [p.id, p.hsnCode]));
 
     // O(I) lookup set for in-stock serial numbers so 500-row validation stays instant
     const inStockSerials = new Set<string>();
@@ -644,7 +709,7 @@ export function validateStagingRows(
                 : 'Select or create a supplier.';
         }
 
-        if (!row.productTypeId || !productIds.has(row.productTypeId)) {
+        if (!row.productTypeId || !productHsnById.has(row.productTypeId)) {
             fieldErrors.productTypeId = row.rawProductName
                 ? `Product "${row.rawProductName}" not matched — pick or create.`
                 : 'Select or create a product.';
@@ -665,7 +730,8 @@ export function validateStagingRows(
             fieldErrors.mrp = 'Enter a valid MRP (≥ 0).';
         }
 
-        const taxRate = row.taxRate.trim() === '' ? 18 : Number(row.taxRate);
+        const hsnCode = row.hsnCode || productHsnById.get(row.productTypeId) || undefined;
+        const taxRate = row.taxRate.trim() === '' ? defaultTaxRate(hsnCode) : Number(row.taxRate);
         if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 28) {
             fieldErrors.taxRate = 'GST rate must be between 0% and 28%.';
         }
@@ -700,7 +766,7 @@ export function validateStagingRows(
 
         let computedTotal: number | null = null;
         if (!fieldErrors.quantity && !fieldErrors.unitPrice && !fieldErrors.taxRate) {
-            const totalExclTax = unitPrice * quantity;
+            const totalExclTax = roundPaise(unitPrice * quantity);
             const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
             computedTotal = roundPaise(totalExclTax + taxAmount);
         }
@@ -717,7 +783,7 @@ export function validateStagingRows(
 
         if (valid) {
             validRowIds.add(row.rowId);
-            const totalExclTax = unitPrice * quantity;
+            const totalExclTax = roundPaise(unitPrice * quantity);
             const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
             const item: PurchaseItem = {
                 productTypeId: row.productTypeId,
@@ -730,6 +796,7 @@ export function validateStagingRows(
                 total: roundPaise(totalExclTax + taxAmount),
                 batchNumber: row.batchNumber.trim() || undefined,
                 serialNumbers: parsedSerials,
+                hsnCode,
             };
 
             const firmId = row.firmId || ctx.defaultFirmId;
@@ -744,32 +811,27 @@ export function validateStagingRows(
 
     const validDrafts: ParsedPurchaseDraft[] = [];
     for (const { meta, items } of groups.values()) {
-        const subtotal = roundPaise(items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
-        const totalTax = roundPaise(items.reduce((sum, item) => sum + item.taxAmount, 0));
-        const totalAmount = roundPaise(subtotal + totalTax);
+        const firmId = meta.firmId || ctx.defaultFirmId;
+        const draft = finalizePurchase({
+            supplierInvoiceNumber: meta.supplierInvoiceNumber.trim(),
+            supplierId: meta.supplierId,
+            firmId,
+            date: meta.date || new Date().toISOString().split('T')[0],
+            status: meta.status,
+            paymentStatus: meta.paymentStatus,
+            paidAmount: 0,
+            paymentMethod: meta.paymentMethod,
+            notes: meta.notes.trim() || undefined,
+            ...resolveDraftSupply(meta.isInterstate, meta.placeOfSupply, meta.supplierId, firmId, ctx),
+        }, items);
         const paidAmountParsed = meta.paidAmount.trim() !== '' ? Number(meta.paidAmount) : NaN;
         const paidAmount = Number.isFinite(paidAmountParsed)
             ? roundPaise(paidAmountParsed)
             : meta.paymentStatus === 'Paid'
-                ? totalAmount
+                ? draft.totalAmount
                 : 0;
 
-        validDrafts.push({
-            supplierInvoiceNumber: meta.supplierInvoiceNumber.trim(),
-            supplierId: meta.supplierId,
-            firmId: meta.firmId || ctx.defaultFirmId,
-            date: meta.date || new Date().toISOString().split('T')[0],
-            entryDate: new Date().toISOString(),
-            status: meta.status,
-            paymentStatus: meta.paymentStatus,
-            paidAmount,
-            paymentMethod: meta.paymentMethod,
-            notes: meta.notes.trim() || undefined,
-            items,
-            subtotal,
-            totalTax,
-            totalAmount,
-        });
+        validDrafts.push({ ...draft, paidAmount });
     }
 
     return {
@@ -823,6 +885,8 @@ export function exportFailedStagingRowsCsv(
             row.paymentMethod,
             row.notes,
             row.serialNumbersRaw,
+            row.isInterstate ?? '',
+            row.placeOfSupply ?? '',
             res.errors.join(' | '),
         ].map(escapeCsvCell).join(','));
     }
@@ -831,7 +895,7 @@ export function exportFailedStagingRowsCsv(
 }
 
 function buildPurchaseItem(
-    productTypeId: string,
+    product: ProductType,
     row: Record<string, string>,
     lineLabel: string,
     errors: string[],
@@ -839,9 +903,9 @@ function buildPurchaseItem(
     const quantity = Number(row.quantity);
     const unitPrice = Number(row.unitprice ?? row.unitPrice);
     const mrp = Number(row.mrp);
-    const taxRate = row.taxrate !== undefined || row.taxRate !== undefined
-        ? Number(row.taxrate ?? row.taxRate)
-        : 18;
+    const hsnCode = (row.hsncode || row.hsnCode || product.hsnCode || '').trim() || undefined;
+    const rawTaxRate = row.taxrate ?? row.taxRate ?? '';
+    const taxRate = rawTaxRate.trim() !== '' ? Number(rawTaxRate) : defaultTaxRate(hsnCode);
 
     if (!Number.isFinite(quantity) || quantity < 1) {
         errors.push(`${lineLabel}: invalid quantity`);
@@ -863,7 +927,7 @@ function buildPurchaseItem(
         return null;
     }
 
-    const totalExclTax = unitPrice * quantity;
+    const totalExclTax = roundPaise(unitPrice * quantity);
     // Paise-exact: raw floats leak 28.000000000000004-style noise into bill
     // totals and GSTR ITC aggregates.
     const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
@@ -873,16 +937,17 @@ function buildPurchaseItem(
     const serialNumbers = parseSerialsWithDelimiter(serialRaw, 'auto');
 
     return {
-        productTypeId,
+        productTypeId: product.id,
         type,
         quantity,
         unitPrice,
         mrp,
-        taxRate: Number.isFinite(taxRate) ? taxRate : 18,
+        taxRate,
         taxAmount,
         total: roundPaise(totalExclTax + taxAmount),
         batchNumber: row.batchnumber || row.batchNumber || undefined,
         serialNumbers: serialNumbers.length > 0 ? serialNumbers : [],
+        hsnCode,
     };
 }
 
@@ -897,17 +962,29 @@ function finalizePurchase(
         paidAmount: number;
         paymentMethod?: PaymentMethod;
         notes?: string;
+        isInterstate: boolean;
+        placeOfSupply?: string;
     },
     items: PurchaseItem[],
 ): ParsedPurchaseDraft {
-    const subtotal = roundPaise(items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
-    const totalTax = roundPaise(items.reduce((sum, item) => sum + item.taxAmount, 0));
+    const itemsWithSplits = items.map(item => {
+        const split = splitTaxAmount(item.taxAmount, header.isInterstate);
+        return { ...item, cgstAmount: split.cgst, sgstAmount: split.sgst, igstAmount: split.igst };
+    });
+    const sum = (pick: (item: (typeof itemsWithSplits)[number]) => number) =>
+        roundPaise(itemsWithSplits.reduce((acc, item) => acc + pick(item), 0));
+
+    const subtotal = sum(item => roundPaise(item.unitPrice * item.quantity));
+    const totalTax = sum(item => item.taxAmount);
     return {
         ...header,
         entryDate: new Date().toISOString(),
-        items,
+        items: itemsWithSplits,
         subtotal,
         totalTax,
+        totalCgst: sum(item => item.cgstAmount),
+        totalSgst: sum(item => item.sgstAmount),
+        totalIgst: sum(item => item.igstAmount),
         totalAmount: roundPaise(subtotal + totalTax),
     };
 }
@@ -948,7 +1025,7 @@ function normalizePurchaseRow(raw: Record<string, unknown>, ctx: PurchaseImportC
         for (const [k, v] of Object.entries(item)) {
             row[k.toLowerCase()] = String(v ?? '');
         }
-        const built = buildPurchaseItem(product.id, row, `${label} item ${idx + 1}`, errors);
+        const built = buildPurchaseItem(product, row, `${label} item ${idx + 1}`, errors);
         if (built) items.push(built);
     });
 
@@ -990,6 +1067,7 @@ function normalizePurchaseRow(raw: Record<string, unknown>, ctx: PurchaseImportC
         paidAmount: Number.isFinite(paidAmount) ? paidAmount : 0,
         paymentMethod: paymentMethodRaw,
         notes: raw.notes ? String(raw.notes) : undefined,
+        ...resolveDraftSupply(raw.isInterstate, raw.placeOfSupply, supplier.id, firmId, ctx),
     }, items);
 }
 
@@ -1072,7 +1150,7 @@ export function parsePurchaseCsv(text: string, ctx: PurchaseImportContext): Purc
             continue;
         }
 
-        const item = buildPurchaseItem(product.id, row, `Row ${i + 2}`, errors);
+        const item = buildPurchaseItem(product, row, `Row ${i + 2}`, errors);
         if (!item) continue;
 
         const key = `${invoiceNo}::${supplier.id}::${row.firmid || ctx.defaultFirmId}`;
@@ -1118,6 +1196,7 @@ export function parsePurchaseCsv(text: string, ctx: PurchaseImportContext): Purc
             paidAmount: Number.isFinite(paidAmount) ? paidAmount : 0,
             paymentMethod: (meta.paymentmethod || meta.paymentMethod || 'Bank Transfer') as PaymentMethod,
             notes: meta.notes || undefined,
+            ...resolveDraftSupply(meta.isInterstate, meta.placeOfSupply, meta.supplierId, firmId, ctx),
         }, items));
     }
 
@@ -1168,6 +1247,8 @@ export function purchaseCsvTemplate(): string {
         'Bank Transfer',
         'Imported bill',
         'SN001|SN002',
+        '',
+        '',
     ].map(escapeCsvCell).join(',');
     return `${header}\n${sample}\n`;
 }

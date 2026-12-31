@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    buildGstLookup,
     computeGstr3b,
     computeCmp08,
     buildGstr1CsvTables,
@@ -182,7 +183,7 @@ describe('computeGstr3b regime separation', () => {
             }),
         ];
 
-        const summary = computeGstr3b(txns, purchases, BOTH_FIRMS);
+        const summary = computeGstr3b(txns, purchases, buildGstLookup(BOTH_FIRMS));
         assert.equal(summary.outwardTaxable, 10000);
         assert.equal(summary.outwardTax, 1720.01);
         assert.equal(summary.outwardCgst, 860.01);
@@ -206,7 +207,7 @@ describe('computeGstr3b regime separation', () => {
         // ₹2,240 purchase tax on FIRM002 must NOT be claimed as ITC u/s 10(4) CGST Act
         const compPurchases = [makePurchase({ id: 'P-COMP', firmId: 'FIRM002' })];
 
-        const summary = computeGstr3b(compTxns, compPurchases, BOTH_FIRMS);
+        const summary = computeGstr3b(compTxns, compPurchases, buildGstLookup(BOTH_FIRMS));
         assert.equal(summary.outwardTaxable, 0);
         assert.equal(summary.outwardTax, 0);
         assert.equal(summary.outwardCgst, 0);
@@ -253,7 +254,7 @@ describe('computeGstr3b regime separation', () => {
         // Previously, FIRM002's ₹2,240 ITC illegally offset FIRM001's ₹1,800 liability to -₹440.
         const mixedPurchases = [makePurchase({ id: 'P-COMP', firmId: 'FIRM002' })];
 
-        const summary = computeGstr3b(mixedTxns, mixedPurchases, BOTH_FIRMS);
+        const summary = computeGstr3b(mixedTxns, mixedPurchases, buildGstLookup(BOTH_FIRMS));
         assert.equal(summary.outwardTaxable, 10000);
         assert.equal(summary.outwardTax, 1800);
         assert.equal(summary.inputTaxCredit, 0);

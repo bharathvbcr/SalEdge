@@ -38,6 +38,8 @@ export function exportPurchasesCsv(
                 purchase.paymentMethod ?? '',
                 purchase.notes ?? '',
                 (item.serialNumbers ?? []).join('|'),
+                purchase.isInterstate !== undefined ? String(purchase.isInterstate) : '',
+                purchase.placeOfSupply ?? '',
             ].map(escapeCsv).join(','));
         }
     }
@@ -64,6 +66,11 @@ export function exportPurchasesJson(
             paymentMethod: purchase.paymentMethod,
             paymentDueDate: purchase.paymentDueDate?.split('T')[0],
             notes: purchase.notes,
+            isInterstate: purchase.isInterstate,
+            placeOfSupply: purchase.placeOfSupply,
+            totalCgst: purchase.totalCgst,
+            totalSgst: purchase.totalSgst,
+            totalIgst: purchase.totalIgst,
             hasInvoiceImage: !!purchase.invoiceImage,
             items: purchase.items.map(item => {
                 const product = productTypes.find(p => p.id === item.productTypeId);
@@ -75,6 +82,10 @@ export function exportPurchasesJson(
                     unitPrice: item.unitPrice,
                     mrp: item.mrp,
                     taxRate: item.taxRate,
+                    hsnCode: item.hsnCode,
+                    cgstAmount: item.cgstAmount,
+                    sgstAmount: item.sgstAmount,
+                    igstAmount: item.igstAmount,
                     batchNumber: item.batchNumber,
                     serialNumbers: item.serialNumbers,
                 };

@@ -258,6 +258,11 @@ export interface PurchaseItem {
     total: number;
     batchNumber?: string;
     serialNumbers?: string[]; // Optional at time of purchase entry, can be added later
+    // GST Item Fields
+    hsnCode?: string;
+    cgstAmount?: number;
+    sgstAmount?: number;
+    igstAmount?: number;
 }
 
 export interface Purchase {
@@ -270,6 +275,12 @@ export interface Purchase {
     items: PurchaseItem[];
     subtotal: number;
     totalTax: number;
+    // GST Compliance & Split Totals
+    isInterstate?: boolean;
+    placeOfSupply?: string; // State code (e.g., "27" for Maharashtra)
+    totalCgst?: number;
+    totalSgst?: number;
+    totalIgst?: number;
     totalAmount: number;
     status: 'Received' | 'Ordered';
     paymentStatus: 'Paid' | 'Due' | 'Partial';

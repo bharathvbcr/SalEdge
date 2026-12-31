@@ -1,8 +1,82 @@
-import { Firm, ProductType, Transaction, Purchase } from '../types.ts';
+import { Firm, ProductType, Transaction, Purchase, Supplier } from '../types.ts';
 import { getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.ts';
 import { resolveTransactionTaxLines } from './gstBackfill.ts';
 import { computeHsnSummary, HsnSummaryRow } from './reports.ts';
+import { resolvePurchaseSupply } from './gstCompliance.ts';
 import { isFinalizedSaleTransaction } from './transactionStatus.ts';
+
+type FirmLookupEntry = Pick<Firm, 'shopDetails'> & Partial<Pick<Firm, 'financials'>>;
+
+export type Gstr3bLookupContext = {
+    /** Supplier GSTINs, used to derive IGST for legacy bills without stored splits. */
+    suppliersById?: Map<string, Pick<Supplier, 'gstin'>> | Record<string, Pick<Supplier, 'gstin'>>;
+    /** Firm GSTINs and regimes; Composition firms are excluded from outward supplies and ITC. */
+    firmsById?: Map<string, FirmLookupEntry> | Record<string, FirmLookupEntry>;
+};
+
+export function buildGstLookup(firms: Firm[], suppliers: Supplier[] = []): Gstr3bLookupContext {
+    return {
+        firmsById: new Map(firms.map(f => [f.id, f])),
+        suppliersById: new Map(suppliers.map(s => [s.id, s])),
+    };
+}
+
+function getFromLookup<T>(source: Map<string, T> | Record<string, T> | undefined, id: string): T | undefined {
+    if (!source) return undefined;
+    if (source instanceof Map) return source.get(id);
+    return source[id];
+}
+
+function isCompositionFirmId(firmId: string, lookup?: Gstr3bLookupContext): boolean {
+    return getFromLookup(lookup?.firmsById, firmId)?.financials?.taxRegime === 'Composition';
+}
+
+/**
+ * Input tax on a purchase bill by head. Prefers the bill-level split captured at
+ * entry/import, then item-level splits, then derives it from the supplier and firm
+ * states for legacy bills. The one source for GSTR-3B ITC and accounting exports.
+ */
+export function resolvePurchaseTaxSplit(
+    p: Purchase,
+    lookup?: Gstr3bLookupContext
+): { cgst: number; sgst: number; igst: number; total: number } {
+    let cgst = 0;
+    let sgst = 0;
+    let igst = 0;
+    if (p.totalCgst != null || p.totalSgst != null || p.totalIgst != null) {
+        cgst = p.totalCgst ?? 0;
+        sgst = p.totalSgst ?? 0;
+        igst = p.totalIgst ?? 0;
+    } else if (p.items.length > 0 && p.items.every(
+        item => item.cgstAmount != null || item.sgstAmount != null || item.igstAmount != null
+    )) {
+        p.items.forEach(item => {
+            cgst += item.cgstAmount ?? 0;
+            sgst += item.sgstAmount ?? 0;
+            igst += item.igstAmount ?? 0;
+        });
+    } else {
+        const { isInterstate } = resolvePurchaseSupply({
+            isInterstate: p.isInterstate,
+            placeOfSupply: p.placeOfSupply,
+            supplierGstin: getFromLookup(lookup?.suppliersById, p.supplierId)?.gstin,
+            firmGstin: getFromLookup(lookup?.firmsById, p.firmId)?.shopDetails?.gstin,
+        });
+        // Use the per-item tax captured at purchase entry (each item carries
+        // its own HSN rate) instead of back-calculating every bill at one
+        // global rate.
+        p.items.forEach(item => {
+            const split = splitTaxAmount(item.taxAmount ?? 0, isInterstate);
+            cgst += split.cgst;
+            sgst += split.sgst;
+            igst += split.igst;
+        });
+    }
+    cgst = roundPaise(cgst);
+    sgst = roundPaise(sgst);
+    igst = roundPaise(igst);
+    return { cgst, sgst, igst, total: roundPaise(cgst + sgst + igst) };
+}
 
 export type Gstr3bSummary = {
     outwardTaxable: number;
@@ -35,40 +109,18 @@ export type Cmp08Summary = {
     returnCount: number;
 };
 
-function buildCompositionFirmIds(firms?: Firm[]): Set<string> {
-    const ids = new Set<string>();
-    if (!firms) return ids;
-    for (const firm of firms) {
-        if (firm.financials?.taxRegime === 'Composition') {
-            ids.add(firm.id);
-        }
-    }
-    return ids;
-}
-
-export function isCompositionTransaction(
-    t: Pick<Transaction, 'taxRegime' | 'firmId'>,
-    compositionFirmIds?: Set<string>
-): boolean {
-    if (t.taxRegime === 'Composition') return true;
-    if (compositionFirmIds && compositionFirmIds.has(t.firmId)) return true;
-    return false;
-}
-
 export function computeGstr3b(
     transactions: Transaction[],
     purchases: Purchase[],
-    firms?: Firm[]
+    lookup?: Gstr3bLookupContext
 ): Gstr3bSummary {
-    const compositionFirmIds = buildCompositionFirmIds(firms);
-
     // Quotations never become supplies; Returns (credit notes) NET against
     // outward taxable supplies instead of being dropped entirely — dropping
     // them overstates the filed liability by the credit-note amount.
     // Under Section 10(4) of the CGST Act, Composition supplies are excluded
     // from GSTR-3B and reported via CMP-08 instead.
     const billable = transactions.filter(
-        t => isFinalizedSaleTransaction(t) && !isCompositionTransaction(t, compositionFirmIds)
+        t => isFinalizedSaleTransaction(t) && t.taxRegime !== 'Composition' && !isCompositionFirmId(t.firmId, lookup)
     );
 
     let outwardTaxable = 0;
@@ -99,7 +151,7 @@ export function computeGstr3b(
     // Purchases belonging to Composition firms are ineligible for ITC under
     // Section 10(4) of the CGST Act.
     const receivedPurchases = purchases.filter(
-        p => p.status === 'Received' && !compositionFirmIds.has(p.firmId)
+        p => p.status === 'Received' && !isCompositionFirmId(p.firmId, lookup)
     );
     let inputTaxCredit = 0;
     let itcCgst = 0;
@@ -107,16 +159,11 @@ export function computeGstr3b(
     let itcIgst = 0;
 
     receivedPurchases.forEach(p => {
-        // Use the per-item tax captured at purchase entry (each item carries
-        // its own HSN rate) instead of back-calculating every bill at one
-        // global rate.
-        p.items.forEach(item => {
-            const tax = item.taxAmount ?? 0;
-            inputTaxCredit += tax;
-            const split = splitTaxAmount(tax, false);
-            itcCgst += split.cgst;
-            itcSgst += split.sgst;
-        });
+        const split = resolvePurchaseTaxSplit(p, lookup);
+        itcCgst += split.cgst;
+        itcSgst += split.sgst;
+        itcIgst += split.igst;
+        inputTaxCredit += split.total;
     });
 
     // True net position: negative means excess ITC carried forward, which
@@ -270,8 +317,8 @@ export function exportAgingCsv(
     ], `${label}_Aging_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
 }
 
-export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): void {
-    downloadCSV([
+export function buildGstr3bCsvRows(summary: Gstr3bSummary): Array<{ Section: string; TaxableValue: string; Tax: string }> {
+    return [
         { Section: '3.1 Outward taxable supplies', TaxableValue: summary.outwardTaxable.toFixed(2), Tax: summary.outwardTax.toFixed(2) },
         { Section: 'CGST on outward', TaxableValue: '', Tax: summary.outwardCgst.toFixed(2) },
         { Section: 'SGST on outward', TaxableValue: '', Tax: summary.outwardSgst.toFixed(2) },
@@ -279,8 +326,16 @@ export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): vo
         { Section: '4 Input Tax Credit', TaxableValue: '', Tax: summary.inputTaxCredit.toFixed(2) },
         { Section: 'ITC CGST', TaxableValue: '', Tax: summary.itcCgst.toFixed(2) },
         { Section: 'ITC SGST', TaxableValue: '', Tax: summary.itcSgst.toFixed(2) },
+        { Section: 'ITC IGST', TaxableValue: '', Tax: summary.itcIgst.toFixed(2) },
         { Section: '6.1 Net tax payable', TaxableValue: '', Tax: summary.netTaxPayable.toFixed(2) },
-    ], `GSTR3B_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
+    ];
+}
+
+export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): void {
+    downloadCSV(
+        buildGstr3bCsvRows(summary),
+        `GSTR3B_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`,
+    );
 }
 
 export function exportCmp08Csv(summary: Cmp08Summary, periodLabel: string): void {
