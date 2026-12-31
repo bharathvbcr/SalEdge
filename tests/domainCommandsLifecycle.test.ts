@@ -1,19 +1,33 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-    applyAddPurchase,
-    applyAddTransaction,
-    applyConvertQuotationToSale,
-    applyDeletePurchase,
-    applyDeleteTransaction,
-    applyUpdatePurchase,
-    applyUpdateTransaction,
-    DomainCollectionsState,
-    DomainMutationError,
-    getTransactionDeleteWarnings,
-} from '../utils/domainMutations.ts';
+import * as domain from '../utils/domainCommands.ts';
+import { DomainValidationError, type PurchaseState, type TransactionState } from '../utils/domainCommands.ts';
 import { SHARED_INVENTORY_FIRM_ID } from '../utils/sharedInventory.ts';
 import type { InventoryItem, ProductType, Purchase, Transaction } from '../types.ts';
+
+type DomainCollectionsState = TransactionState & PurchaseState;
+
+/** Runs a domain command and overlays the collections it changed on the starting state. */
+function withCollections<A extends unknown[], R extends { mutated: object }>(
+    command: (state: DomainCollectionsState, ...args: A) => R,
+) {
+    return (state: DomainCollectionsState, ...args: A) => {
+        const result = command(state, ...args);
+        return {
+            ...result,
+            collections: { ...state, ...result.mutated } as DomainCollectionsState,
+            changedKeys: Object.keys(result.mutated),
+        };
+    };
+}
+
+const applyAddTransaction = withCollections(domain.applyAddTransaction);
+const applyUpdateTransaction = withCollections(domain.applyUpdateTransaction);
+const applyConvertQuotationToSale = withCollections(domain.applyConvertQuotationToSale);
+const applyDeleteTransaction = withCollections(domain.applyDeleteTransaction);
+const applyAddPurchase = withCollections(domain.applyAddPurchase);
+const applyUpdatePurchase = withCollections(domain.applyUpdatePurchase);
+const applyDeletePurchase = withCollections(domain.applyDeletePurchase);
 
 const PRODUCT_TYPES: ProductType[] = [
     {
@@ -100,7 +114,7 @@ function makeSalePayload(overrides: Partial<Omit<Transaction, 'id'>> = {}): Omit
     };
 }
 
-describe('domainMutations: transactions', () => {
+describe('domainCommands: transactions', () => {
     it('records a sale with stock deduction, inventory log, clamped warranty log, and buyback scrap', () => {
         const state = makeState();
         const res = applyAddTransaction(
@@ -121,7 +135,8 @@ describe('domainMutations: transactions', () => {
                     },
                 ],
             }),
-            { now: new Date('2026-01-31T10:00:00.000Z'), idPrefixSuffix: () => 'abc' },
+            undefined,
+            '2026-01-31T10:00:00.000Z',
         );
 
         assert.equal(res.collections.transactions.length, 1);
@@ -145,16 +160,15 @@ describe('domainMutations: transactions', () => {
         assert.equal(res.collections.scrapInventory[0].sourceTransactionId, res.transaction.id);
     });
 
-    it('rejects a sale with 409 STOCK_CONFLICT when serialized stock is already 0', () => {
+    it('rejects a sale with insufficient_stock when serialized stock is already 0', () => {
         const state = makeState({
             inventory: [makeInventoryItem({ id: 'INV-1', serialNumber: 'EXD-001', stock: 0 })],
         });
         assert.throws(
             () => applyAddTransaction(state, makeSalePayload()),
             (err: unknown) =>
-                err instanceof DomainMutationError &&
-                err.status === 409 &&
-                err.code === 'STOCK_CONFLICT' &&
+                err instanceof DomainValidationError &&
+                err.code === 'insufficient_stock' &&
                 /EXD-001/.test(err.message),
         );
     });
@@ -227,16 +241,16 @@ describe('domainMutations: transactions', () => {
         const resold = applyAddTransaction({ ...afterSale, ...ret.collections }, makeSalePayload());
         const afterResale: DomainCollectionsState = { ...afterSale, ...resold.collections };
 
-        const warnings = getTransactionDeleteWarnings(ret.transaction, afterResale.inventory);
+        const warnings = domain.checkTransactionDeleteReversal(ret.transaction, afterResale.inventory);
         assert.equal(warnings.ok, false);
         assert.throws(
             () => applyDeleteTransaction(afterResale, ret.transaction.id),
-            (err: unknown) => err instanceof DomainMutationError && err.status === 409 && err.code === 'STOCK_CONFLICT',
+            (err: unknown) => err instanceof DomainValidationError && err.code === 'insufficient_stock',
         );
     });
 });
 
-describe('domainMutations: purchases', () => {
+describe('domainCommands: purchases', () => {
     function makePurchasePayload(overrides: Partial<Omit<Purchase, 'id'>> = {}): Omit<Purchase, 'id'> {
         return {
             firmId: 'FIRM-1',
@@ -277,7 +291,7 @@ describe('domainMutations: purchases', () => {
         assert.equal(added.collections.inventoryLogs.length, 2);
     });
 
-    it('rejects duplicate in-stock serial on purchase creation with 409', () => {
+    it('rejects duplicate in-stock serial on purchase creation', () => {
         const state = makeState();
         assert.throws(
             () => applyAddPurchase(state, makePurchasePayload({
@@ -287,7 +301,7 @@ describe('domainMutations: purchases', () => {
                     serialNumbers: ['EXD-001'],
                 }],
             })),
-            (err: unknown) => err instanceof DomainMutationError && err.status === 409 && err.code === 'STOCK_CONFLICT',
+            (err: unknown) => err instanceof DomainValidationError && err.code === 'duplicate_serial',
         );
     });
 
@@ -299,14 +313,16 @@ describe('domainMutations: purchases', () => {
         // Update serial list before any sale succeeds
         const updated = applyUpdatePurchase(
             afterAdd,
-            added.purchase.id,
-            makePurchasePayload({
-                items: [{
-                    ...makePurchasePayload().items[0],
-                    quantity: 1,
-                    serialNumbers: ['NEW-SN-3'],
-                }],
-            }),
+            {
+                ...makePurchasePayload({
+                    items: [{
+                        ...makePurchasePayload().items[0],
+                        quantity: 1,
+                        serialNumbers: ['NEW-SN-3'],
+                    }],
+                }),
+                id: added.purchase.id,
+            },
         );
         assert.equal(updated.collections.inventory.length, 1);
         assert.equal(updated.collections.inventory[0].serialNumber, 'NEW-SN-3');
@@ -317,7 +333,7 @@ describe('domainMutations: purchases', () => {
         assert.equal(deleted.collections.purchases.length, 0);
         assert.equal(deleted.collections.inventory.length, 0);
 
-        // If a battery from the purchase has been sold, deletion must fail with 409
+        // If a battery from the purchase has been sold, deletion must fail
         const soldInv = afterUpdate.inventory[0];
         const afterSale = applyAddTransaction(afterUpdate, makeSalePayload({
             items: [{
@@ -332,7 +348,7 @@ describe('domainMutations: purchases', () => {
         const soldState: DomainCollectionsState = { ...afterUpdate, ...afterSale.collections };
         assert.throws(
             () => applyDeletePurchase(soldState, added.purchase.id),
-            (err: unknown) => err instanceof DomainMutationError && err.status === 409 && err.code === 'STOCK_CONFLICT',
+            (err: unknown) => err instanceof DomainValidationError && err.code === 'stock_in_use',
         );
     });
 
@@ -345,8 +361,9 @@ describe('domainMutations: purchases', () => {
         const converted = applyConvertQuotationToSale(afterQuote, quoted.transaction.id, makeSalePayload({ status: 'Paid' }));
         assert.equal(converted.transaction.status, 'Paid');
         assert.equal(converted.transaction.validUntil, undefined);
-        assert.equal(converted.quotation.status, 'Converted');
-        assert.equal(converted.quotation.convertedToTransactionId, converted.transaction.id);
+        const quotation = converted.collections.transactions.find(t => t.id === quoted.transaction.id);
+        assert.equal(quotation?.status, 'Converted');
+        assert.equal(quotation?.convertedToTransactionId, converted.transaction.id);
         assert.equal(converted.collections.inventory.find(i => i.id === 'INV-1')?.stock, 0);
         assert.equal(converted.collections.inventoryLogs[0].reason, 'Sale from Quotation');
         assert.equal(converted.collections.warrantyLogs.length, 1);
@@ -354,7 +371,7 @@ describe('domainMutations: purchases', () => {
         const afterConvert: DomainCollectionsState = { ...afterQuote, ...converted.collections };
         assert.throws(
             () => applyConvertQuotationToSale(afterConvert, quoted.transaction.id, makeSalePayload({ status: 'Paid' })),
-            (err: unknown) => err instanceof DomainMutationError && err.status === 409,
+            (err: unknown) => err instanceof DomainValidationError && err.code === 'already_converted',
         );
     });
 });

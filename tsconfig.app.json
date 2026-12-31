@@ -50,12 +50,12 @@
     "tests",
     "src-tauri/**/target/**",
     "utils/dataPatchTypes.ts",
-    "utils/domainMutations.ts",
     "utils/gstCompliance.ts",
+    "utils/transactionStatus.ts",
     "utils/serialNumbers.ts",
     "utils/sharedInventory.ts",
-    "utils/transactionStatus.ts",
-    "utils/warrantyDates.ts"
+    "utils/warrantyDates.ts",
+    "utils/domainCommands.ts"
   ],
   "references": [
     { "path": "./tsconfig.shared.json" }

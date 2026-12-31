@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
+import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback, useMemo } from 'react';
 import { api, ApiError } from '../utils/api.ts';
 import type { ConflictItem } from '../utils/dataPatchTypes.ts';
 import { subscribeDataVersionEvents } from '../utils/dataEvents.ts';
@@ -36,6 +36,10 @@ export function reportStorageConflict(payload: StorageConflictDialogPayload): vo
     } else {
         globalConflictHandler?.(payload.message);
     }
+}
+
+export function notifyStorageConflict(message = 'Another user saved changes. Reloading latest data…'): void {
+    globalConflictHandler?.(message);
 }
 
 export function setStorageSaveHandlers(handlers: {
@@ -103,10 +107,15 @@ function getSyncChannel(): BroadcastChannel | null {
 
 const RETRY_DELAYS_MS = [500, 1_500, 4_000];
 
-export type AdoptServerValue<T> = (data: T, version: number) => void;
+export interface ApiStorageHandle<T> {
+    getVersion: () => number | undefined;
+    adoptServerValue: (data: T, version: number, options?: { broadcast?: boolean }) => void;
+}
 
-function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean, AdoptServerValue<T>] {
+function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>, boolean, ApiStorageHandle<T>] {
     const [storedValue, setStoredValue] = useState<T>(initialValue);
+    const storedValueRef = useRef<T>(storedValue);
+    storedValueRef.current = storedValue;
     const [isLoading, setIsLoading] = useState(true);
     const isReady = useRef(false);
     const skipNextSave = useRef(true);
@@ -132,24 +141,23 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     useEffect(() => clearTimers, [clearTimers]);
 
     /** Replace local state from the server without triggering an echo-write. */
-    const adoptServerValue = useCallback((data: T, version: number) => {
+    const adoptServerValue = useCallback((data: T, version: number, options?: { broadcast?: boolean }) => {
+        // Responses can arrive out of order; never roll back to an older version.
+        if (versionRef.current !== undefined && version < versionRef.current) return;
         clearTimers();
         pendingValueRef.current.hasPending = false;
         attemptRef.current = 0;
         versionRef.current = version;
-        suppressNextSave.current = true;
-        setStoredValue(prev => {
-            if (Object.is(prev, data)) {
-                suppressNextSave.current = false;
-                return prev;
-            }
-            return data;
-        });
+        if (!Object.is(storedValueRef.current, data)) {
+            suppressNextSave.current = true;
+            setStoredValue(data);
+        }
         markHydrationRecovered(key);
-
-        const channel = getSyncChannel();
-        channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
-    }, [clearTimers, key]);
+        if (options?.broadcast) {
+            const channel = getSyncChannel();
+            channel?.postMessage({ key, version, tabId } satisfies SyncMessage);
+        }
+    }, [key, clearTimers]);
 
     const handleConflict = useCallback(async (err?: ApiError) => {
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
@@ -170,7 +178,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return api.putData(key, value, versionRef.current)
             .then(result => {
                 writingRef.current = false;
-                versionRef.current = result.version;
+                versionRef.current = Math.max(versionRef.current ?? 0, result.version);
                 markHydrationRecovered(key);
 
                 const channel = getSyncChannel();
@@ -359,7 +367,12 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         return () => api.invalidateHydration();
     }, []);
 
-    return [storedValue, setStoredValue, isLoading, adoptServerValue];
+    const handle = useMemo<ApiStorageHandle<T>>(() => ({
+        getVersion: () => versionRef.current,
+        adoptServerValue,
+    }), [adoptServerValue]);
+
+    return [storedValue, setStoredValue, isLoading, handle];
 }
 
 export default useApiStorage;

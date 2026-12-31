@@ -1,12 +1,8 @@
 import type {
-    CollectionSnapshot,
-    CommitTransactionRequest,
-    CommitTransactionResponse,
     ConflictItem,
     EntityPatchOp,
     PatchDataOptions,
     PatchDataResponse,
-    TransactionCollections,
 } from './dataPatchTypes.ts';
 import type {
     AiActionContext,
@@ -15,8 +11,10 @@ import type {
     AiChatResult,
     AiInsightsResult,
     AiSettings,
+    InventoryItem,
     Purchase,
     PurchaseExtractionResult,
+    StockTakeAdjustment,
     Transaction,
 } from '../types.ts';
 
@@ -37,7 +35,8 @@ export class ApiError extends Error {
     conflictData?: unknown;
     conflictVersion?: number;
     conflicts?: ConflictItem[];
-    conflictCollections?: TransactionCollections | Record<string, CollectionSnapshot>;
+    conflictCollections?: Record<string, unknown>;
+    conflictVersions?: Record<string, number>;
     constructor(
         message: string,
         status: number,
@@ -46,8 +45,9 @@ export class ApiError extends Error {
             conflictData?: unknown;
             conflictVersion?: number;
             conflicts?: ConflictItem[];
-            conflictCollections?: TransactionCollections | Record<string, CollectionSnapshot>;
-        }
+            conflictCollections?: Record<string, unknown>;
+            conflictVersions?: Record<string, number>;
+        },
     ) {
         super(message);
         this.status = status;
@@ -56,7 +56,17 @@ export class ApiError extends Error {
         this.conflictVersion = extras?.conflictVersion;
         this.conflicts = extras?.conflicts;
         this.conflictCollections = extras?.conflictCollections;
+        this.conflictVersions = extras?.conflictVersions;
     }
+}
+
+export type CommandVersions = Record<string, number | undefined>;
+
+export interface CommandResult {
+    ok: boolean;
+    collections: Record<string, unknown>;
+    versions: Record<string, number>;
+    auditEntry?: AuditLogEntry;
 }
 
 export function getToken(): string | null {
@@ -107,17 +117,19 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         let conflictData: unknown;
         let conflictVersion: number | undefined;
         let conflicts: ConflictItem[] | undefined;
-        let conflictCollections: TransactionCollections | Record<string, CollectionSnapshot> | undefined;
+        let conflictCollections: Record<string, unknown> | undefined;
+        let conflictVersions: Record<string, number> | undefined;
         try {
             const body = await res.json();
             if (body.error) message = body.error;
             if (typeof body.code === 'string') code = body.code;
             if (body.data !== undefined) conflictData = body.data;
             if (typeof body.version === 'number') conflictVersion = body.version;
-            if (Array.isArray(body.conflicts)) conflicts = body.conflicts as ConflictItem[];
-            if (body.collections && typeof body.collections === 'object') {
-                conflictCollections = body.collections as TransactionCollections | Record<string, CollectionSnapshot>;
+            if (Array.isArray(body.conflicts)) {
+                conflicts = (body.conflicts as unknown[]).filter((c): c is ConflictItem => !!c && typeof c === 'object');
             }
+            if (body.collections && typeof body.collections === 'object') conflictCollections = body.collections;
+            if (body.versions && typeof body.versions === 'object') conflictVersions = body.versions;
         } catch { /* ignore */ }
         // An expired or invalidated session is not a "connection problem" —
         // surface it by ending the session so the lock screen re-authenticates
@@ -127,7 +139,9 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
         if (res.status === 401 && !isAuthEndpoint) {
             notifyUnauthorized();
         }
-        throw new ApiError(message, res.status, { code, conflictData, conflictVersion, conflicts, conflictCollections });
+        throw new ApiError(message, res.status, {
+            code, conflictData, conflictVersion, conflicts, conflictCollections, conflictVersions,
+        });
     }
 
     if (res.status === 204) return undefined as T;
@@ -256,39 +270,6 @@ export const api = {
         });
     },
 
-    deleteTransaction(id: string): Promise<DeleteMutationResponse> {
-        return request(`/api/transactions/${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-        });
-    },
-
-    createPurchase(payload: Omit<Purchase, 'id'>): Promise<PurchaseMutationResponse> {
-        return request('/api/purchases', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-        });
-    },
-
-    updatePurchase(id: string, payload: Omit<Purchase, 'id'>): Promise<PurchaseMutationResponse> {
-        return request(`/api/purchases/${encodeURIComponent(id)}`, {
-            method: 'PUT',
-            body: JSON.stringify(payload),
-        });
-    },
-
-    deletePurchase(id: string): Promise<DeleteMutationResponse> {
-        return request(`/api/purchases/${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-        });
-    },
-
-    commitTransaction(payload: CommitTransactionRequest): Promise<CommitTransactionResponse> {
-        return request<CommitTransactionResponse>('/api/transactions/commit', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-        });
-    },
-
     importData(data: Record<string, unknown>): Promise<void> {
         return request('/api/data/import', {
             method: 'POST',
@@ -350,36 +331,150 @@ export const api = {
             timeoutMs: UPLOAD_TIMEOUT_MS,
         });
     },
+
+    commands: {
+        addStock(payload: {
+            item: Omit<InventoryItem, 'id'>;
+            options?: { referenceId?: string; reason?: string };
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { item: InventoryItem }> {
+            return request('/api/commands/stock/add', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        updateStockQuantity(payload: {
+            inventoryItemId: string;
+            quantityToAdd: number;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { changed: boolean }> {
+            return request('/api/commands/stock/update-quantity', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        adjustStock(payload: {
+            inventoryItemId: string;
+            newQuantity: number;
+            reason: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult> {
+            return request('/api/commands/stock/adjust', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        performStockTake(payload: {
+            adjustments: StockTakeAdjustment[];
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { changed: boolean; adjustedCount: number; sessionId: string }> {
+            return request('/api/commands/stock/stock-take', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        addTransaction(payload: {
+            transaction: Omit<Transaction, 'id'>;
+            id?: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { transaction: Transaction }> {
+            return request('/api/commands/transactions/add', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        convertQuotation(payload: {
+            quotationId: string;
+            sale: Omit<Transaction, 'id'>;
+            id?: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { transaction: Transaction }> {
+            return request('/api/commands/transactions/convert-quotation', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        updateTransaction(payload: {
+            originalTransactionId: string;
+            updatedTransaction: Omit<Transaction, 'id'>;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { transaction: Transaction }> {
+            return request('/api/commands/transactions/update', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        deleteTransaction(payload: {
+            transactionId: string;
+            confirmed?: boolean;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { deletedId?: string; dryRun?: boolean; warnings?: string[] }> {
+            return request('/api/commands/transactions/delete', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        addPurchase(payload: {
+            purchase: Omit<Purchase, 'id'>;
+            id?: string;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { purchase: Purchase }> {
+            return request('/api/commands/purchases/add', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        importPurchases(payload: {
+            drafts: Omit<Purchase, 'id'>[];
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { importedCount: number; imported: Purchase[] }> {
+            return request('/api/commands/purchases/import', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        updatePurchase(payload: {
+            purchase: Purchase;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { purchase: Purchase }> {
+            return request('/api/commands/purchases/update', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        deletePurchase(payload: {
+            purchaseId: string;
+            confirmed?: boolean;
+            versions?: CommandVersions;
+        }): Promise<CommandResult & { deletedId?: string; dryRun?: boolean; canDelete?: boolean; error?: string }> {
+            return request('/api/commands/purchases/delete', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+
+        syncDueReminders(payload: {
+            versions?: CommandVersions;
+            now?: string;
+        }): Promise<CommandResult & { changed: boolean }> {
+            return request('/api/commands/notifications/sync-due-reminders', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+        },
+    },
 };
-
-export interface DomainCollectionEnvelope<T = unknown> {
-    data: T;
-    version: number;
-}
-
-export type DomainCollectionsResponse = Partial<Record<
-    'inventory' | 'inventoryLogs' | 'warrantyLogs' | 'scrapInventory' | 'transactions' | 'purchases',
-    DomainCollectionEnvelope
->>;
-
-export interface TransactionMutationResponse {
-    transaction: Transaction;
-    collections: DomainCollectionsResponse;
-    versions: Record<string, number>;
-}
-
-export interface PurchaseMutationResponse {
-    purchase: Purchase;
-    collections: DomainCollectionsResponse;
-    versions: Record<string, number>;
-}
-
-export interface DeleteMutationResponse {
-    ok: boolean;
-    deletedId: string;
-    collections: DomainCollectionsResponse;
-    versions: Record<string, number>;
-}
 
 export interface AuditLogEntry {
     id: string;

@@ -3,11 +3,11 @@
  *
  * Boots the built Express server (dist-server/index.mjs) against an isolated
  * temp SQLite DB and verifies:
- *  1. Two concurrent POST /api/transactions for distinct serials both succeed (201) with zero 409s.
- *  2. Two concurrent POST /api/transactions for the same serial yield one 201 and one 409 with no negative stock or orphan records.
- *  3. PUT /api/transactions/:id and DELETE /api/transactions/:id update all collections atomically and write audit logs.
+ *  1. Two concurrent sales of distinct serials both succeed with zero conflicts.
+ *  2. Two concurrent sales of the same serial yield one success and one rejection with no negative stock or orphan records.
+ *  3. Editing and deleting a transaction update all collections atomically and write audit logs.
  *  4. RBAC middleware enforces admin-only access on delete and purchase endpoints.
- *  5. POST/PUT/DELETE /api/purchases manage stock intake, reversal, and audit trails atomically.
+ *  5. The purchase commands manage stock intake, reversal, and audit trails atomically.
  *  6. GET /api/data/events broadcasts committed versions to other connected clients via SSE.
  */
 process.env.TXN_TEST_PORT = String(4100 + Math.floor(Math.random() * 80));
@@ -42,6 +42,14 @@ function apiReq(
     if (token) headers.Authorization = `Bearer ${token}`;
     return fetch(`${BASE}${endpoint}`, { ...options, headers });
 }
+
+function command(name: string, token: string, body: unknown): Promise<Response> {
+    return apiReq(`/api/commands/${name}`, token, { method: 'POST', body: JSON.stringify(body) });
+}
+
+const recordSale = (token: string, transaction: unknown) => command('transactions/add', token, { transaction });
+const SALE_OK = 200;
+const SALE_REJECTED = 400;
 
 async function waitForHealth(timeoutMs = 20_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -214,20 +222,14 @@ after(async () => {
 });
 
 describe('transactional checkout endpoints', () => {
-    it('allows two concurrent checkouts for distinct serials to both return 201 with zero 409s', async () => {
+    it('allows two concurrent checkouts for distinct serials to both succeed with zero conflicts', async () => {
         const [resA, resB] = await Promise.all([
-            apiReq('/api/transactions', adminToken, {
-                method: 'POST',
-                body: JSON.stringify(buildSalePayload('INV-A', 'SN-A', 'Counter Customer')),
-            }),
-            apiReq('/api/transactions', staffToken, {
-                method: 'POST',
-                body: JSON.stringify(buildSalePayload('INV-B', 'SN-B', 'Mobile Customer')),
-            }),
+            recordSale(adminToken, buildSalePayload('INV-A', 'SN-A', 'Counter Customer')),
+            recordSale(staffToken, buildSalePayload('INV-B', 'SN-B', 'Mobile Customer')),
         ]);
 
-        assert.equal(resA.status, 201);
-        assert.equal(resB.status, 201);
+        assert.equal(resA.status, SALE_OK);
+        assert.equal(resB.status, SALE_OK);
 
         const bodyA = await resA.json() as { transaction: { id: string }; versions: Record<string, number> };
         const bodyB = await resB.json() as { transaction: { id: string }; versions: Record<string, number> };
@@ -250,24 +252,18 @@ describe('transactional checkout endpoints', () => {
         assert.ok(allData.warrantyLogs.some(w => w.serialNumber === 'SN-B'));
     });
 
-    it('serializes two concurrent checkouts for the same serial: one 201 and one 409 with no orphan records', async () => {
+    it('serializes two concurrent checkouts for the same serial: one success and one rejection with no orphan records', async () => {
         const [r1, r2] = await Promise.all([
-            apiReq('/api/transactions', adminToken, {
-                method: 'POST',
-                body: JSON.stringify(buildSalePayload('INV-RACE', 'SN-RACE', 'Buyer 1')),
-            }),
-            apiReq('/api/transactions', staffToken, {
-                method: 'POST',
-                body: JSON.stringify(buildSalePayload('INV-RACE', 'SN-RACE', 'Buyer 2')),
-            }),
+            recordSale(adminToken, buildSalePayload('INV-RACE', 'SN-RACE', 'Buyer 1')),
+            recordSale(staffToken, buildSalePayload('INV-RACE', 'SN-RACE', 'Buyer 2')),
         ]);
 
         const statuses = [r1.status, r2.status].sort();
-        assert.deepEqual(statuses, [201, 409]);
+        assert.deepEqual(statuses, [SALE_OK, SALE_REJECTED]);
 
-        const rejected = r1.status === 409 ? r1 : r2;
+        const rejected = r1.status === SALE_REJECTED ? r1 : r2;
         const errBody = await rejected.json() as { error: string; code: string };
-        assert.equal(errBody.code, 'STOCK_CONFLICT');
+        assert.equal(errBody.code, 'insufficient_stock');
         assert.match(errBody.error, /SN-RACE/);
 
         const allData = await (await apiReq('/api/data', adminToken)).json() as {
@@ -288,43 +284,37 @@ describe('transactional checkout endpoints', () => {
 
     it('edits and deletes a transaction atomically and records an audit log entry', async () => {
         // Create quotation first (no stock deduction)
-        const createRes = await apiReq('/api/transactions', adminToken, {
-            method: 'POST',
-            body: JSON.stringify({ ...buildSalePayload('INV-EDIT', 'SN-EDIT', 'Quote Buyer'), status: 'Quotation' }),
-        });
-        assert.equal(createRes.status, 201);
+        const createRes = await recordSale(adminToken, { ...buildSalePayload('INV-EDIT', 'SN-EDIT', 'Quote Buyer'), status: 'Quotation' });
+        assert.equal(createRes.status, SALE_OK);
         const created = await createRes.json() as { transaction: { id: string } };
         const txId = created.transaction.id;
 
-        // Convert quotation -> Paid sale via PUT
-        const editRes = await apiReq(`/api/transactions/${txId}`, staffToken, {
-            method: 'PUT',
-            body: JSON.stringify({ ...buildSalePayload('INV-EDIT', 'SN-EDIT', 'Quote Buyer'), status: 'Paid' }),
-        });
+        // Convert quotation -> Paid sale by editing it
+        const editRes = await command('transactions/update', staffToken, { originalTransactionId: txId, updatedTransaction: { ...buildSalePayload('INV-EDIT', 'SN-EDIT', 'Quote Buyer'), status: 'Paid' } });
         assert.equal(editRes.status, 200);
-        const edited = await editRes.json() as { collections: { inventory: { data: { id: string; stock: number }[] }; warrantyLogs: { data: { transactionId: string }[] } } };
-        assert.equal(edited.collections.inventory.data.find(i => i.id === 'INV-EDIT')?.stock, 0);
-        assert.ok(edited.collections.warrantyLogs.data.some(w => w.transactionId === txId));
+        const edited = await editRes.json() as { collections: { inventory: { id: string; stock: number }[]; warrantyLogs: { transactionId: string }[] } };
+        assert.equal(edited.collections.inventory.find(i => i.id === 'INV-EDIT')?.stock, 0);
+        assert.ok(edited.collections.warrantyLogs.some(w => w.transactionId === txId));
 
         // Staff cannot delete transaction (403)
-        const staffDelete = await apiReq(`/api/transactions/${txId}`, staffToken, { method: 'DELETE' });
+        const staffDelete = await command('transactions/delete', staffToken, { transactionId: txId });
         assert.equal(staffDelete.status, 403);
 
         // Admin deletes transaction -> restores stock, removes warranty log, writes audit_log
-        const adminDelete = await apiReq(`/api/transactions/${txId}`, adminToken, { method: 'DELETE' });
+        const adminDelete = await command('transactions/delete', adminToken, { transactionId: txId });
         assert.equal(adminDelete.status, 200);
         const delBody = await adminDelete.json() as {
             ok: boolean;
             collections: {
-                inventory: { data: { id: string; stock: number }[] };
-                warrantyLogs: { data: { transactionId: string }[] };
-                transactions: { data: { id: string }[] };
+                inventory: { id: string; stock: number }[];
+                warrantyLogs: { transactionId: string }[];
+                transactions: { id: string }[];
             };
         };
         assert.equal(delBody.ok, true);
-        assert.equal(delBody.collections.inventory.data.find(i => i.id === 'INV-EDIT')?.stock, 1);
-        assert.ok(!delBody.collections.warrantyLogs.data.some(w => w.transactionId === txId));
-        assert.ok(!delBody.collections.transactions.data.some(t => t.id === txId));
+        assert.equal(delBody.collections.inventory.find(i => i.id === 'INV-EDIT')?.stock, 1);
+        assert.ok(!delBody.collections.warrantyLogs.some(w => w.transactionId === txId));
+        assert.ok(!delBody.collections.transactions.some(t => t.id === txId));
 
         const auditRes = await apiReq('/api/audit?limit=20', adminToken);
         const auditBody = await auditRes.json() as { entries: { action: string; entityType: string; entityId: string }[] };
@@ -361,63 +351,51 @@ describe('transactional purchase endpoints & RBAC', () => {
     };
 
     it('enforces admin-only RBAC on purchase endpoints', async () => {
-        const staffCreate = await apiReq('/api/purchases', staffToken, {
-            method: 'POST',
-            body: JSON.stringify(purchasePayload),
-        });
+        const staffCreate = await command('purchases/add', staffToken, { purchase: purchasePayload });
         assert.equal(staffCreate.status, 403);
 
-        const staffUpdate = await apiReq('/api/purchases/PUR-1', staffToken, {
-            method: 'PUT',
-            body: JSON.stringify(purchasePayload),
-        });
+        const staffUpdate = await command('purchases/update', staffToken, { purchase: { ...purchasePayload, id: 'PUR-1' } });
         assert.equal(staffUpdate.status, 403);
 
-        const staffDelete = await apiReq('/api/purchases/PUR-1', staffToken, { method: 'DELETE' });
+        const staffDelete = await command('purchases/delete', staffToken, { purchaseId: 'PUR-1' });
         assert.equal(staffDelete.status, 403);
     });
 
     it('creates, updates, and deletes purchases atomically with stock validation and audit log', async () => {
-        const createRes = await apiReq('/api/purchases', adminToken, {
-            method: 'POST',
-            body: JSON.stringify(purchasePayload),
-        });
-        assert.equal(createRes.status, 201);
+        const createRes = await command('purchases/add', adminToken, { purchase: purchasePayload });
+        assert.equal(createRes.status, SALE_OK);
         const created = await createRes.json() as {
             purchase: { id: string };
-            collections: { inventory: { data: { serialNumber: string; stock: number }[] } };
+            collections: { inventory: { serialNumber: string; stock: number }[] };
         };
-        assert.ok(created.collections.inventory.data.some(i => i.serialNumber === 'PUR-SN-1' && i.stock === 1));
+        assert.ok(created.collections.inventory.some(i => i.serialNumber === 'PUR-SN-1' && i.stock === 1));
 
-        // Duplicate serial in another purchase is rejected with 409
-        const dupRes = await apiReq('/api/purchases', adminToken, {
-            method: 'POST',
-            body: JSON.stringify(purchasePayload),
-        });
-        assert.equal(dupRes.status, 409);
+        // Duplicate serial in another purchase is rejected
+        const dupRes = await command('purchases/add', adminToken, { purchase: purchasePayload });
+        assert.equal(dupRes.status, 400);
 
         // Update purchase serial from PUR-SN-1 to PUR-SN-2
-        const updateRes = await apiReq(`/api/purchases/${created.purchase.id}`, adminToken, {
-            method: 'PUT',
-            body: JSON.stringify({
+        const updateRes = await command('purchases/update', adminToken, {
+            purchase: {
                 ...purchasePayload,
+                id: created.purchase.id,
                 items: [{ ...purchasePayload.items[0], serialNumbers: ['PUR-SN-2'] }],
-            }),
+            },
         });
         assert.equal(updateRes.status, 200);
         const updated = await updateRes.json() as {
-            collections: { inventory: { data: { serialNumber: string }[] } };
+            collections: { inventory: { serialNumber: string }[] };
         };
-        assert.ok(!updated.collections.inventory.data.some(i => i.serialNumber === 'PUR-SN-1'));
-        assert.ok(updated.collections.inventory.data.some(i => i.serialNumber === 'PUR-SN-2'));
+        assert.ok(!updated.collections.inventory.some(i => i.serialNumber === 'PUR-SN-1'));
+        assert.ok(updated.collections.inventory.some(i => i.serialNumber === 'PUR-SN-2'));
 
         // Delete purchase -> removes stock & writes audit log
-        const delRes = await apiReq(`/api/purchases/${created.purchase.id}`, adminToken, { method: 'DELETE' });
+        const delRes = await command('purchases/delete', adminToken, { purchaseId: created.purchase.id });
         assert.equal(delRes.status, 200);
         const delBody = await delRes.json() as {
-            collections: { inventory: { data: { serialNumber: string }[] } };
+            collections: { inventory: { serialNumber: string }[] };
         };
-        assert.ok(!delBody.collections.inventory.data.some(i => i.serialNumber === 'PUR-SN-2'));
+        assert.ok(!delBody.collections.inventory.some(i => i.serialNumber === 'PUR-SN-2'));
 
         const auditRes = await apiReq('/api/audit?limit=20', adminToken);
         const auditBody = await auditRes.json() as { entries: { action: string; entityType: string; entityId: string }[] };
@@ -473,11 +451,8 @@ describe('SSE version broadcast (/api/data/events)', () => {
             assert.equal(typeof connected.data.versions, 'object');
 
             // Trigger a sale from admin client
-            const saleRes = await apiReq('/api/transactions', adminToken, {
-                method: 'POST',
-                body: JSON.stringify(buildSalePayload('INV-EDIT', 'SN-EDIT', 'SSE Buyer')),
-            });
-            assert.equal(saleRes.status, 201);
+            const saleRes = await recordSale(adminToken, buildSalePayload('INV-EDIT', 'SN-EDIT', 'SSE Buyer'));
+            assert.equal(saleRes.status, SALE_OK);
             const saleBody = await saleRes.json() as { versions: Record<string, number> };
 
             const broadcast = await readNextEvent();
