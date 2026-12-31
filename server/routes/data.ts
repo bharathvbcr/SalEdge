@@ -49,9 +49,11 @@ function triggerSemanticCacheInvalidation(keys: string[] | 'ALL'): void {
 const ALLOWED_KEYS = new Set([
     'inventory',
     'scrapInventory',
+    'standbyBatteries',
     'serviceJobs',
     'transactions',
     'warrantyLogs',
+    'warrantyClaims',
     'expenses',
     'inventoryLogs',
     'purchases',

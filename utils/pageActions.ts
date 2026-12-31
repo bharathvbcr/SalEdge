@@ -9,6 +9,8 @@ const VIEW_RECEIPT_KEY = 'bsms_view_receipt';
 const OPEN_EXPENSE_FORM_KEY = 'bsms_open_expense_form';
 const OPEN_VOUCHER_FORM_KEY = 'bsms_open_voucher_form';
 const REPORTS_FILTER_KEY = 'bsms_reports_filter';
+const PRO_RATA_SALE_PREFILL_KEY = 'bsms_pro_rata_sale_prefill';
+const OPEN_WARRANTY_CLAIM_KEY = 'bsms_open_warranty_claim';
 
 export const PAGE_INTENT_EVENT = 'bsms-page-intent';
 
@@ -71,6 +73,27 @@ export interface ReportsFilterPrefill {
     intentId?: number;
     period?: ReportPeriod | ReportPeriodPreference;
     firmId?: string;
+}
+
+export interface ProRataSalePrefill {
+    claimId: string;
+    customerName: string;
+    customerPhone: string;
+    vehicleNumber?: string;
+    vehicleModel?: string;
+    saleCategory?: string;
+    replacementInventoryId?: string;
+    replacementSerialNumber?: string;
+    proRataPayable: number;
+    basisPrice: number;
+    discountPercent: number;
+    notes?: string;
+}
+
+export interface OpenWarrantyClaimIntent {
+    warrantyLogId?: string;
+    claimId?: string;
+    serialNumber?: string;
 }
 
 export interface OpenServiceJobIntent {
@@ -250,6 +273,38 @@ export function consumeReportsFilterRequest(): (ReportsFilterPrefill & { intentI
         sessionStorage.removeItem(REPORTS_FILTER_KEY);
         const parsed = JSON.parse(raw) as ReportsFilterPrefill;
         return { ...parsed, intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId() };
+    } catch {
+        return null;
+    }
+}
+
+export function requestProRataSalePrefill(prefill: ProRataSalePrefill) {
+    sessionStorage.setItem(PRO_RATA_SALE_PREFILL_KEY, JSON.stringify(prefill));
+    notifyPageIntent(nextIntentId());
+}
+
+export function consumeProRataSalePrefill(): ProRataSalePrefill | null {
+    try {
+        const raw = sessionStorage.getItem(PRO_RATA_SALE_PREFILL_KEY);
+        if (!raw) return null;
+        sessionStorage.removeItem(PRO_RATA_SALE_PREFILL_KEY);
+        return JSON.parse(raw) as ProRataSalePrefill;
+    } catch {
+        return null;
+    }
+}
+
+export function requestOpenWarrantyClaim(intent: OpenWarrantyClaimIntent) {
+    sessionStorage.setItem(OPEN_WARRANTY_CLAIM_KEY, JSON.stringify(intent));
+    notifyPageIntent(nextIntentId());
+}
+
+export function consumeOpenWarrantyClaimRequest(): OpenWarrantyClaimIntent | null {
+    try {
+        const raw = sessionStorage.getItem(OPEN_WARRANTY_CLAIM_KEY);
+        if (!raw) return null;
+        sessionStorage.removeItem(OPEN_WARRANTY_CLAIM_KEY);
+        return JSON.parse(raw) as OpenWarrantyClaimIntent;
     } catch {
         return null;
     }

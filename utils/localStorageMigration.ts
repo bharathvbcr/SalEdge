@@ -1,6 +1,6 @@
 /** Keys previously stored in browser localStorage before the API backend */
 const LEGACY_KEYS = [
-    'inventory', 'scrapInventory', 'serviceJobs', 'transactions', 'warrantyLogs',
+    'inventory', 'scrapInventory', 'serviceJobs', 'transactions', 'warrantyLogs', 'warrantyClaims',
     'expenses', 'inventoryLogs', 'purchases', 'paymentVouchers', 'auditLogs',
     'productTypes', 'suppliers', 'customerProfiles', 'config',
     'appNotifications', 'notificationSyncKey',

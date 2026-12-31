@@ -1,37 +1,50 @@
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ServiceJob, ServiceJobStatus } from '../types.ts';
 import { ServiceCard } from './ServiceCard.tsx';
+import {
+    getVisibleServiceJobColumns,
+    groupServiceJobsByStatus,
+} from '../utils/serviceJobColumns.ts';
 
 interface KanbanBoardProps {
     jobs: ServiceJob[];
+    statusFilter?: ServiceJobStatus | '';
     onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
+    onPrintReceipt: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
 }
 
 const KanbanColumn: React.FC<{
     title: string;
-    status: ServiceJobStatus;
+    status?: ServiceJobStatus;
     jobs: ServiceJob[];
     onStatusChange: (jobId: string, newStatus: ServiceJobStatus) => void;
     onSetCharge: (job: ServiceJob) => void;
     onDeliver: (job: ServiceJob) => void;
+    onPrintReceipt: (job: ServiceJob) => void;
     onViewDetails: (job: ServiceJob) => void;
-    onDrop: (e: React.DragEvent, status: ServiceJobStatus) => void;
-}> = ({ title, status, jobs, onStatusChange, onSetCharge, onDeliver, onViewDetails, onDrop }) => {
+    onDrop?: (e: React.DragEvent, status: ServiceJobStatus) => void;
+}> = ({ title, status, jobs, onStatusChange, onSetCharge, onDeliver, onPrintReceipt, onViewDetails, onDrop }) => {
     const [isDragOver, setIsDragOver] = useState(false);
+    const canDrop = Boolean(status && onDrop);
 
     const handleDragOver = (e: React.DragEvent) => {
+        if (!canDrop) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         setIsDragOver(true);
     };
 
-    const handleDragLeave = () => setIsDragOver(false);
+    const handleDragLeave = () => {
+        if (!canDrop) return;
+        setIsDragOver(false);
+    };
 
     const handleDrop = (e: React.DragEvent) => {
+        if (!status || !onDrop) return;
         setIsDragOver(false);
         onDrop(e, status);
     };
@@ -55,6 +68,7 @@ const KanbanColumn: React.FC<{
                         onStatusChange={onStatusChange}
                         onSetCharge={onSetCharge}
                         onDeliver={onDeliver}
+                        onPrintReceipt={onPrintReceipt}
                         onViewDetails={onViewDetails}
                     />
                 )) : (
@@ -67,7 +81,7 @@ const KanbanColumn: React.FC<{
     );
 };
 
-export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, onStatusChange, onSetCharge, onDeliver, onViewDetails }) => {
+export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, statusFilter = '', onStatusChange, onSetCharge, onDeliver, onPrintReceipt, onViewDetails }) => {
     
     const handleDrop = (e: React.DragEvent, status: ServiceJobStatus) => {
         const jobId = e.dataTransfer.getData('jobId');
@@ -76,12 +90,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, onStatusChange, 
         }
     };
 
-    const columns: { title: string; status: ServiceJobStatus }[] = [
-        { title: 'Pending', status: ServiceJobStatus.PENDING },
-        { title: 'In Progress', status: ServiceJobStatus.IN_PROGRESS },
-        { title: 'Completed', status: ServiceJobStatus.COMPLETED },
-        { title: 'Delivered', status: ServiceJobStatus.DELIVERED },
-    ];
+    const columns = useMemo(() => getVisibleServiceJobColumns(statusFilter), [statusFilter]);
+    const grouped = useMemo(() => groupServiceJobsByStatus(jobs), [jobs]);
 
     return (
         <div className="flex gap-4 h-full pb-4 overflow-x-auto">
@@ -90,14 +100,27 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ jobs, onStatusChange, 
                     key={col.status}
                     title={col.title}
                     status={col.status}
-                    jobs={jobs.filter(j => j.status === col.status)}
+                    jobs={grouped.byStatus[col.status]}
                     onStatusChange={onStatusChange}
                     onSetCharge={onSetCharge}
                     onDeliver={onDeliver}
+                    onPrintReceipt={onPrintReceipt}
                     onViewDetails={onViewDetails}
                     onDrop={handleDrop}
                 />
             ))}
+            {!statusFilter && grouped.unknown.length > 0 && (
+                <KanbanColumn
+                    key="__unknown__"
+                    title="Other Status"
+                    jobs={grouped.unknown}
+                    onStatusChange={onStatusChange}
+                    onSetCharge={onSetCharge}
+                    onDeliver={onDeliver}
+                    onPrintReceipt={onPrintReceipt}
+                    onViewDetails={onViewDetails}
+                />
+            )}
         </div>
     );
 };
