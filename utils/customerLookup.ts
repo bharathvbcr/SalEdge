@@ -5,6 +5,7 @@ export interface CustomerRecord {
     name: string;
     phone: string;
     gst?: string;
+    placeOfSupply?: string;
     address?: string;
     vehicleNo?: string;
     vehicleModel?: string;
@@ -25,6 +26,7 @@ export function buildCustomerIndex(transactions: Transaction[]): CustomerRecord[
                 name: t.customerName,
                 phone: t.customerPhone || '',
                 gst: t.customerGst,
+                placeOfSupply: t.placeOfSupply,
                 address: t.billingAddress,
                 vehicleNo: t.vehicleNumber,
                 vehicleModel: t.vehicleModel,

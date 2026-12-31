@@ -9,11 +9,10 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, wouldExceedCreditLimit, makeCustomerId } from '../utils/customerPricing.ts';
 import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
-import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
+import { isSerialTrackedItem, validateUniqueCartSerials } from '../utils/serialNumbers.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { clearSaleDraft, findHeldBillSerialConflicts, isValidHeldBill } from '../utils/saleDraft.ts';
 import { defaultValidUntilDate, isNonSaleTransaction } from '../utils/transactionStatus.ts';
-import { computeEditableMaxStock } from '../utils/quotationLifecycle.ts';
 import {
     computeSaleTotals,
     computeBaseBeforeOverallDiscount,
@@ -21,9 +20,9 @@ import {
     normalizeBreakdownForReturn,
     normalizeTaxBucketsForReturn,
 } from '../utils/salePricing.ts';
-import { getGstRateForHsn } from '../indianGST.ts';
+import { getGstRateForHsn, resolveGstMetadata } from '../indianGST.ts';
+import { restoreCartItemsFromTransaction } from '../utils/posGstMetadata.ts';
 import {
-    resolveSupplyStateCodes,
     validateTransactionGstCompliance,
     findAlternativeRegularFirm,
 } from '../utils/gstCompliance.ts';
@@ -141,6 +140,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const { addToast } = useToast();
     const mobileQueueLoaded = useRef(false);
     const draftLoaded = useRef(false);
+    const hydratedKeyRef = useRef<string | null>(null);
     // Set the moment the user (or a restored draft) deliberately chooses a
     // payment amount, so total changes stop snapping it back to full.
     const paymentTouchedRef = useRef(false);
@@ -153,6 +153,13 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     useEffect(() => {
         const sourceTransaction = transactionToEdit || transactionToReturn || quotationToConvert || quotationToRevise;
+        // Hydrate once per source: background inventory/config refreshes must
+        // not wipe edits (or un-negate return prices) mid-entry.
+        const hydrationKey = sourceTransaction
+            ? `${transactionToReturn ? 'return' : 'source'}:${sourceTransaction.id}`
+            : heldBillToResume ? `held:${heldBillToResume.id}` : 'new';
+        if (hydratedKeyRef.current === hydrationKey) return;
+        hydratedKeyRef.current = hydrationKey;
         if (sourceTransaction) {
             const isQuotationSource = isNonSaleTransaction(sourceTransaction);
             setSelectedFirmId(sourceTransaction.firmId);
@@ -160,11 +167,17 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             setCustomerPhone(sourceTransaction.customerPhone || '');
             setCustomerSearchQuery(sourceTransaction.customerName);
             setCustomerGst(sourceTransaction.customerGst || '');
+            const sourceFirm = config.firms.find(f => f.id === sourceTransaction.firmId) ?? defaultFirm ?? config.firms[0];
+            const hydratedGst = resolveGstMetadata({
+                placeOfSupply: sourceTransaction.placeOfSupply,
+                customerGst: sourceTransaction.customerGst,
+                sellerGstin: sourceFirm?.shopDetails.gstin,
+            });
+            setPlaceOfSupply(hydratedGst.placeOfSupply || '');
             setBillingAddress(sourceTransaction.billingAddress || '');
             setVehicleNumber(sourceTransaction.vehicleNumber || '');
             setVehicleModel(sourceTransaction.vehicleModel || '');
             setSaleCategory(sourceTransaction.saleCategory || '');
-            setPlaceOfSupply(sourceTransaction.placeOfSupply || '');
             setAdditionalCharges(sourceTransaction.additionalCharges || { description: 'Installation / Service', amount: 0 });
             setOverallDiscount(sourceTransaction.discount || { type: 'percentage', value: 0 });
 
@@ -175,7 +188,6 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setValidUntil(sourceTransaction.validUntil ? sourceTransaction.validUntil.slice(0, 10) : defaultValidUntilDate(sourceTransaction.date));
                 setPointsToRedeem(sourceTransaction.redeemedPoints || 0);
                 setPayments(sourceTransaction.payments.map((p, index) => ({ ...p, id: index })));
-                setPlaceOfSupply(sourceTransaction.placeOfSupply || '');
                 setNotes(sourceTransaction.notes || '');
                 setFinalPriceOverride(sourceTransaction.total);
                 setFinalPriceLocked(true);
@@ -202,37 +214,12 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setPointsToRedeem(0);
             }
 
-            const restoredCart = sourceTransaction.items.flatMap(item => {
-                if (transactionToReturn && (item.isBuyback || item.isCustom)) return [];
-                const invItem = inventory.find(i => i.id === item.id);
-                const serials = parseTransactionSerials(item.serialNumbers);
-                const serialUnit = invItem ? isSerialTrackedItem(invItem) : serials.length === 1;
-
-                if (transactionToReturn) {
-                    return [{
-                        itemId: item.id, name: item.name, quantity: 1, price: item.price,
-                        purchasePrice: item.purchasePrice, serialNumbers: serials.length > 0 ? serials : [''],
-                        isBuyback: item.isBuyback, buybackBrand: item.buybackBrand, buybackCapacity: item.buybackCapacity,
-                        buybackSerialNumber: item.buybackSerialNumber, isCustom: item.isCustom,
-                        guaranteePeriodMonths: item.guaranteePeriodMonths, warrantyPeriodMonths: item.warrantyPeriodMonths,
-                        maxStock: serials.length || item.quantity, isSerialUnit: serialUnit,
-                        discount: item.discount || { type: 'fixed', value: 0 },
-                        specifications: item.specifications || {}, notes: item.notes || '',
-                        hsnCode: item.hsnCode, gstRate: item.gstRate,
-                    }];
-                }
-                const maxStock = computeEditableMaxStock(invItem, item.quantity, isQuotationSource);
-                return [{
-                    itemId: item.id, name: item.name, quantity: item.quantity, price: item.price,
-                    purchasePrice: item.purchasePrice, serialNumbers: serials.length > 0 ? serials : serialsForQuantity(item.quantity),
-                    isBuyback: item.isBuyback, buybackBrand: item.buybackBrand, buybackCapacity: item.buybackCapacity,
-                    buybackSerialNumber: item.buybackSerialNumber, isCustom: item.isCustom,
-                    guaranteePeriodMonths: item.guaranteePeriodMonths, warrantyPeriodMonths: item.warrantyPeriodMonths,
-                    maxStock, isSerialUnit: serialUnit && item.quantity === 1,
-                    discount: item.discount || { type: 'fixed', value: 0 },
-                    specifications: item.specifications || {}, notes: item.notes || '',
-                    hsnCode: item.hsnCode, gstRate: item.gstRate,
-                }];
+            const restoredCart = restoreCartItemsFromTransaction({
+                sourceTransaction,
+                isReturnMode: !!transactionToReturn,
+                isQuotationSource,
+                inventory,
+                productTypes,
             });
             setCart(restoredCart);
         } else if (heldBillToResume && isValidHeldBill(heldBillToResume) && !draftLoaded.current) {
@@ -277,7 +264,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             const lastMethod = getLastPaymentMethod();
             setPayments([{ id: Date.now(), method: lastMethod, amount: 0 }]);
         }
-    }, [transactionToEdit, transactionToReturn, quotationToConvert, quotationToRevise, heldBillToResume, inventory]);
+    }, [transactionToEdit, transactionToReturn, quotationToConvert, quotationToRevise, heldBillToResume, inventory, productTypes, config.firms, defaultFirm]);
 
     useEffect(() => {
         if (isReturnMode) {
@@ -288,16 +275,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const pointsRedemptionValue = loyaltySettings.enabled ? loyaltySettings.redemptionValue : 0;
 
-    // Place of supply: derived from seller GSTIN vs buyer GSTIN or Place of Supply.
-    const supplyStates = useMemo(
-        () => resolveSupplyStateCodes({
-            sellerGstin: activeFirm?.shopDetails.gstin,
-            customerGst,
-            placeOfSupply,
-        }),
-        [activeFirm?.shopDetails.gstin, customerGst, placeOfSupply]
-    );
-    const interstateSale = supplyStates.isInterstate;
+    // Effective Place of Supply and interstate status resolved via shared helper
+    // (explicit placeOfSupply > customerGst prefix > seller firm GSTIN state).
+    const gstMetadata = useMemo(() => resolveGstMetadata({
+        placeOfSupply,
+        customerGst,
+        sellerGstin: activeFirm?.shopDetails.gstin,
+    }), [placeOfSupply, customerGst, activeFirm?.shopDetails.gstin]);
+    const interstateSale = gstMetadata.isInterstate;
 
     const gstCompliance = useMemo(
         () => validateTransactionGstCompliance(
@@ -305,14 +290,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 firmId: selectedFirmId,
                 taxRegime,
                 customerGst,
-                placeOfSupply,
+                placeOfSupply: gstMetadata.placeOfSupply,
                 isInterstate: interstateSale,
                 type: isReturnMode ? 'Return' : 'Sale',
                 status: 'Paid',
             },
             activeFirm
         ),
-        [selectedFirmId, taxRegime, customerGst, placeOfSupply, interstateSale, isReturnMode, activeFirm]
+        [selectedFirmId, taxRegime, customerGst, gstMetadata.placeOfSupply, interstateSale, isReturnMode, activeFirm]
     );
 
     const alternativeRegularFirm = useMemo(
@@ -473,7 +458,13 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         setCustomerName(customer.name);
         setCustomerPhone(customer.phone);
         setCustomerSearchQuery(customer.phone ? `${customer.name} (${customer.phone})` : customer.name);
-        if (customer.gst) setCustomerGst(customer.gst);
+        setCustomerGst(customer.gst ?? '');
+        // Always reset, so a previously picked customer's state cannot leak in;
+        // blank means "firm state" and is resolved by gstMetadata.
+        setPlaceOfSupply(resolveGstMetadata({
+            placeOfSupply: customer.placeOfSupply,
+            customerGst: customer.gst,
+        }).placeOfSupply ?? '');
         if (customer.address) setBillingAddress(customer.address);
         if (customer.vehicleNo) setVehicleNumber(customer.vehicleNo);
         if (customer.vehicleModel) setVehicleModel(customer.vehicleModel);
@@ -814,8 +805,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             payments: finalPayments, status: finalStatus, notes,
             validUntil: saveAs === 'quotation' ? (validUntil || undefined) : undefined,
             revisedFromTransactionId: quotationToRevise?.id || transactionToEdit?.revisedFromTransactionId,
-            placeOfSupply: supplyStates.buyerStateCode || supplyStates.sellerStateCode || undefined,
-            isInterstate: interstateSale,
+            placeOfSupply: gstMetadata.placeOfSupply,
+            isInterstate: gstMetadata.isInterstate,
             totalCgst: isReturn && totals.totalCgst != null ? Math.abs(totals.totalCgst) : totals.totalCgst,
             totalSgst: isReturn && totals.totalSgst != null ? Math.abs(totals.totalSgst) : totals.totalSgst,
             totalIgst: isReturn && totals.totalIgst != null ? Math.abs(totals.totalIgst) : totals.totalIgst,
@@ -898,6 +889,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             vehicleModel={vehicleModel} setVehicleModel={setVehicleModel}
             customerGst={customerGst} setCustomerGst={setCustomerGst}
             placeOfSupply={placeOfSupply} setPlaceOfSupply={setPlaceOfSupply}
+            isInterstate={interstateSale}
             billingAddress={billingAddress} setBillingAddress={setBillingAddress}
             selectedCustomerData={selectedCustomerData} creditLimitWarning={creditLimitWarning}
             currencySymbol={currencySymbol} isReturnMode={isReturnMode}
@@ -933,6 +925,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             currencySymbol={currencySymbol} viewMode={viewMode} isReturnMode={isReturnMode}
             paymentDueDateError={paymentDueDateError}
             gstRate={activeFirm.financials.gstRate ?? 0}
+            isInterstate={interstateSale}
             pricingMode={pricingMode} finalPriceLocked={finalPriceLocked}
             finalPriceOverride={finalPriceOverride}
             onFinalPriceChange={handleFinalPriceChange}

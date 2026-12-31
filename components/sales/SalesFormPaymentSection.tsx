@@ -36,6 +36,7 @@ interface SalesFormPaymentSectionProps {
     isReturnMode: boolean;
     paymentDueDateError?: string;
     gstRate: number;
+    isInterstate?: boolean;
     pricingMode: PricingMode;
     finalPriceLocked: boolean;
     finalPriceOverride: number | null;
@@ -56,7 +57,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     payments, onAddPayment, onRemovePayment, onUpdatePayment, onSetFullPayment,
     paymentDueDate, setPaymentDueDate, amountDue, totalPaid, totals, additionalCharges,
     setAdditionalCharges, currencySymbol, viewMode, isReturnMode, paymentDueDateError,
-    gstRate, pricingMode, finalPriceLocked, finalPriceOverride,
+    gstRate, isInterstate = false, pricingMode, finalPriceLocked, finalPriceOverride,
     onFinalPriceChange, onRoundFinal, onResetFinal, onEditDiscountManually,
     clubBuybackWithDiscount, setClubBuybackWithDiscount,
     validUntil = '', setValidUntil, showValidUntil = false,
@@ -65,6 +66,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     const {
         itemsTotal, buybackTotal, totalItemDiscount, subtotal, overallDiscountAmount,
         pointsDiscountValue, taxAmount, total, estimatedProfit, taxableAmount, combinedConcession,
+        totalCgst, totalSgst, totalIgst,
     } = totals;
 
     const regularItemsTotal = itemsTotal - buybackTotal;
@@ -314,11 +316,24 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                             <span className="text-text-muted">Taxable Value:</span>
                             <span>{currencySymbol}{taxableAmount.toFixed(2)}</span>
                         </div>
-                        {gstRate > 0 && (
-                            <div className="flex justify-between items-center text-sm">
-                                <span className="text-text-muted">GST ({gstRate}%):</span>
-                                <span>{currencySymbol}{taxAmount.toFixed(2)}</span>
-                            </div>
+                        {(gstRate > 0 || taxAmount !== 0) && (
+                            isInterstate ? (
+                                <div className="flex justify-between items-center text-sm">
+                                    <span className="text-text-muted">IGST:</span>
+                                    <span>{currencySymbol}{(totalIgst ?? taxAmount).toFixed(2)}</span>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="flex justify-between items-center text-sm">
+                                        <span className="text-text-muted">CGST:</span>
+                                        <span>{currencySymbol}{(totalCgst ?? 0).toFixed(2)}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center text-sm">
+                                        <span className="text-text-muted">SGST:</span>
+                                        <span>{currencySymbol}{(totalSgst ?? 0).toFixed(2)}</span>
+                                    </div>
+                                </>
+                            )
                         )}
                     </div>
                 ) : (

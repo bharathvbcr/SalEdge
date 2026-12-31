@@ -30,7 +30,6 @@
     "App.tsx",
     "index.tsx",
     "constants.ts",
-    "indianGST.ts",
     "vite-env.d.ts",
     "components/**/*.ts",
     "components/**/*.tsx",
@@ -49,6 +48,7 @@
     "server",
     "tests",
     "src-tauri/**/target/**",
+    "indianGST.ts",
     "utils/gstCompliance.ts",
     "utils/transactionStatus.ts"
   ],

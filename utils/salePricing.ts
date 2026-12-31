@@ -262,6 +262,7 @@ export function buildGstRateBuckets(
     cart: CartItem[],
     additionalChargesAmount: number,
     fallbackGstRate: number,
+    chargeGstRate: number = fallbackGstRate,
 ): { rate: number; net: number }[] {
     const buckets = new Map<number, number>();
 
@@ -282,7 +283,7 @@ export function buildGstRateBuckets(
     });
 
     if (additionalChargesAmount) {
-        addToBucket(fallbackGstRate, Number(additionalChargesAmount) || 0);
+        addToBucket(chargeGstRate, Number(additionalChargesAmount) || 0);
     }
 
     return [...buckets.entries()]
@@ -466,7 +467,7 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
     // Mixed-rate-aware GST extraction (see buildGstRateBuckets).
     const chargeAmount = Number(additionalCharges.amount) || 0;
     const chargeRate = additionalCharges.gstRate ?? getGstRateForHsn(additionalCharges.hsnCode) ?? gstRate;
-    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate);
+    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate, chargeRate);
     const { taxAmount, taxableAmount, perRateTax } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
 
     // Reconciled component split stored on the transaction so GSTR exports

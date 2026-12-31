@@ -5,6 +5,8 @@ import {
     calculateGSTSplit,
     roundPaise,
     getGstRateForHsn,
+    isValidIndianStateCode,
+    resolveGstMetadata,
 } from '../indianGST.ts';
 
 describe('roundPaise', () => {
@@ -66,5 +68,28 @@ describe('getGstRateForHsn', () => {
         assert.equal(getGstRateForHsn('8541'), 12);
         assert.equal(getGstRateForHsn('unknown'), undefined);
         assert.equal(getGstRateForHsn(undefined), undefined);
+    });
+});
+
+describe('isValidIndianStateCode', () => {
+    it('validates 2-digit GST state codes against INDIAN_STATES', () => {
+        assert.equal(isValidIndianStateCode('29'), true);
+        assert.equal(isValidIndianStateCode('27'), true);
+        assert.equal(isValidIndianStateCode('07'), true);
+        assert.equal(isValidIndianStateCode('99'), false);
+        assert.equal(isValidIndianStateCode(''), false);
+        assert.equal(isValidIndianStateCode(undefined), false);
+    });
+});
+
+describe('resolveGstMetadata basics', () => {
+    it('resolves explicit state override over buyer GSTIN and seller state', () => {
+        const res = resolveGstMetadata({
+            placeOfSupply: '27',
+            customerGst: '',
+            sellerGstin: '29ABCDE1234F1Z5',
+        });
+        assert.equal(res.placeOfSupply, '27');
+        assert.equal(res.isInterstate, true);
     });
 });

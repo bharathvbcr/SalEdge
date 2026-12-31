@@ -1,4 +1,5 @@
 import type { Firm, Transaction } from '../types.js';
+import { resolveGstMetadata } from '../indianGST.js';
 import { isNonSaleStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
@@ -44,18 +45,19 @@ export function extractStateCode(value?: string | null): string | null {
 /**
  * Resolves seller and buyer GST state codes from seller GSTIN, customer GSTIN,
  * and Place of Supply, and determines whether the supply is interstate.
+ * Delegates to `resolveGstMetadata` so POS, receipts and compliance checks agree:
+ * an explicit Place of Supply wins over the buyer GSTIN prefix.
  */
 export function resolveSupplyStateCodes(params: {
     sellerGstin?: string | null;
     customerGst?: string | null;
     placeOfSupply?: string | null;
 }): SupplyStateResolution {
-    const sellerStateCode = extractStateCode(params.sellerGstin);
-    const buyerStateCode =
-        extractStateCode(params.customerGst) ?? extractStateCode(params.placeOfSupply);
-    const isInterstate = Boolean(
-        sellerStateCode && buyerStateCode && sellerStateCode !== buyerStateCode
-    );
+    const { sellerStateCode = null, isInterstate } = resolveGstMetadata(params);
+    const buyerStateCode = resolveGstMetadata({
+        placeOfSupply: params.placeOfSupply,
+        customerGst: params.customerGst,
+    }).placeOfSupply ?? null;
     return { sellerStateCode, buyerStateCode, isInterstate };
 }
 
