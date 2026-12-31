@@ -198,8 +198,9 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
+    const handleAddSale = (saleData: Omit<Transaction, 'id'>): boolean => {
         const created = addTransaction(saleData);
+        if (!created) return false;
         setFormOpen(false);
         setTransactionToReturn(null);
         setQuotationToRevise(null);
@@ -213,19 +214,23 @@ export const SalesPage: React.FC = () => {
             setActiveTab('sales');
             openReceiptForTransaction(created);
         }
+        return true;
     };
 
-    const handleConvertQuotationSubmit = (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => {
+    const handleConvertQuotationSubmit = (quotation: Transaction, saleData: Omit<Transaction, 'id'>): boolean => {
         const createdInvoice = convertQuotationToSale(quotation, saleData);
+        if (!createdInvoice) return false;
         setQuotationToConvert(null);
         setFormOpen(false);
         setIsViewMode(false);
         setActiveTab('sales');
         openReceiptForTransaction(createdInvoice);
+        return true;
     };
 
-    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>) => {
-        updateTransaction(originalTransaction, updatedSaleData);
+    const handleUpdateSale = (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>): boolean => {
+        const updated = updateTransaction(originalTransaction, updatedSaleData);
+        if (!updated) return false;
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
@@ -234,6 +239,7 @@ export const SalesPage: React.FC = () => {
         } else {
             setActiveTab('sales');
         }
+        return true;
     };
 
     const handleEditClick = (transaction: Transaction) => {

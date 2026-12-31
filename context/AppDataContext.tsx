@@ -12,10 +12,19 @@ import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
 import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialStock, parseTransactionSerials, findSerialInventoryRecord } from '../utils/serialNumbers.ts';
+import {
+    normalizeInventoryRecords,
+    validateAndCanonicalizeSaleItems,
+    applySaleToInventory,
+    computeTransactionUpdateStockPlan,
+    applyPurchaseStockToInventory,
+    applyPurchasesBatchToInventory,
+    PendingInventoryLog,
+} from '../utils/inventoryMutations.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
-import { applyTransactionInventoryDelta, applyUpdatedTransactionInventoryDelta, buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
+import { buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
 
 // Unbounded growth directly inflates every debounced whole-collection save,
@@ -41,9 +50,9 @@ interface AppDataContextType {
     addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
     updateServiceJob: (updatedJob: ServiceJob) => void;
     transactions: Transaction[];
-    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
-    convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Transaction;
-    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => void;
+    addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction | null;
+    convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Transaction | null;
+    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => boolean;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => boolean;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
@@ -184,24 +193,26 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return product ? `${product.brandName} ${product.name}` : 'Unknown Product';
     }, [productTypes]);
 
-    const normalizeInventoryRecords = useCallback((items: InventoryItem[]): InventoryItem[] =>
-        items
-            .map(item => isSerialTrackedItem(item) ? { ...item, stock: clampSerialStock(item.stock) } : item)
-            .filter(item => item.stock > 0 || isSerialTrackedItem(item)), []);
-
     /**
      * Side-effect-free logging helper: appends through a functional update only
      * (never call this from inside another setState updater — StrictMode
      * double-invocation would duplicate entries).
      */
-    const addInventoryLog = useCallback((logData: Omit<InventoryLog, 'id' | 'date'>) => {
-        const newLog: InventoryLog = {
-            id: `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            date: new Date().toISOString(),
-            ...logData
-        };
-        setInventoryLogs(prev => [newLog, ...prev].slice(0, MAX_INVENTORY_LOGS));
+    const addInventoryLogs = useCallback((logs: PendingInventoryLog[]) => {
+        if (logs.length === 0) return;
+        const now = Date.now();
+        const timestamp = new Date(now).toISOString();
+        const created: InventoryLog[] = logs.map((logData, idx) => ({
+            id: `LOG-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            date: timestamp,
+            ...logData,
+        }));
+        setInventoryLogs(prev => [...created.reverse(), ...prev].slice(0, MAX_INVENTORY_LOGS));
     }, [setInventoryLogs]);
+
+    const addInventoryLog = useCallback((logData: Omit<InventoryLog, 'id' | 'date'>) => {
+        addInventoryLogs([logData]);
+    }, [addInventoryLogs]);
 
     const addStock = useCallback((newItem: Omit<InventoryItem, 'id'>, options?: { referenceId?: string; reason?: string }): boolean => {
         const serialNumber = normalizeSerial(newItem.serialNumber);
@@ -447,21 +458,36 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
     }, [setWarrantyLogs]);
 
-    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction => {
-        const newTransaction: Transaction = { ...newTransactionData, id: `TRN${Date.now()}` };
-        const isReturn = newTransaction.type === 'Return';
+    const addTransaction = useCallback((newTransactionData: Omit<Transaction, 'id'>): Transaction | null => {
+        const isQuotation = isNonSaleStatus(newTransactionData.status);
+        const isReturn = newTransactionData.type === 'Return';
 
-        if (!isNonSaleStatus(newTransaction.status)) {
+        const validation = validateAndCanonicalizeSaleItems(newTransactionData.items, inventory, {
+            isQuotation,
+            isReturn,
+        });
+        if (validation.ok === false) {
+            addToast(validation.error, 'error');
+            return null;
+        }
+
+        const newTransaction: Transaction = {
+            ...newTransactionData,
+            items: validation.items,
+            id: `TRN${Date.now()}`,
+        };
+
+        if (!isQuotation) {
             // Compute stock changes from the current array OUTSIDE setState so
             // the accompanying inventory logs are emitted exactly once.
-            const { updatedInventory, pendingLogs } = applyTransactionInventoryDelta(
-                inventory,
+            const { inventory: updatedInventory, logs: pendingLogs } = applySaleToInventory(
                 newTransaction,
+                inventory,
                 getProductName,
             );
             if (pendingLogs.length > 0) {
                 setInventory(updatedInventory);
-                pendingLogs.forEach(addInventoryLog);
+                addInventoryLogs(pendingLogs);
             }
 
             if (isReturn && newTransaction.originalTransactionId) {
@@ -485,26 +511,36 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
         setTransactions(prev => [newTransaction, ...prev]);
         return newTransaction;
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLogs, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
 
-    const convertQuotationToSale = useCallback((quotation: Transaction, saleData: Omit<Transaction, 'id'>): Transaction => {
+    const convertQuotationToSale = useCallback((quotation: Transaction, saleData: Omit<Transaction, 'id'>): Transaction | null => {
+        const validation = validateAndCanonicalizeSaleItems(saleData.items, inventory, {
+            isQuotation: false,
+            isReturn: false,
+        });
+        if (validation.ok === false) {
+            addToast(validation.error, 'error');
+            return null;
+        }
+
         const newInvoice: Transaction = {
             ...saleData,
+            items: validation.items,
             id: `TRN${Date.now()}`,
             type: 'Sale',
             status: isFinalizedSaleStatus(saleData.status) ? saleData.status : 'Paid',
             validUntil: undefined,
         };
 
-        const { updatedInventory, pendingLogs } = applyTransactionInventoryDelta(
-            inventory,
+        const { inventory: updatedInventory, logs: pendingLogs } = applySaleToInventory(
             newInvoice,
+            inventory,
             getProductName,
             'Sale from Quotation',
         );
         if (pendingLogs.length > 0) {
             setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
+            addInventoryLogs(pendingLogs);
         }
 
         buildBuybackScrapItems(newInvoice).forEach(addScrapItem);
@@ -521,24 +557,32 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         addToast(`Quotation ${quotation.invoiceNumber || quotation.id} converted to invoice ${newInvoice.invoiceNumber || newInvoice.id}!`, 'success');
         return newInvoice;
-    }, [inventory, setInventory, setTransactions, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+    }, [inventory, setInventory, setTransactions, addInventoryLogs, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
 
-    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>) => {
+    const updateTransaction = useCallback((originalTransaction: Transaction, updatedTransactionData: Omit<Transaction, 'id'>): boolean => {
         const wasQuotation = isNonSaleStatus(originalTransaction.status);
         const isNowSale = isFinalizedSaleStatus(updatedTransactionData.status);
-
-        const { updatedInventory, pendingLogs } = applyUpdatedTransactionInventoryDelta(
-            inventory,
+        const plan = computeTransactionUpdateStockPlan(
             originalTransaction,
             updatedTransactionData,
+            inventory,
             getProductName,
         );
-        if (pendingLogs.length > 0) {
-            setInventory(updatedInventory);
-            pendingLogs.forEach(addInventoryLog);
+        if (plan.ok === false) {
+            addToast(plan.error, 'error');
+            return false;
         }
 
-        const updatedTransaction: Transaction = { ...updatedTransactionData, id: originalTransaction.id };
+        if (plan.hasStockChanges) {
+            setInventory(plan.inventory);
+            addInventoryLogs(plan.logs);
+        }
+
+        const updatedTransaction: Transaction = {
+            ...updatedTransactionData,
+            items: plan.items,
+            id: originalTransaction.id,
+        };
         setTransactions(prev => prev.map(t => t.id === originalTransaction.id ? updatedTransaction : t));
 
         if (wasQuotation && isNowSale) {
@@ -549,7 +593,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (isNowSale && updatedTransaction.type !== 'Return') manageWarrantyLogs(updatedTransaction);
 
         addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLog, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
+        return true;
+    }, [inventory, setInventory, setTransactions, setWarrantyLogs, addInventoryLogs, addScrapItem, manageWarrantyLogs, getProductName, addToast]);
 
     const checkStockReversalForDelete = useCallback((transaction: Transaction): { ok: boolean; warnings: string[] } => {
         const warnings: string[] = [];
@@ -669,32 +714,27 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         );
     };
 
-    const applyPurchaseStock = useCallback((purchase: Purchase) => {
-        if (purchase.status !== 'Received') return;
+    const applyPurchaseStock = useCallback((purchase: Purchase, baseInventory?: InventoryItem[]): InventoryItem[] => {
+        const sourceInventory = baseInventory ?? inventory;
+        if (purchase.status !== 'Received') return sourceInventory;
 
-        purchase.items.forEach(item => {
-            const stockOptions = { referenceId: purchase.id, reason: `Purchase ${purchase.supplierInvoiceNumber || purchase.id}` };
+        const { inventory: updatedInventory, logs, duplicateSerials } = applyPurchaseStockToInventory(
+            purchase,
+            sourceInventory,
+            getProductName,
+        );
+        if (duplicateSerials.length > 0) {
+            addToast(`Skipped duplicate serial(s) already in stock: ${duplicateSerials.join(', ')}`, 'error');
+        }
+        if (logs.length > 0) {
+            setInventory(updatedInventory);
+            addInventoryLogs(logs);
+        }
+        return updatedInventory;
+    }, [inventory, setInventory, addInventoryLogs, getProductName, addToast]);
 
-            const serials = (item.serialNumbers ?? []).map(normalizeSerial).filter(Boolean);
-            serials.forEach(sn => {
-                addStock({
-                    firmId: sharedInventoryFirmId(),
-                    productTypeId: item.productTypeId,
-                    type: item.type,
-                    serialNumber: sn,
-                    batchNumber: item.batchNumber,
-                    purchaseDate: purchase.date,
-                    purchasePrice: item.unitPrice,
-                    mrp: item.mrp,
-                    supplierId: purchase.supplierId,
-                    stock: 1,
-                }, stockOptions);
-            });
-        });
-    }, [addStock]);
-
-    const revertPurchaseStock = useCallback((purchase: Purchase): boolean => {
-        if (purchase.status !== 'Received') return true;
+    const revertPurchaseStock = useCallback((purchase: Purchase): { ok: boolean; inventory: InventoryItem[] } => {
+        if (purchase.status !== 'Received') return { ok: true, inventory };
 
         const purchaseLogs = inventoryLogs.filter(l => l.referenceId === purchase.id);
 
@@ -703,7 +743,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 const invItem = inventory.find(i => i.id === log.inventoryItemId);
                 if (!invItem || invItem.stock < log.change) {
                     addToast('Cannot update purchase: stock from this bill has been partially sold or transferred.', 'error');
-                    return false;
+                    return { ok: false, inventory };
                 }
             }
 
@@ -728,9 +768,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                     }
                 }
             }
-            setInventory(working.filter(i => i.stock > 0 || !i.serialNumber));
-            pendingLogs.forEach(addInventoryLog);
-            return true;
+            const nextInventory = working.filter(i => i.stock > 0 || !i.serialNumber);
+            setInventory(nextInventory);
+            addInventoryLogs(pendingLogs);
+            return { ok: true, inventory: nextInventory };
         }
 
         for (const item of purchase.items) {
@@ -739,7 +780,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             const available = batches.reduce((sum, b) => sum + b.stock, 0);
             if (available < qtyToRevert) {
                 addToast('Cannot update purchase: matching stock is no longer available.', 'error');
-                return false;
+                return { ok: false, inventory };
             }
         }
 
@@ -770,10 +811,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
                 remaining -= reduction;
             }
         });
-        setInventory(working.filter(i => i.stock > 0 || !i.serialNumber));
-        pendingLogs.forEach(addInventoryLog);
-        return true;
-    }, [inventory, inventoryLogs, setInventory, addInventoryLog, getProductName, addToast]);
+        const nextInventory = working.filter(i => i.stock > 0 || !i.serialNumber);
+        setInventory(nextInventory);
+        addInventoryLogs(pendingLogs);
+        return { ok: true, inventory: nextInventory };
+    }, [inventory, inventoryLogs, setInventory, addInventoryLogs, getProductName, addToast]);
 
     const purchaseItemsEqual = (a: PurchaseItem[], b: PurchaseItem[]) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -799,10 +841,23 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             id: `PUR${Date.now()}-${idx}`,
         }));
         setPurchases(prev => [...imported, ...prev]);
-        imported.filter(p => p.status === 'Received').forEach(applyPurchaseStock);
+
+        const { inventory: updatedInventory, logs, duplicateSerials } = applyPurchasesBatchToInventory(
+            imported,
+            inventory,
+            getProductName,
+        );
+        if (duplicateSerials.length > 0) {
+            addToast(`Skipped duplicate serial(s) already in stock: ${duplicateSerials.join(', ')}`, 'error');
+        }
+        if (logs.length > 0) {
+            setInventory(updatedInventory);
+            addInventoryLogs(logs);
+        }
+
         addToast(`Imported ${imported.length} purchase bill${imported.length === 1 ? '' : 's'}.`, 'success');
         return imported.length;
-    }, [setPurchases, applyPurchaseStock, addToast]);
+    }, [inventory, setInventory, setPurchases, addInventoryLogs, getProductName, addToast]);
 
     const addPurchaseInvoiceUpload = useCallback((upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => {
         const entry: PurchaseInvoiceUpload = {
@@ -827,19 +882,22 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
 
         const stockAffecting = isStockAffectingPurchaseChange(original, updatedPurchase);
+        let workingInventory = inventory;
 
         if (original.status === 'Received' && stockAffecting) {
-            if (!revertPurchaseStock(original)) return;
+            const reverted = revertPurchaseStock(original);
+            if (!reverted.ok) return;
+            workingInventory = reverted.inventory;
         }
 
         setPurchases(prev => prev.map(p => p.id === updatedPurchase.id ? updatedPurchase : p));
 
         if (updatedPurchase.status === 'Received' && (stockAffecting || original.status !== 'Received')) {
-            applyPurchaseStock(updatedPurchase);
+            applyPurchaseStock(updatedPurchase, workingInventory);
         }
 
         addToast('Purchase details updated', 'info');
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
+    }, [inventory, purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addToast]);
 
     const deletePurchase = useCallback((purchaseId: string, userRole: UserRole, skipConfirm = false): boolean => {
         const purchase = purchases.find(p => p.id === purchaseId);
@@ -848,13 +906,16 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return false;
         }
 
+        let workingInventory = inventory;
         if (purchase.status === 'Received') {
-            if (!revertPurchaseStock(purchase)) return false;
+            const reverted = revertPurchaseStock(purchase);
+            if (!reverted.ok) return false;
+            workingInventory = reverted.inventory;
         }
 
         if (!skipConfirm) {
             if (purchase.status === 'Received') {
-                applyPurchaseStock(purchase);
+                applyPurchaseStock(purchase, workingInventory);
             }
             return false;
         }
@@ -870,7 +931,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         });
         addToast('Purchase deleted.', 'warning');
         return true;
-    }, [purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
+    }, [inventory, purchases, setPurchases, revertPurchaseStock, applyPurchaseStock, addAuditLog, addToast]);
 
     const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>) => {
         const newVoucher: PaymentVoucher = { ...voucher, id: `VCH${Date.now()}` };

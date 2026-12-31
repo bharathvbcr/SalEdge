@@ -57,9 +57,9 @@ interface SalesFormProps {
     heldBillToResume?: HeldBill | null;
     initialViewMode?: boolean;
     initialWizardStep?: WizardStep;
-    onAddSale: (sale: Omit<Transaction, 'id'>) => void;
-    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => void;
-    onConvertQuotation?: (quotation: Transaction, sale: Omit<Transaction, 'id'>) => void;
+    onAddSale: (sale: Omit<Transaction, 'id'>) => boolean;
+    onUpdateSale: (originalTransaction: Transaction, updatedSale: Omit<Transaction, 'id'>) => boolean;
+    onConvertQuotation?: (quotation: Transaction, sale: Omit<Transaction, 'id'>) => boolean;
     onClose: () => void;
     onViewReceipt?: (transaction: Transaction) => void;
     onStepChange?: (step: WizardStep) => void;
@@ -647,6 +647,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleUpdateCart = (itemId: string, field: string, value: unknown) => {
         setCart(prev => prev.map(item => {
             if (item.itemId !== itemId) return item;
+            if (field === 'serialNumbers' && item.isSerialUnit) return item;
             const updatedItem = { ...item };
             if (field.startsWith('discount.')) {
                 const [, subField] = field.split('.');
@@ -813,19 +814,18 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxBuckets: totals.taxBuckets ? normalizeTaxBucketsForReturn(totals.taxBuckets, flipReturnSign) : undefined,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
+        const saved = (quotationToConvert && onConvertQuotation)
+            ? onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>)
+            : transactionToEdit
+                ? onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>)
+                : onAddSale(saleData as Omit<Transaction, 'id'>);
+        if (!saved) return;
         clearSaleDraft();
         if (activeHeldBillId) {
             removeHeldBill(activeHeldBillId);
         }
         if (finalPayments.length > 0) {
             saveLastPaymentMethod(finalPayments[0].method as PaymentMethod);
-        }
-        if (quotationToConvert && onConvertQuotation) {
-            onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>);
-        } else if (transactionToEdit) {
-            onUpdateSale(transactionToEdit, saleData as Omit<Transaction, 'id'>);
-        } else {
-            onAddSale(saleData as Omit<Transaction, 'id'>);
         }
     };
 

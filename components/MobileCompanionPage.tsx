@@ -741,7 +741,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         });
 
         const total = totals.total;
-        addTransaction({
+        const created = addTransaction({
             firmId,
             type: 'Sale',
             date: new Date().toISOString(),
@@ -764,6 +764,11 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
             status: 'Paid',
             notes: 'Mobile quick sale',
         });
+        if (!created) {
+            hapticError();
+            playScanErrorBeep();
+            return;
+        }
 
         clearSaleQueue();
         setSaleQueue([]);
