@@ -10,13 +10,26 @@ import {
     createDataSnapshot,
     listBackups,
     backupDatabase,
+    normalizeImportedPeriodClose,
+    replacePeriodClosesByType,
+    clearAllPeriodCloses,
+    runImmediateTransaction,
+    type PeriodCloseType,
+    type PeriodCloseInput,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
 import type { EntityPatchOp, PatchDataOptions } from '../../utils/dataPatchTypes.js';
-import { broadcastDataVersions } from './events.js';
+import { broadcastDataReset, broadcastDataVersions, broadcastPeriodCloses } from './events.js';
+import { PeriodLockedError, assertPeriodOpen, periodLockedBody } from '../services/periodLocks.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
 import { mergeInvoiceNumbering, validateInvoiceNumberingSettings } from '../../utils/invoiceNumbering.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
+
+const CLOSE_IMPORT_KEYS: Record<string, PeriodCloseType> = {
+    dailyCloses: 'daily',
+    monthlyCloses: 'monthly',
+    yearlyCloses: 'yearly',
+};
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -117,6 +130,15 @@ export function putDataHandler(req: Request, res: Response): void {
                 });
             }
         }
+    }
+
+    try {
+        assertPeriodOpen(key, getData(key)?.value, value);
+    } catch (err) {
+        if (!(err instanceof PeriodLockedError)) throw err;
+        const current = getData(key);
+        res.status(423).json({ ...periodLockedBody(err), version: current?.version, data: current?.value });
+        return;
     }
 
     if (key === 'transactions' && Array.isArray(value)) {
@@ -272,7 +294,12 @@ export function patchDataHandler(req: Request, res: Response): void {
     }
 
     try {
-        const result = patchDataCollection(key, body.operations as EntityPatchOp[], body.options);
+        const result = patchDataCollection(
+            key,
+            body.operations as EntityPatchOp[],
+            body.options,
+            (previous, next) => assertPeriodOpen(key, previous, next),
+        );
         if (!result.ok) {
             res.status(409).json(result);
             return;
@@ -280,6 +307,11 @@ export function patchDataHandler(req: Request, res: Response): void {
         broadcastDataVersions({ [key]: result.version });
         res.json(result);
     } catch (err) {
+        if (err instanceof PeriodLockedError) {
+            const current = getData(key);
+            res.status(423).json({ ...periodLockedBody(err), version: current?.version, data: current?.value });
+            return;
+        }
         console.error(`[patch:${key}] failed:`, err instanceof Error ? err.message : err);
         res.status(400).json({ error: err instanceof Error ? err.message : 'Patch failed' });
     }
@@ -293,33 +325,50 @@ export function bulkImportHandler(req: Request, res: Response): void {
     }
 
     const filtered: Record<string, unknown> = {};
+    const closeImports: Partial<Record<PeriodCloseType, PeriodCloseInput[]>> = {};
+    const importedKeys: string[] = [];
+
     for (const [key, value] of Object.entries(data)) {
         if (ALLOWED_KEYS.has(key)) {
             filtered[key] = value;
+            importedKeys.push(key);
+        } else if (key in CLOSE_IMPORT_KEYS && Array.isArray(value)) {
+            const periodType = CLOSE_IMPORT_KEYS[key];
+            closeImports[periodType] = value
+                .map(item => normalizeImportedPeriodClose(periodType, item))
+                .filter((item): item is PeriodCloseInput => item !== null);
+            importedKeys.push(key);
         }
     }
 
-    if (Object.keys(filtered).length === 0) {
+    if (importedKeys.length === 0) {
         res.status(400).json({ error: 'No valid data keys in import' });
         return;
     }
 
-    // Safety net: snapshot current books before overwriting anything.
+    // Safety net: snapshot current books (including period closes) before overwriting anything.
     const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
-    setBulkData(filtered);
+    runImmediateTransaction(() => {
+        setBulkData(filtered);
+        for (const [periodType, rows] of Object.entries(closeImports) as Array<[PeriodCloseType, PeriodCloseInput[]]>) {
+            replacePeriodClosesByType(periodType, rows);
+        }
+    });
     broadcastDataVersions(getAllDataVersions());
+    broadcastPeriodCloses();
+
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
         role: req.user?.role ?? 'system',
         action: 'DATA_IMPORT',
         entityType: 'AppData',
-        entityId: Object.keys(filtered).join(','),
-        details: `Imported ${Object.keys(filtered).length} collection(s); prior state saved to ${snapshotKey}`,
+        entityId: importedKeys.join(','),
+        details: `Imported ${importedKeys.length} collection(s); prior state saved to ${snapshotKey}`,
     });
 
-    res.json({ ok: true, imported: Object.keys(filtered), snapshotKey });
+    res.json({ ok: true, imported: importedKeys, snapshotKey });
 }
 
 export function resetDataHandler(req: Request, res: Response): void {
@@ -330,8 +379,11 @@ export function resetDataHandler(req: Request, res: Response): void {
     }
 
     const snapshotKey = createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
-    clearAllData();
-    broadcastDataVersions(getAllDataVersions());
+    runImmediateTransaction(() => {
+        clearAllData();
+        clearAllPeriodCloses();
+    });
+    broadcastDataReset();
 
     appendAuditLog({
         userId: req.user?.userId,
@@ -339,7 +391,7 @@ export function resetDataHandler(req: Request, res: Response): void {
         role: req.user?.role ?? 'system',
         action: 'DATA_RESET',
         entityType: 'AppData',
-        details: `All collections cleared; prior state saved to ${snapshotKey}`,
+        details: `All collections and period closes cleared; prior state saved to ${snapshotKey}`,
     });
 
     res.json({ ok: true, snapshotKey });

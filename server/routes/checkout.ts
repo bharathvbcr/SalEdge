@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { broadcastDataVersions } from './events.js';
+import { PeriodLockedError, periodLockedBody } from '../services/periodLocks.js';
 import { CheckoutError, executeCheckout, type CheckoutPayload } from '../services/checkout.js';
 
 export function checkoutHandler(req: Request, res: Response): void {
@@ -32,6 +33,10 @@ export function checkoutHandler(req: Request, res: Response): void {
     } catch (err) {
         if (err instanceof CheckoutError) {
             res.status(err.status).json({ error: err.message, code: err.code });
+            return;
+        }
+        if (err instanceof PeriodLockedError) {
+            res.status(423).json(periodLockedBody(err));
             return;
         }
         console.error('[checkout] unexpected error:', err instanceof Error ? err.stack || err.message : err);

@@ -11,11 +11,16 @@ import type {
     AiChatResult,
     AiInsightsResult,
     AiSettings,
+    DailyClose,
     InventoryItem,
+    MonthlyBreakdownRow,
+    MonthlyClose,
+    PeriodSummarySnapshot,
     Purchase,
     PurchaseExtractionResult,
     StockTakeAdjustment,
     Transaction,
+    YearlyClose,
 } from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
@@ -85,6 +90,9 @@ const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** Fired when the server rejects our token; AuthContext locks the app. */
 export const UNAUTHORIZED_EVENT = 'bsms:unauthorized';
+
+/** Fired when a stale client write is rejected with HTTP 423 Locked. */
+export const PERIOD_LOCKED_EVENT = 'bsms:period-locked';
 
 function notifyUnauthorized(): void {
     clearToken();
@@ -306,6 +314,46 @@ export const api = {
             method: 'POST',
             body: JSON.stringify(entry),
         }).catch(() => { /* server trail is authoritative */ });
+    },
+
+    listCloses(params?: { periodType?: 'daily' | 'monthly' | 'yearly'; firmId?: string }): Promise<{
+        dailyCloses: DailyClose[];
+        monthlyCloses: MonthlyClose[];
+        yearlyCloses: YearlyClose[];
+    }> {
+        const search = new URLSearchParams();
+        if (params?.periodType) search.set('periodType', params.periodType);
+        if (params?.firmId) search.set('firmId', params.firmId);
+        const qs = search.toString();
+        return request(`/api/closes${qs ? `?${qs}` : ''}`);
+    },
+
+    saveClose<T extends DailyClose | MonthlyClose | YearlyClose>(payload: {
+        periodType: 'daily' | 'monthly' | 'yearly';
+        date?: string;
+        year?: number;
+        month?: number;
+        firmId?: string;
+        expectedCash?: number;
+        countedCash?: number;
+        countedUpi?: number;
+        countedCard?: number;
+        variance?: number;
+        snapshot: PeriodSummarySnapshot;
+        monthlyBreakdown?: MonthlyBreakdownRow[];
+        notes?: string;
+    }): Promise<{ ok: boolean; created: boolean; close: T; auditId: number }> {
+        return request('/api/closes', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
+    deleteClose(id: string, reason?: string): Promise<{ ok: boolean; auditId?: number }> {
+        return request(`/api/closes/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            body: reason ? JSON.stringify({ reason }) : undefined,
+        });
     },
 
     listSecrets() {

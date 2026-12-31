@@ -34,7 +34,12 @@ function dispatchFrame(rawFrame: string): void {
     if (dataLines.length === 0) return;
 
     try {
-        const parsed = JSON.parse(dataLines.join('\n')) as { versions?: Record<string, number> };
+        const parsed = JSON.parse(dataLines.join('\n')) as { versions?: Record<string, number>; reset?: boolean };
+        if (parsed?.reset) {
+            // Every collection was wiped: local versions and drafts no longer apply.
+            window.location.reload();
+            return;
+        }
         if (!parsed?.versions || typeof parsed.versions !== 'object') return;
         for (const listener of [...listeners]) {
             listener(parsed.versions);

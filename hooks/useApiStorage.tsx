@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback, useMemo } from 'react';
-import { api, ApiError } from '../utils/api.ts';
+import { api, ApiError, PERIOD_LOCKED_EVENT } from '../utils/api.ts';
 import type { ConflictItem } from '../utils/dataPatchTypes.ts';
 import { subscribeDataVersionEvents } from '../utils/dataEvents.ts';
 
@@ -172,6 +172,20 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     }, [key, adoptServerValue]);
 
     const flushPendingRef = useRef<() => void>(() => {});
+    const handleLocked = useCallback(async (err: ApiError) => {
+        globalConflictHandler?.(err.message || 'This period is closed and locked. Reloading latest data…');
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(PERIOD_LOCKED_EVENT));
+        }
+        if (err.conflictData !== undefined && typeof err.conflictVersion === 'number') {
+            adoptServerValue(err.conflictData as T, err.conflictVersion);
+            return;
+        }
+        try {
+            const fresh = await api.refetchData<T>(key);
+            if (fresh) adoptServerValue(fresh.data, fresh.version);
+        } catch { /* ignore */ }
+    }, [key, adoptServerValue]);
 
     const attemptSave = useCallback((value: T): Promise<boolean> => {
         writingRef.current = true;
@@ -201,9 +215,14 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
                     void handleConflict(err);
                     return true; // conflict resolved via reload; stop retrying
                 }
+                if (err instanceof ApiError && err.status === 423) {
+                    pendingValueRef.current.hasPending = false;
+                    void handleLocked(err);
+                    return true; // period locked; stop retrying and resync from server
+                }
                 throw err;
             });
-    }, [key, handleConflict]);
+    }, [key, handleConflict, handleLocked]);
 
     const scheduleRetry = useCallback((value: T) => {
         const attempt = attemptRef.current;

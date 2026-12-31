@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { appendAuditLog, getData, putDataStrict, runImmediateTransaction, setData } from '../db.js';
 import { broadcastDataVersions } from './events.js';
+import { PeriodLockedError, assertPeriodOpen, periodLockedBody } from '../services/periodLocks.js';
 import type {
     AppNotification,
     InventoryItem,
@@ -107,6 +108,7 @@ function executeTransactionalCommand<TExtra extends Record<string, unknown>>(
 
             for (const [key, nextValue] of Object.entries(mutated)) {
                 if (nextValue === undefined) continue;
+                assertPeriodOpen(key, getData(key)?.value, nextValue);
                 // The mutation was computed from state read inside this same
                 // IMMEDIATE transaction, so a client version is an optional
                 // extra precondition rather than a requirement.
@@ -174,6 +176,10 @@ function executeTransactionalCommand<TExtra extends Record<string, unknown>>(
                 collections: fresh.collections,
                 versions: fresh.versions,
             });
+            return;
+        }
+        if (err instanceof PeriodLockedError) {
+            res.status(423).json(periodLockedBody(err));
             return;
         }
         if (err instanceof DomainValidationError) {

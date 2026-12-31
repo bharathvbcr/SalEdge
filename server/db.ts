@@ -102,6 +102,28 @@ export function initDb(): void {
             created_at TEXT NOT NULL,
             PRIMARY KEY (firm_id, financial_year, invoice_number)
         );
+        CREATE TABLE IF NOT EXISTS period_closes (
+            id TEXT PRIMARY KEY,
+            period_type TEXT NOT NULL CHECK (period_type IN ('daily', 'monthly', 'yearly')),
+            period_key TEXT NOT NULL,
+            firm_scope TEXT NOT NULL DEFAULT 'all',
+            firm_id TEXT,
+            snapshot_json TEXT NOT NULL,
+            monthly_breakdown_json TEXT,
+            expected_cash REAL,
+            counted_cash REAL,
+            counted_upi REAL,
+            counted_card REAL,
+            variance REAL,
+            notes TEXT,
+            closed_by_user_id INTEGER,
+            closed_by_username TEXT,
+            closed_by_role TEXT,
+            closed_at TEXT NOT NULL,
+            UNIQUE(period_type, period_key, firm_scope)
+        );
+        CREATE INDEX IF NOT EXISTS idx_period_closes_lookup
+            ON period_closes (period_type, period_key, firm_scope);
     `);
 
     // Append-only enforcement at the database level: no UPDATE or DELETE can ever succeed.
@@ -120,6 +142,33 @@ function migrateSchema(): void {
     const columns = (db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[]).map(c => c.name);
     if (!columns.includes('must_change_password')) {
         db.exec(`ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0`);
+    }
+    migrateLegacyCloseArraysFromAppData();
+}
+
+function migrateLegacyCloseArraysFromAppData(): void {
+    const legacyKeys: Array<{ key: string; periodType: PeriodCloseType }> = [
+        { key: 'dailyCloses', periodType: 'daily' },
+        { key: 'monthlyCloses', periodType: 'monthly' },
+        { key: 'yearlyCloses', periodType: 'yearly' },
+    ];
+    for (const { key, periodType } of legacyKeys) {
+        const raw = getDataRaw(key);
+        if (!Array.isArray(raw)) continue;
+        const inputs = raw
+            .map(item => normalizeImportedPeriodClose(periodType, item))
+            .filter((item): item is PeriodCloseInput => item !== null);
+        if (inputs.length > 0) {
+            const migrate = db.transaction(() => {
+                for (const input of inputs) {
+                    upsertPeriodCloseRowInternal(input);
+                }
+                db.prepare('DELETE FROM app_data WHERE key = ?').run(key);
+            });
+            migrate();
+        } else {
+            db.prepare('DELETE FROM app_data WHERE key = ?').run(key);
+        }
     }
 }
 
@@ -421,7 +470,9 @@ function checkEntityPrecondition(
 export function patchDataCollection(
     key: string,
     operations: EntityPatchOp[],
-    options?: PatchDataOptions
+    options?: PatchDataOptions,
+    /** Runs inside the transaction before the write; throwing rolls the patch back. */
+    beforeWrite?: (previous: unknown[], next: unknown[]) => void
 ): PatchDataResponse | PatchDataConflictResponse {
     const run = db.transaction((): PatchDataResponse | PatchDataConflictResponse => {
         const envelope = getData<unknown>(key);
@@ -620,6 +671,7 @@ export function patchDataCollection(
             working = working.slice(0, options.maxLength);
         }
 
+        beforeWrite?.(originalItems, working);
         const saved = setData(key, working);
         return {
             ok: true,
@@ -641,6 +693,10 @@ export function getAllData(): Record<string, unknown> {
         if (row.key.startsWith('_')) continue;
         result[row.key] = JSON.parse(row.value);
     }
+    const closes = getPeriodCloseCollections();
+    result.dailyCloses = closes.dailyCloses;
+    result.monthlyCloses = closes.monthlyCloses;
+    result.yearlyCloses = closes.yearlyCloses;
     return result;
 }
 
@@ -683,6 +739,420 @@ export function getDb(): Database.Database {
  */
 export function runImmediateTransaction<T>(fn: () => T): T {
     return db.transaction(fn).immediate();
+}
+
+// ---------------------------------------------------------------------------
+// Normalized period closes & constant-time lock lookups
+// ---------------------------------------------------------------------------
+
+export type PeriodCloseType = 'daily' | 'monthly' | 'yearly';
+
+export interface DbPeriodCloseRow {
+    id: string;
+    period_type: PeriodCloseType;
+    period_key: string;
+    firm_scope: string;
+    firm_id: string | null;
+    snapshot_json: string;
+    monthly_breakdown_json: string | null;
+    expected_cash: number | null;
+    counted_cash: number | null;
+    counted_upi: number | null;
+    counted_card: number | null;
+    variance: number | null;
+    notes: string | null;
+    closed_by_user_id: number | null;
+    closed_by_username: string | null;
+    closed_by_role: string | null;
+    closed_at: string;
+}
+
+export interface PeriodCloseInput {
+    id?: string;
+    periodType: PeriodCloseType;
+    periodKey: string;
+    firmId?: string | null;
+    snapshot: Record<string, unknown>;
+    monthlyBreakdown?: unknown[];
+    expectedCash?: number | null;
+    countedCash?: number | null;
+    countedUpi?: number | null;
+    countedCard?: number | null;
+    variance?: number | null;
+    notes?: string | null;
+    closedByUserId?: number | null;
+    closedByUsername?: string | null;
+    closedByRole?: string | null;
+    closedAt?: string;
+}
+
+export interface PeriodCloseLockInfo {
+    id: string;
+    periodType: PeriodCloseType;
+    periodKey: string;
+    firmId?: string;
+    firmScope: string;
+    closedAt: string;
+}
+
+export function normalizeFirmScopeDb(firmId?: string | null): { firmScope: string; firmId: string | null } {
+    if (!firmId || typeof firmId !== 'string') {
+        return { firmScope: 'all', firmId: null };
+    }
+    const trimmed = firmId.trim();
+    if (!trimmed || trimmed === 'all') {
+        return { firmScope: 'all', firmId: null };
+    }
+    return { firmScope: trimmed, firmId: trimmed };
+}
+
+function generatePeriodCloseId(periodType: PeriodCloseType): string {
+    const prefix = periodType === 'daily' ? 'DC' : periodType === 'monthly' ? 'MC' : 'YC';
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function serializePeriodCloseRow(row: DbPeriodCloseRow): Record<string, unknown> {
+    const snapshot = JSON.parse(row.snapshot_json) as Record<string, unknown>;
+    const base: Record<string, unknown> = {
+        id: row.id,
+        snapshot,
+        closedAt: row.closed_at,
+    };
+    if (row.firm_id) base.firmId = row.firm_id;
+    if (row.notes !== null && row.notes !== undefined && row.notes !== '') base.notes = row.notes;
+
+    if (row.period_type === 'daily') {
+        const daily: Record<string, unknown> = {
+            ...base,
+            date: row.period_key,
+            expectedCash: row.expected_cash ?? 0,
+            countedCash: row.counted_cash ?? 0,
+            variance: row.variance ?? 0,
+        };
+        if (row.counted_upi !== null && row.counted_upi !== undefined) daily.countedUpi = row.counted_upi;
+        if (row.counted_card !== null && row.counted_card !== undefined) daily.countedCard = row.counted_card;
+        return daily;
+    }
+
+    if (row.period_type === 'monthly') {
+        const [yearStr, monthStr] = row.period_key.split('-');
+        return {
+            ...base,
+            year: Number(yearStr),
+            month: Number(monthStr),
+        };
+    }
+
+    return {
+        ...base,
+        year: Number(row.period_key),
+        monthlyBreakdown: row.monthly_breakdown_json ? JSON.parse(row.monthly_breakdown_json) : [],
+    };
+}
+
+export function normalizeImportedPeriodClose(periodType: PeriodCloseType, raw: unknown): PeriodCloseInput | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const snapshot = (obj.snapshot && typeof obj.snapshot === 'object' && !Array.isArray(obj.snapshot))
+        ? (obj.snapshot as Record<string, unknown>)
+        : { revenue: 0, expenses: 0, grossProfit: 0, netProfit: 0, transactionCount: 0 };
+
+    let periodKey = '';
+    if (periodType === 'daily') {
+        if (typeof obj.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.date.trim())) return null;
+        periodKey = obj.date.trim();
+    } else if (periodType === 'monthly') {
+        const year = Number(obj.year);
+        const month = Number(obj.month);
+        if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+        if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+        periodKey = `${year}-${String(month).padStart(2, '0')}`;
+    } else {
+        const year = Number(obj.year);
+        if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+        periodKey = String(year);
+    }
+
+    return {
+        id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : undefined,
+        periodType,
+        periodKey,
+        firmId: typeof obj.firmId === 'string' ? obj.firmId : undefined,
+        snapshot,
+        monthlyBreakdown: Array.isArray(obj.monthlyBreakdown) ? obj.monthlyBreakdown : undefined,
+        expectedCash: typeof obj.expectedCash === 'number' && Number.isFinite(obj.expectedCash) ? obj.expectedCash : null,
+        countedCash: typeof obj.countedCash === 'number' && Number.isFinite(obj.countedCash) ? obj.countedCash : null,
+        countedUpi: typeof obj.countedUpi === 'number' && Number.isFinite(obj.countedUpi) ? obj.countedUpi : null,
+        countedCard: typeof obj.countedCard === 'number' && Number.isFinite(obj.countedCard) ? obj.countedCard : null,
+        variance: typeof obj.variance === 'number' && Number.isFinite(obj.variance) ? obj.variance : null,
+        notes: typeof obj.notes === 'string' && obj.notes.trim() ? obj.notes.trim() : null,
+        closedAt: typeof obj.closedAt === 'string' && obj.closedAt.trim() ? obj.closedAt.trim() : new Date().toISOString(),
+    };
+}
+
+export function listPeriodCloses(filters?: { periodType?: PeriodCloseType; firmId?: string }): DbPeriodCloseRow[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters?.periodType) {
+        clauses.push('period_type = ?');
+        params.push(filters.periodType);
+    }
+    if (filters?.firmId !== undefined) {
+        const { firmScope } = normalizeFirmScopeDb(filters.firmId);
+        clauses.push('firm_scope = ?');
+        params.push(firmScope);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    return db.prepare(`
+        SELECT * FROM period_closes
+        ${where}
+        ORDER BY closed_at DESC, period_key DESC
+    `).all(...params) as DbPeriodCloseRow[];
+}
+
+export function getPeriodCloseById(id: string): DbPeriodCloseRow | undefined {
+    return db.prepare('SELECT * FROM period_closes WHERE id = ?').get(id) as DbPeriodCloseRow | undefined;
+}
+
+export function getPeriodCloseByKey(
+    periodType: PeriodCloseType,
+    periodKey: string,
+    firmScope: string
+): DbPeriodCloseRow | undefined {
+    return db.prepare(`
+        SELECT * FROM period_closes
+        WHERE period_type = ? AND period_key = ? AND firm_scope = ?
+    `).get(periodType, periodKey, firmScope) as DbPeriodCloseRow | undefined;
+}
+
+function upsertPeriodCloseRowInternal(input: PeriodCloseInput): { row: DbPeriodCloseRow; created: boolean; previous?: DbPeriodCloseRow } {
+    const { firmScope, firmId } = normalizeFirmScopeDb(input.firmId);
+    const existing = getPeriodCloseByKey(input.periodType, input.periodKey, firmScope);
+    const now = input.closedAt || new Date().toISOString();
+    const snapshotJson = JSON.stringify(input.snapshot);
+    const monthlyBreakdownJson = input.periodType === 'yearly'
+        ? JSON.stringify(input.monthlyBreakdown ?? [])
+        : null;
+
+    if (existing) {
+        db.prepare(`
+            UPDATE period_closes
+            SET firm_id = ?,
+                snapshot_json = ?,
+                monthly_breakdown_json = ?,
+                expected_cash = ?,
+                counted_cash = ?,
+                counted_upi = ?,
+                counted_card = ?,
+                variance = ?,
+                notes = ?,
+                closed_by_user_id = ?,
+                closed_by_username = ?,
+                closed_by_role = ?,
+                closed_at = ?
+            WHERE id = ?
+        `).run(
+            firmId,
+            snapshotJson,
+            monthlyBreakdownJson,
+            input.expectedCash ?? null,
+            input.countedCash ?? null,
+            input.countedUpi ?? null,
+            input.countedCard ?? null,
+            input.variance ?? null,
+            input.notes ?? null,
+            input.closedByUserId ?? null,
+            input.closedByUsername ?? null,
+            input.closedByRole ?? null,
+            now,
+            existing.id
+        );
+        return { row: getPeriodCloseById(existing.id)!, created: false, previous: existing };
+    }
+
+    const id = input.id || generatePeriodCloseId(input.periodType);
+    db.prepare(`
+        INSERT INTO period_closes (
+            id, period_type, period_key, firm_scope, firm_id,
+            snapshot_json, monthly_breakdown_json,
+            expected_cash, counted_cash, counted_upi, counted_card, variance,
+            notes, closed_by_user_id, closed_by_username, closed_by_role, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        id,
+        input.periodType,
+        input.periodKey,
+        firmScope,
+        firmId,
+        snapshotJson,
+        monthlyBreakdownJson,
+        input.expectedCash ?? null,
+        input.countedCash ?? null,
+        input.countedUpi ?? null,
+        input.countedCard ?? null,
+        input.variance ?? null,
+        input.notes ?? null,
+        input.closedByUserId ?? null,
+        input.closedByUsername ?? null,
+        input.closedByRole ?? null,
+        now
+    );
+
+    return { row: getPeriodCloseById(id)!, created: true };
+}
+
+export function upsertPeriodCloseWithAudit(
+    input: PeriodCloseInput,
+    buildAudit: (ctx: { row: DbPeriodCloseRow; created: boolean; previous?: DbPeriodCloseRow }) => AuditEntryInput
+): { row: DbPeriodCloseRow; created: boolean; auditId: number } {
+    const tx = db.transaction(() => {
+        const result = upsertPeriodCloseRowInternal(input);
+        const auditId = appendAuditLog(buildAudit(result));
+        return { row: result.row, created: result.created, auditId };
+    });
+    return tx();
+}
+
+export function deletePeriodCloseWithAudit(
+    id: string,
+    buildAudit: (row: DbPeriodCloseRow) => AuditEntryInput
+): { deleted: DbPeriodCloseRow | null; auditId?: number } {
+    const tx = db.transaction(() => {
+        const existing = getPeriodCloseById(id);
+        if (!existing) return { deleted: null };
+        db.prepare('DELETE FROM period_closes WHERE id = ?').run(id);
+        const auditId = appendAuditLog(buildAudit(existing));
+        return { deleted: existing, auditId };
+    });
+    return tx();
+}
+
+function extractDateKeysDb(dateStr: string): { dateKey: string; monthKey: string; yearKey: string } | null {
+    const trimmed = dateStr.trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+    if (match) {
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            return {
+                dateKey: `${match[1]}-${match[2]}-${match[3]}`,
+                monthKey: `${match[1]}-${match[2]}`,
+                yearKey: match[1],
+            };
+        }
+        return null;
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return null;
+    const iso = parsed.toISOString();
+    return {
+        dateKey: iso.slice(0, 10),
+        monthKey: iso.slice(0, 7),
+        yearKey: iso.slice(0, 4),
+    };
+}
+
+/**
+ * Constant-time indexed lock check against `period_closes`.
+ * - When `firmId` is provided: checks closes for `firm_scope IN ('all', firmId)`.
+ * - When `firmId` is omitted/null (e.g. `Expense`): checks closes for ANY firm.
+ */
+export function findBlockingPeriodClose(dateStr: string, firmId?: string | null): PeriodCloseLockInfo | null {
+    if (!dateStr || typeof dateStr !== 'string') return null;
+    const keys = extractDateKeysDb(dateStr);
+    if (!keys) return null;
+
+    const { firmScope, firmId: normalizedFirmId } = normalizeFirmScopeDb(firmId);
+    const candidates: Array<{ periodType: PeriodCloseType; periodKey: string }> = [
+        { periodType: 'daily', periodKey: keys.dateKey },
+        { periodType: 'monthly', periodKey: keys.monthKey },
+        { periodType: 'yearly', periodKey: keys.yearKey },
+    ];
+
+    if (normalizedFirmId) {
+        const stmt = db.prepare(`
+            SELECT id, period_type, period_key, firm_scope, firm_id, closed_at
+            FROM period_closes
+            WHERE period_type = ? AND period_key = ? AND firm_scope IN ('all', ?)
+            LIMIT 1
+        `);
+        for (const candidate of candidates) {
+            const row = stmt.get(candidate.periodType, candidate.periodKey, firmScope) as
+                | { id: string; period_type: PeriodCloseType; period_key: string; firm_scope: string; firm_id: string | null; closed_at: string }
+                | undefined;
+            if (row) {
+                return {
+                    id: row.id,
+                    periodType: row.period_type,
+                    periodKey: row.period_key,
+                    firmId: row.firm_id ?? undefined,
+                    firmScope: row.firm_scope,
+                    closedAt: row.closed_at,
+                };
+            }
+        }
+        return null;
+    }
+
+    const stmtAnyFirm = db.prepare(`
+        SELECT id, period_type, period_key, firm_scope, firm_id, closed_at
+        FROM period_closes
+        WHERE period_type = ? AND period_key = ?
+        LIMIT 1
+    `);
+    for (const candidate of candidates) {
+        const row = stmtAnyFirm.get(candidate.periodType, candidate.periodKey) as
+            | { id: string; period_type: PeriodCloseType; period_key: string; firm_scope: string; firm_id: string | null; closed_at: string }
+            | undefined;
+        if (row) {
+            return {
+                id: row.id,
+                periodType: row.period_type,
+                periodKey: row.period_key,
+                firmId: row.firm_id ?? undefined,
+                firmScope: row.firm_scope,
+                closedAt: row.closed_at,
+            };
+        }
+    }
+    return null;
+}
+
+export function getPeriodCloseCollections(): {
+    dailyCloses: Record<string, unknown>[];
+    monthlyCloses: Record<string, unknown>[];
+    yearlyCloses: Record<string, unknown>[];
+} {
+    const rows = listPeriodCloses();
+    const dailyCloses: Record<string, unknown>[] = [];
+    const monthlyCloses: Record<string, unknown>[] = [];
+    const yearlyCloses: Record<string, unknown>[] = [];
+
+    for (const row of rows) {
+        const serialized = serializePeriodCloseRow(row);
+        if (row.period_type === 'daily') dailyCloses.push(serialized);
+        else if (row.period_type === 'monthly') monthlyCloses.push(serialized);
+        else yearlyCloses.push(serialized);
+    }
+
+    return { dailyCloses, monthlyCloses, yearlyCloses };
+}
+
+export function replacePeriodClosesByType(periodType: PeriodCloseType, inputs: PeriodCloseInput[]): number {
+    const tx = db.transaction(() => {
+        db.prepare('DELETE FROM period_closes WHERE period_type = ?').run(periodType);
+        for (const input of inputs) {
+            upsertPeriodCloseRowInternal(input);
+        }
+        return inputs.length;
+    });
+    return tx();
+}
+
+export function clearAllPeriodCloses(): void {
+    db.prepare('DELETE FROM period_closes').run();
 }
 
 // ---------------------------------------------------------------------------

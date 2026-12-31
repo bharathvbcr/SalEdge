@@ -27,6 +27,7 @@ import {
 } from '../../utils/domainCommands.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import { isFinalizedSaleStatus, isNonSaleStatus } from '../../utils/transactionStatus.js';
+import { assertPeriodOpen } from './periodLocks.js';
 
 export class CheckoutError extends Error {
     status: number;
@@ -465,7 +466,8 @@ function checkoutInTransaction(
             ? applyUpdateTransaction(state, existing.id, draft)
             : applyAddTransaction(state, draft, draft.id);
 
-    // 4. Persist
+    // 4. Persist, unless this touches a closed period (including the source quotation's)
+    assertPeriodOpen('transactions', transactions, mutated.transactions);
     const versions: Record<string, number> = {};
     for (const [key, value] of Object.entries(mutated)) {
         if (value !== undefined) versions[key] = setData(key, value).version;

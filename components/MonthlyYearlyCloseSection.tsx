@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { FormField } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
 import { IconLock } from './icons.tsx';
@@ -38,7 +39,10 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
 }) => {
     const { monthlyCloses, yearlyCloses, saveMonthlyClose, reopenMonthlyClose, saveYearlyClose, reopenYearlyClose } = useAppData();
     const { defaultFirm } = useConfig();
+    const { userRole } = useAuth();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
+    const activeFirmId = firmFilter === 'all' ? undefined : firmFilter;
+    const activeFirmScope = firmFilter === 'all' ? 'all' : firmFilter;
 
     const now = new Date();
     const [monthYear, setMonthYear] = useState(now.getFullYear());
@@ -82,13 +86,13 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
     );
 
     const existingMonthClose = useMemo(
-        () => monthlyCloses.find(c => c.year === monthYear && c.month === monthNum),
-        [monthlyCloses, monthYear, monthNum]
+        () => monthlyCloses.find(c => c.year === monthYear && c.month === monthNum && (c.firmId || 'all') === activeFirmScope),
+        [monthlyCloses, monthYear, monthNum, activeFirmScope]
     );
 
     const existingYearClose = useMemo(
-        () => yearlyCloses.find(c => c.year === yearNum),
-        [yearlyCloses, yearNum]
+        () => yearlyCloses.find(c => c.year === yearNum && (c.firmId || 'all') === activeFirmScope),
+        [yearlyCloses, yearNum, activeFirmScope]
     );
 
     const showMonthly = filter === 'month' || filter === 'prev_month';
@@ -110,26 +114,32 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
         }
     }, [filter]);
 
-    const handleMonthClose = () => {
-        saveMonthlyClose({
+    const handleMonthClose = async () => {
+        const saved = await saveMonthlyClose({
             year: monthYear,
             month: monthNum,
+            firmId: activeFirmId,
             snapshot: monthSummary,
             notes: notes.trim() || undefined,
         });
-        setShowMonthModal(false);
-        setNotes('');
+        if (saved) {
+            setShowMonthModal(false);
+            setNotes('');
+        }
     };
 
-    const handleYearClose = () => {
-        saveYearlyClose({
+    const handleYearClose = async () => {
+        const saved = await saveYearlyClose({
             year: yearNum,
+            firmId: activeFirmId,
             snapshot: yearSummary,
             monthlyBreakdown: yearBreakdown,
             notes: notes.trim() || undefined,
         });
-        setShowYearModal(false);
-        setNotes('');
+        if (saved) {
+            setShowYearModal(false);
+            setNotes('');
+        }
     };
 
     if (!showMonthly && !showYearly) return null;
@@ -172,9 +182,11 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     <button type="button" onClick={() => { setNotes(existingMonthClose.notes || ''); setShowMonthModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => reopenMonthlyClose(monthYear, monthNum)} className="btn-secondary text-sm text-amber-600 border-amber-200">
-                                        Reopen
-                                    </button>
+                                    {userRole === 'admin' && (
+                                        <button type="button" onClick={() => void reopenMonthlyClose(monthYear, monthNum, activeFirmId)} className="btn-secondary text-sm text-amber-600 border-amber-200">
+                                            Reopen
+                                        </button>
+                                    )}
                                 </>
                             ) : (
                                 <button type="button" onClick={() => { setNotes(''); setShowMonthModal(true); }} className="btn-primary text-sm">
@@ -223,9 +235,11 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                                     <button type="button" onClick={() => { setNotes(existingYearClose.notes || ''); setShowYearModal(true); }} className="btn-secondary text-sm">
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => reopenYearlyClose(yearNum)} className="btn-secondary text-sm text-amber-600 border-amber-200">
-                                        Reopen
-                                    </button>
+                                    {userRole === 'admin' && (
+                                        <button type="button" onClick={() => void reopenYearlyClose(yearNum, activeFirmId)} className="btn-secondary text-sm text-amber-600 border-amber-200">
+                                            Reopen
+                                        </button>
+                                    )}
                                 </>
                             ) : (
                                 <button type="button" onClick={() => { setNotes(''); setShowYearModal(true); }} className="btn-primary text-sm">

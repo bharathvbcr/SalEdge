@@ -63,6 +63,21 @@ export function broadcastDataVersions(versions: Record<string, number>): void {
     }
 }
 
+/** Tell connected clients that a period was closed or reopened. */
+export function broadcastPeriodCloses(): void {
+    broadcastDataVersions({ periodCloses: Date.now() });
+}
+
+/**
+ * Tell connected clients that every collection was wiped. Versions restart from
+ * 1 afterwards, so a client holding older state cannot catch up incrementally.
+ */
+export function broadcastDataReset(): void {
+    for (const client of [...sseClients]) {
+        writeSseEvent(client, 'reset', { reset: true, ts: new Date().toISOString() });
+    }
+}
+
 /** Close all open SSE streams on server shutdown so the process exits cleanly. */
 export function closeAllEventStreams(): void {
     for (const client of [...sseClients]) {

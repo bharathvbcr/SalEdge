@@ -40,6 +40,7 @@ import {
     syncDueRemindersCommandHandler,
 } from './routes/commands.js';
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
+import { listClosesHandler, upsertCloseHandler, reopenCloseHandler } from './routes/closes.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
 import { checkoutHandler } from './routes/checkout.js';
@@ -195,6 +196,10 @@ app.post('/api/checkout', authMiddleware, checkoutHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);
+
+app.get('/api/closes', authMiddleware, listClosesHandler);
+app.post('/api/closes', authMiddleware, upsertCloseHandler);
+app.delete('/api/closes/:id', authMiddleware, adminMiddleware, reopenCloseHandler);
 
 app.get('/api/secrets', authMiddleware, adminMiddleware, listSecretsHandler);
 app.put('/api/secrets/:name', authMiddleware, adminMiddleware, putSecretHandler);

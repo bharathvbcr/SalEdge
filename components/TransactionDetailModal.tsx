@@ -194,9 +194,10 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         setIsGeneratingEInvoice(true);
         const mode = config.preferences.eInvoiceMode ?? 'mock';
         try {
-            updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Pending' });
+            // Reserve first: a number issued for a locked bill could not be stored.
+            if (!(await updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Pending' }))) return;
             const result = await generateEInvoice(transaction, mode);
-            updateTransactionCompliance(tx.id, {
+            await updateTransactionCompliance(tx.id, {
                 eInvoiceIrn: result.irn,
                 eInvoiceAckNo: result.ackNo,
                 eInvoiceAckDate: result.ackDate,
@@ -207,7 +208,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 : 'E-Invoice IRN generated successfully!', result.status === 'MockGenerated' ? 'info' : 'success');
         } catch (e) {
             const message = e instanceof Error ? e.message : 'Unknown error';
-            updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Failed' });
+            void updateTransactionCompliance(tx.id, { eInvoiceStatus: 'Failed' });
             addToast(`E-Invoice generation failed: ${message}`, 'error');
         } finally {
             setIsGeneratingEInvoice(false);
@@ -218,9 +219,10 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         setIsGeneratingEWayBill(true);
         const mode = config.preferences.eInvoiceMode ?? 'mock';
         try {
-            updateTransactionCompliance(tx.id, { eWayBillStatus: 'Pending' });
+            // Reserve first: a number issued for a locked bill could not be stored.
+            if (!(await updateTransactionCompliance(tx.id, { eWayBillStatus: 'Pending' }))) return;
             const result = await generateEWayBill(transaction, mode);
-            updateTransactionCompliance(tx.id, {
+            await updateTransactionCompliance(tx.id, {
                 eWayBillNo: result.eWayBillNo,
                 eWayBillDate: result.eWayBillDate,
                 eWayBillStatus: result.status,
@@ -230,7 +232,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 : 'E-Way Bill generated successfully!', result.status === 'MockGenerated' ? 'info' : 'success');
         } catch (e) {
             const message = e instanceof Error ? e.message : 'Unknown error';
-            updateTransactionCompliance(tx.id, { eWayBillStatus: 'Failed' });
+            void updateTransactionCompliance(tx.id, { eWayBillStatus: 'Failed' });
             addToast(`E-Way Bill generation failed: ${message}`, 'error');
         } finally {
             setIsGeneratingEWayBill(false);
