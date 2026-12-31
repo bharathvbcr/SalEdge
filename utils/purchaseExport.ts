@@ -1,5 +1,5 @@
 import { ProductType, Purchase, Supplier } from '../types.ts';
-import { purchaseCsvTemplate } from './purchaseImport.ts';
+import { LEGACY_CSV_HEADERS } from './purchaseImport.ts';
 
 function escapeCsv(value: string | number | undefined): string {
     const str = value === undefined ? '' : String(value);
@@ -12,7 +12,7 @@ export function exportPurchasesCsv(
     suppliers: Supplier[],
     productTypes: ProductType[],
 ): string {
-    const header = purchaseCsvTemplate().split('\n')[0];
+    const header = LEGACY_CSV_HEADERS.join(',');
     const rows: string[] = [header];
 
     for (const purchase of purchases) {
