@@ -9,6 +9,7 @@ const VIEW_RECEIPT_KEY = 'bsms_view_receipt';
 const OPEN_EXPENSE_FORM_KEY = 'bsms_open_expense_form';
 const OPEN_VOUCHER_FORM_KEY = 'bsms_open_voucher_form';
 const REPORTS_FILTER_KEY = 'bsms_reports_filter';
+const OPEN_MIGRATION_WIZARD_KEY = 'bsms_open_migration_wizard';
 
 export const PAGE_INTENT_EVENT = 'bsms-page-intent';
 
@@ -183,4 +184,18 @@ export function consumeReportsFilterRequest(): ReportsFilterPrefill | null {
     } catch {
         return null;
     }
+}
+
+export function requestOpenMigrationWizard() {
+    sessionStorage.setItem(OPEN_MIGRATION_WIZARD_KEY, '1');
+    notifyPageIntent();
+}
+
+export function consumeOpenMigrationWizardRequest(): boolean {
+    const v = sessionStorage.getItem(OPEN_MIGRATION_WIZARD_KEY);
+    if (v) {
+        sessionStorage.removeItem(OPEN_MIGRATION_WIZARD_KEY);
+        return true;
+    }
+    return false;
 }

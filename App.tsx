@@ -137,7 +137,7 @@ const MainLayout: React.FC = () => {
             case 'Purchases': return <PurchasePage />;
             case 'Banking': return <BankingPage />;
             case 'Customers': return <CustomersPage onNavigate={setActivePage} />;
-            case 'Products': return <InventoryPage />;
+            case 'Products': return <InventoryPage onNavigate={setActivePage} />;
             case 'Expenses': return <ExpensesPage />;
             case 'Charging Services': return <ChargingServicePage />;
             case 'Warranty': return <WarrantyPage />;

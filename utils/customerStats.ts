@@ -32,10 +32,11 @@ function pointsFor(amount: number, loyalty: LoyaltySettings): number {
 export function computeCustomerFinancials(
     transactions: Transaction[],
     paymentVouchers: PaymentVoucher[],
-    loyalty: LoyaltySettings
+    loyalty: LoyaltySettings,
+    openingBalance = 0
 ): CustomerFinancials {
     let totalSpent = 0;
-    let totalDue = 0;
+    let totalDue = Number.isFinite(openingBalance) ? openingBalance : 0;
     let loyaltyPoints = 0;
 
     transactions.forEach(t => {

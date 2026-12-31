@@ -27,6 +27,8 @@ export interface Supplier {
     email?: string;
     gstin?: string;
     address?: string;
+    openingBalance?: number;
+    openingBalanceDate?: string;
 }
 
 export interface ScrapItem {
@@ -362,6 +364,9 @@ export interface CustomerMaster {
     vehicleModel?: string;
     saleCategory?: string;
     creditLimit?: number;
+    /** Balance carried over from earlier books: positive = customer owes, negative = advance held. */
+    openingBalance?: number;
+    openingBalanceDate?: string;
     customPrices?: CustomerCustomPrice[];
     notes?: string;
     createdAt: string;

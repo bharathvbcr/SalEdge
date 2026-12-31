@@ -14,8 +14,8 @@ type FilterPeriod = ReportPeriod;
 
 export const AiInsightsWidget: React.FC<{ period: FilterPeriod }> = ({ period }) => {
     const { userRole } = useAuth();
-    const { transactions, expenses, purchases, inventory } = useAppData();
-    const { productTypes, suppliers } = useMasterData();
+    const { transactions, expenses, purchases, inventory, paymentVouchers } = useAppData();
+    const { productTypes, suppliers, customers } = useMasterData();
     const { config } = useConfig();
     const aiSettings = config.preferences.aiSettings;
 
@@ -24,8 +24,8 @@ export const AiInsightsWidget: React.FC<{ period: FilterPeriod }> = ({ period })
     const [error, setError] = useState<string | null>(null);
 
     const snapshot = useMemo(
-        () => buildAiBusinessSnapshot(period, transactions, expenses, purchases, inventory, productTypes, suppliers),
-        [period, transactions, expenses, purchases, inventory, productTypes, suppliers],
+        () => buildAiBusinessSnapshot(period, transactions, expenses, purchases, inventory, productTypes, suppliers, customers, paymentVouchers),
+        [period, transactions, expenses, purchases, inventory, productTypes, suppliers, customers, paymentVouchers],
     );
 
     const fetchInsights = useCallback(async () => {

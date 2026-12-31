@@ -43,7 +43,7 @@ import { useToast } from '../context/ToastContext.tsx';
 import { CartItem, Payment, CustomerData, WizardStep, SaleTotals, PricingMode } from './sales/types.ts';
 import { SalesFormWizard } from './sales/SalesFormWizard.tsx';
 import { SalesFormCustomerSection, InlineNewCustomerDraft } from './sales/SalesFormCustomerSection.tsx';
-import { normalizeCustomerPhone } from '../utils/customerMigration.ts';
+import { findMatchingCustomer, normalizeCustomerPhone } from '../utils/customerMigration.ts';
 import { SalesFormCartSection } from './sales/SalesFormCartSection.tsx';
 import { SalesFormPaymentSection } from './sales/SalesFormPaymentSection.tsx';
 import { SharedStockHint } from './SharedStockHint.tsx';
@@ -431,17 +431,21 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     (idKey && v.partyId === idKey)
                 )
             );
+            const profile = selectedCustomerId
+                ? getCustomerById(selectedCustomerId)
+                : (idKey ? findMatchingCustomer(customers, customerName, customerPhone) ?? getCustomerProfile(idKey) : undefined);
+            const master = customers.find(c => c.id === profile?.id);
             const financials = computeCustomerFinancials(
                 matchingTxns,
                 relevantVouchers,
-                loyaltySettings
+                loyaltySettings,
+                master?.openingBalance ?? 0
             );
             const customerTransactions = matchingTxns.filter(t => !isNonSaleTransaction(t));
-            const profile = selectedCustomerId ? getCustomerById(selectedCustomerId) : (idKey ? getCustomerProfile(idKey) : undefined);
             if (customerTransactions.length > 0 || profile) {
                 const lastSeen = customerTransactions.length > 0
                     ? [...customerTransactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0].date
-                    : ((profile && 'createdAt' in profile && typeof profile.createdAt === 'string' && profile.createdAt) || new Date().toISOString());
+                    : (master?.openingBalanceDate || master?.createdAt || new Date().toISOString());
                 const loyaltyPoints = Math.max(0, financials.loyaltyPoints + (transactionToEdit?.redeemedPoints ?? 0));
                 const tier = getCustomerTier(financials.totalSpent, loyaltySettings.tiers);
                 const tierDiscountPercent = getTierDiscountPercent(tier, loyaltySettings);
@@ -456,7 +460,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         } else {
             setSelectedCustomerData(null);
         }
-    }, [selectedCustomerId, customerName, customerPhone, transactions, paymentVouchers, transactionToEdit, loyaltySettings, getCustomerById, getCustomerProfile, overallDiscount.value, finalPriceLocked]);
+    }, [selectedCustomerId, customerName, customerPhone, transactions, paymentVouchers, transactionToEdit, loyaltySettings, customers, getCustomerById, getCustomerProfile, overallDiscount.value, finalPriceLocked]);
 
     const handleOverallDiscountChange: React.Dispatch<React.SetStateAction<{ type: 'percentage' | 'fixed'; value: number }>> = (updater) => {
         setPricingMode('discount-drives');

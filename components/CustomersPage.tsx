@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { Customer, Page } from '../types.ts';
 import { CustomerDetailModal } from './CustomerDetailModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
@@ -12,9 +13,10 @@ import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { IconCustomers, IconPlus } from './icons.tsx';
 import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
-import { requestSaleCustomerPrefill } from '../utils/pageActions.ts';
+import { requestOpenMigrationWizard, requestSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { legacyCustomerKey, normalizeCustomerPhone } from '../utils/customerMigration.ts';
+import { openingBalanceFields, todayIso } from '../utils/openingBalance.ts';
 
 // A simple card for displaying customer info
 const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ customer, onClick }) => {
@@ -113,12 +115,14 @@ const AddCustomerModal: React.FC<{
     const [vehicleModel, setVehicleModel] = useState('');
     const [saleCategory, setSaleCategory] = useState('');
     const [creditLimit, setCreditLimit] = useState('');
+    const [openingBalance, setOpeningBalance] = useState('');
+    const [openingBalanceDate, setOpeningBalanceDate] = useState(todayIso);
     const [notes, setNotes] = useState('');
     const [phoneError, setPhoneError] = useState('');
 
     const isDirty = Boolean(
         name.trim() || phone.trim() || address.trim() || gstin.trim() ||
-        vehicleNumber.trim() || vehicleModel.trim() || saleCategory || creditLimit.trim() || notes.trim()
+        vehicleNumber.trim() || vehicleModel.trim() || saleCategory || creditLimit.trim() || openingBalance.trim() || notes.trim()
     );
 
     const handleSubmit = (e: React.FormEvent) => {
@@ -150,6 +154,7 @@ const AddCustomerModal: React.FC<{
             vehicleModel: vehicleModel.trim() || undefined,
             saleCategory: saleCategory || undefined,
             creditLimit: creditLimit ? Number(creditLimit) : undefined,
+            ...openingBalanceFields(openingBalance, openingBalanceDate),
             notes: notes.trim() || undefined,
         });
         onCreated(created.id);
@@ -230,6 +235,35 @@ const AddCustomerModal: React.FC<{
                                 onChange={e => setCreditLimit(e.target.value)}
                                 className="form-input"
                                 placeholder="Leave empty for no limit"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-opening">
+                                Opening Balance (₹)
+                            </label>
+                            <input
+                                id="new-cust-opening"
+                                type="number"
+                                step="0.01"
+                                value={openingBalance}
+                                onChange={e => setOpeningBalance(e.target.value)}
+                                className="form-input"
+                                placeholder="0 (positive = due, negative = advance)"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-opening-date">
+                                Opening Balance Date
+                            </label>
+                            <input
+                                id="new-cust-opening-date"
+                                type="date"
+                                value={openingBalanceDate}
+                                onChange={e => setOpeningBalanceDate(e.target.value)}
+                                className="form-input"
                             />
                         </div>
                     </div>
@@ -321,6 +355,7 @@ const AddCustomerModal: React.FC<{
 export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
     const { transactions, serviceJobs, warrantyLogs, paymentVouchers } = useAppData();
     const { customers: masterCustomers } = useMasterData();
+    const { userRole } = useAuth();
     const { config } = useConfig();
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
@@ -374,7 +409,7 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                 const custJobs = jobsByCustomerId.get(master.id) || [];
                 const custVouchers = vouchersByCustomerId.get(master.id) || [];
 
-                const financials = computeCustomerFinancials(custTxns, custVouchers, loyaltySettings);
+                const financials = computeCustomerFinancials(custTxns, custVouchers, loyaltySettings, master.openingBalance);
 
                 let totalSpent = financials.totalSpent;
                 let loyaltyPoints = financials.loyaltyPoints;
@@ -497,8 +532,15 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                         <EmptyState
                             icon={<IconCustomers />}
                             title={searchQuery ? 'No Customers Found' : 'No Customers Yet'}
-                            message={searchQuery ? 'Try a different name, phone, GSTIN, or vehicle number.' : 'Add your first customer profile or record a sale.'}
+                            message={searchQuery ? 'Try a different name, phone, GSTIN, or vehicle number.' : 'Add your first customer directly or import parties with opening balances from Excel, CSV, or Tally XML.'}
                             action={!searchQuery ? { label: 'Add Customer', onClick: () => setAddModalOpen(true) } : undefined}
+                            secondaryAction={!searchQuery && userRole === 'admin' && onNavigate ? {
+                                label: 'Import via Migration Wizard',
+                                onClick: () => {
+                                    requestOpenMigrationWizard();
+                                    onNavigate('Settings');
+                                }
+                            } : undefined}
                         />
                     </div>
                 )}

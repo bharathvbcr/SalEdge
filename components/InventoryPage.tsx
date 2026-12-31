@@ -5,7 +5,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { AddStockModal } from './AddStockModal.tsx';
 import { IconPlus, IconChevronDown, IconTrash, IconBox, IconHistory, IconAdjustments, IconChevronUp, IconTrendingUp, IconAlertTriangle, IconPrint } from './icons.tsx';
-import { InventoryItem, ProductType, ScrapItem } from '../types.ts';
+import { InventoryItem, Page, ProductType, ScrapItem } from '../types.ts';
 import { COMMON_HSN_CODES, DEFAULT_BATTERY_HSN } from '../indianGST.ts';
 import { EmptyState } from './EmptyState.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
@@ -26,7 +26,7 @@ import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
 import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
-import { consumeInventorySearchRequest } from '../utils/pageActions.ts';
+import { consumeInventorySearchRequest, requestOpenMigrationWizard } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
 import { productFormSchema, ProductFormValues } from '../utils/formSchemas.ts';
@@ -200,7 +200,7 @@ const InventoryStatCard: React.FC<{ title: string; value: string; icon: React.Re
 
 type SortKey = 'name' | 'category' | 'totalStock' | 'dealerPrice' | 'mrp';
 
-export const InventoryPage: React.FC = () => {
+export const InventoryPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({ onNavigate }) => {
     const { inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, scrapInventory, markScrapSold } = useAppData();
     const { productTypes, addProductType, updateProductType, deleteProductType } = useMasterData();
     const { config } = useConfig();
@@ -665,7 +665,21 @@ export const InventoryPage: React.FC = () => {
                                         )}
                                     </React.Fragment>
                                 )}) : (
-                                    <tr><td colSpan={userRole === 'admin' ? 8 : 7}><EmptyState icon={<IconBox/>} title="No Products Found" message="Add your first product to get started." action={{label: 'Add New Product', onClick: () => handleOpenProductForm()}} /></td></tr>
+                                    <tr><td colSpan={userRole === 'admin' ? 8 : 7}>
+                                        <EmptyState
+                                            icon={<IconBox/>}
+                                            title="No Products Found"
+                                            message="Add your first product or import your catalog and opening stock from Excel, CSV, or Tally XML."
+                                            action={{label: 'Add New Product', onClick: () => handleOpenProductForm()}}
+                                            secondaryAction={userRole === 'admin' && onNavigate ? {
+                                                label: 'Import via Migration Wizard',
+                                                onClick: () => {
+                                                    requestOpenMigrationWizard();
+                                                    onNavigate('Settings');
+                                                }
+                                            } : undefined}
+                                        />
+                                    </td></tr>
                                 )}
                             </tbody>
                         </table>
@@ -724,7 +738,7 @@ export const InventoryPage: React.FC = () => {
                 </div>
             )}
 
-            {activeTab === 'suppliers' && <SuppliersView />}
+            {activeTab === 'suppliers' && <SuppliersView onNavigate={onNavigate} />}
 
             {isProductFormOpen && <ProductFormModal product={productToEdit} onSave={handleSaveProduct} onClose={() => setProductFormOpen(false)} />}
             {isManageStockModalOpen && productForStock && (

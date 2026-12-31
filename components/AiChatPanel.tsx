@@ -75,8 +75,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
     }, [input]);
 
     const snapshot = useMemo(
-        () => buildAiBusinessSnapshot(period, transactions, expenses, purchases, inventory, productTypes, suppliers),
-        [period, transactions, expenses, purchases, inventory, productTypes, suppliers],
+        () => buildAiBusinessSnapshot(period, transactions, expenses, purchases, inventory, productTypes, suppliers, customers, paymentVouchers),
+        [period, transactions, expenses, purchases, inventory, productTypes, suppliers, customers, paymentVouchers],
     );
 
     const actionContext = useMemo(

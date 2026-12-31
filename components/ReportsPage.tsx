@@ -61,7 +61,7 @@ const ReportMetric: React.FC<{ label: string; value: string; subvalue?: string; 
 export const ReportsPage: React.FC = () => {
     const { addToast } = useToast();
     const { transactions, expenses, inventory, purchases, paymentVouchers } = useAppData();
-    const { productTypes, suppliers } = useMasterData();
+    const { productTypes, suppliers, customers } = useMasterData();
     const { defaultFirm, config } = useConfig();
     const { t, subtitle, isSimpleMode } = useTerminology();
     const [filter, setFilter] = useState<FilterPeriod>('last7');
@@ -237,13 +237,13 @@ export const ReportsPage: React.FC = () => {
     const forecast90Total = useMemo(() => forecast90.filter(p => p.isForecast).reduce((s, p) => s + p.predicted, 0), [forecast90]);
 
     const receivablesAging = useMemo(
-        () => computeReceivablesAging(allFirmTransactions),
-        [allFirmTransactions]
+        () => computeReceivablesAging(allFirmTransactions, customers, paymentVouchers),
+        [allFirmTransactions, customers, paymentVouchers]
     );
 
     const payablesAging = useMemo(
-        () => computePayablesAging(firmPurchases, suppliers),
-        [firmPurchases, suppliers]
+        () => computePayablesAging(firmPurchases, suppliers, paymentVouchers),
+        [firmPurchases, suppliers, paymentVouchers]
     );
 
     const gstr3b = useMemo(

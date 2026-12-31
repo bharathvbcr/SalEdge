@@ -1,4 +1,4 @@
-import type { AiBusinessSnapshot, Expense, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.ts';
+import type { AiBusinessSnapshot, CustomerMaster, Expense, InventoryItem, PaymentVoucher, ProductType, Purchase, Supplier, Transaction } from '../types.ts';
 import { computeMomGrowth, computeMonthlySales } from './forecasting.ts';
 import { isNonSaleTransaction } from './transactionStatus.ts';
 import {
@@ -33,6 +33,8 @@ export function buildAiBusinessSnapshot(
     inventory: InventoryItem[],
     productTypes: ProductType[],
     suppliers: Supplier[],
+    customers: CustomerMaster[] = [],
+    paymentVouchers: PaymentVoucher[] = [],
 ): AiBusinessSnapshot {
     const range = getReportDateRange(filter);
     // All transaction types in the period: computeProfitLoss ignores quotations
@@ -84,8 +86,8 @@ export function buildAiBusinessSnapshot(
     // they match the Receivables/Payables report pages.
     const asOf = new Date();
     asOf.setHours(0, 0, 0, 0);
-    const { aging: recvAging } = computeReceivablesAging(transactions);
-    const { aging: payAging } = computePayablesAging(purchases, suppliers);
+    const { aging: recvAging } = computeReceivablesAging(transactions, customers, paymentVouchers);
+    const { aging: payAging } = computePayablesAging(purchases, suppliers, paymentVouchers);
 
     const isOverdue = (dueDateStr: string | undefined, fallback: string, due: number): boolean => {
         if (due <= 0.01) return false;

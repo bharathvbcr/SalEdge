@@ -223,10 +223,14 @@ export const api = {
         });
     },
 
-    importData(data: Record<string, unknown>): Promise<void> {
+    /** `expectedVersions` lets the server refuse to replace collections that changed since they were read. */
+    importData(
+        data: Record<string, unknown>,
+        expectedVersions?: Record<string, number>,
+    ): Promise<{ ok?: boolean; imported?: string[]; snapshotKey?: string }> {
         return request('/api/data/import', {
             method: 'POST',
-            body: JSON.stringify(data),
+            body: JSON.stringify(expectedVersions ? { ...data, expectedVersions } : data),
         });
     },
 

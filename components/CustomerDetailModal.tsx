@@ -11,6 +11,7 @@ import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { getWarrantyStatus as getWarrantyStatusFull } from '../utils/warrantyLookup.ts';
 import { normalizeCustomerPhone } from '../utils/customerMigration.ts';
+import { openingBalanceFields, todayIso } from '../utils/openingBalance.ts';
 import { escapeHtml } from '../utils/escapeHtml.ts';
 import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 
@@ -57,6 +58,8 @@ export const CustomerDetailModal: React.FC<{
 
     // Pricing & Credit form state
     const [creditLimit, setCreditLimit] = useState(customer.creditLimit?.toString() || '');
+    const [openingBalance, setOpeningBalance] = useState(customer.openingBalance?.toString() || '');
+    const [openingBalanceDate, setOpeningBalanceDate] = useState(customer.openingBalanceDate || todayIso());
     const [customPrices, setCustomPrices] = useState<Record<string, string>>(() => {
         const map: Record<string, string> = {};
         customer.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
@@ -75,6 +78,8 @@ export const CustomerDetailModal: React.FC<{
         setProfileSaleCategory(customer.saleCategory || '');
         setProfileNotes(customer.notes || '');
         setCreditLimit(customer.creditLimit?.toString() || '');
+        setOpeningBalance(customer.openingBalance?.toString() || '');
+        setOpeningBalanceDate(customer.openingBalanceDate || todayIso());
         const map: Record<string, string> = {};
         customer.customPrices?.forEach(cp => { map[cp.productTypeId] = String(cp.price); });
         setCustomPrices(map);
@@ -99,6 +104,8 @@ export const CustomerDetailModal: React.FC<{
     const isPricingDirty = useMemo(() => {
         const initialCredit = customer.creditLimit?.toString() || '';
         if (creditLimit !== initialCredit) return true;
+        if (Number(openingBalance || 0) !== (customer.openingBalance ?? 0)) return true;
+        if (Number(openingBalance || 0) !== 0 && openingBalanceDate !== (customer.openingBalanceDate || todayIso())) return true;
         const initialMap: Record<string, string> = {};
         customer.customPrices?.forEach(cp => { initialMap[cp.productTypeId] = String(cp.price); });
         const keys = new Set([...Object.keys(initialMap), ...Object.keys(customPrices)]);
@@ -106,7 +113,7 @@ export const CustomerDetailModal: React.FC<{
             if ((customPrices[key] || '') !== (initialMap[key] || '')) return true;
         }
         return false;
-    }, [creditLimit, customPrices, customer.creditLimit, customer.customPrices]);
+    }, [creditLimit, openingBalance, openingBalanceDate, customPrices, customer]);
 
     const isDirty = isProfileDirty || isPricingDirty;
 
@@ -120,6 +127,8 @@ export const CustomerDetailModal: React.FC<{
         vehicleModel: customer.vehicleModel,
         saleCategory: customer.saleCategory,
         creditLimit: customer.creditLimit,
+        openingBalance: customer.openingBalance,
+        openingBalanceDate: customer.openingBalanceDate,
         customPrices: customer.customPrices,
         notes: customer.notes,
         createdAt: customer.createdAt,
@@ -162,6 +171,7 @@ export const CustomerDetailModal: React.FC<{
     const handleSavePricing = () => {
         updateCustomer(buildUpdatedMaster({
             creditLimit: creditLimit ? Number(creditLimit) : undefined,
+            ...openingBalanceFields(openingBalance, openingBalanceDate),
             customPrices: Object.entries(customPrices)
                 .filter(([, v]) => v && Number(v) > 0)
                 .map(([productTypeId, price]) => ({ productTypeId, price: Number(price) })),
@@ -169,7 +179,20 @@ export const CustomerDetailModal: React.FC<{
     };
 
     const statementData = useMemo(() => {
-        const entries: Array<{ date: string; description: string; debit: number; credit: number; ref?: string }> = [];
+        const entries: Array<{ date: string; description: string; debit: number; credit: number; ref?: string; isOpening?: boolean }> = [];
+
+        // 0. Opening balance carried over from earlier books
+        const openingBal = customer.openingBalance ?? 0;
+        if (openingBal !== 0) {
+            entries.push({
+                date: customer.openingBalanceDate || customer.firstSeen,
+                description: 'Opening Balance',
+                debit: Math.max(openingBal, 0),
+                credit: Math.max(-openingBal, 0),
+                ref: 'OPENING',
+                isOpening: true,
+            });
+        }
 
         transactions.forEach(t => {
             if (t.status === 'Quotation') return;
@@ -221,14 +244,19 @@ export const CustomerDetailModal: React.FC<{
             }
         });
 
-        entries.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        // Sort by date (always keep Opening Balance first)
+        entries.sort((a, b) => {
+            if (a.isOpening && !b.isOpening) return -1;
+            if (!a.isOpening && b.isOpening) return 1;
+            return new Date(a.date).getTime() - new Date(b.date).getTime();
+        });
 
         let balance = 0;
         return entries.map(entry => {
             balance += (entry.debit - entry.credit);
             return { ...entry, balance };
         });
-    }, [transactions, paymentVouchers]);
+    }, [transactions, paymentVouchers, customer.openingBalance, customer.openingBalanceDate, customer.firstSeen]);
 
     const handlePrintStatement = () => {
         const printWindow = window.open('', '_blank');
@@ -610,6 +638,33 @@ export const CustomerDetailModal: React.FC<{
                                     placeholder="Leave empty for no limit"
                                 />
                             </FormField>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <FormField
+                                    label="Opening Balance (₹)"
+                                    labelClassName="text-sm font-semibold text-text-primary"
+                                    hint="Positive: customer owes you. Negative: advance held."
+                                >
+                                    <FormInput
+                                        type="number"
+                                        step="0.01"
+                                        value={openingBalance}
+                                        onChange={e => setOpeningBalance(e.target.value)}
+                                        className="form-input"
+                                        placeholder="0"
+                                    />
+                                </FormField>
+                                <FormField
+                                    label="Opening Balance Date"
+                                    labelClassName="text-sm font-semibold text-text-primary"
+                                >
+                                    <FormInput
+                                        type="date"
+                                        value={openingBalanceDate}
+                                        onChange={e => setOpeningBalanceDate(e.target.value)}
+                                        className="form-input"
+                                    />
+                                </FormField>
+                            </div>
                             <div>
                                 <h4 className="text-sm font-bold text-text-primary mb-2">Custom Product Prices</h4>
                                 <div className="space-y-2 max-h-60 overflow-y-auto">
@@ -633,7 +688,7 @@ export const CustomerDetailModal: React.FC<{
                                 className="btn-primary text-sm"
                                 disabled={!isPricingDirty}
                             >
-                                Save Pricing Profile
+                                Save Customer Profile
                             </button>
                         </div>
                     )}

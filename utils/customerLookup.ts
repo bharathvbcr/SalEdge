@@ -59,16 +59,16 @@ export function buildCustomerIndex(transactions: Transaction[], masterCustomers:
         const key = t.customerId || `${t.customerName.toLowerCase()}|${t.customerPhone || ''}`;
         const dateMs = new Date(t.date).getTime();
         const existing = customerMap.get(key);
-        if (!existing || dateMs > existing.lastSeenDate) {
+        if (!existing || dateMs >= existing.lastSeenDate) {
             customerMap.set(key, {
                 id: t.customerId,
                 name: t.customerName,
-                phone: t.customerPhone || '',
-                gst: t.customerGst,
-                address: t.billingAddress,
-                vehicleNo: t.vehicleNumber,
-                vehicleModel: t.vehicleModel,
-                saleCategory: t.saleCategory,
+                phone: t.customerPhone || existing?.phone || '',
+                gst: t.customerGst || existing?.gst,
+                address: t.billingAddress || existing?.address,
+                vehicleNo: t.vehicleNumber || existing?.vehicleNo,
+                vehicleModel: t.vehicleModel || existing?.vehicleModel,
+                saleCategory: t.saleCategory || existing?.saleCategory,
                 lastSeen: t.date,
                 lastSeenDate: dateMs,
             });
