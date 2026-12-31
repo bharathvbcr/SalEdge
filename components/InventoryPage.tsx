@@ -471,7 +471,7 @@ export const InventoryPage: React.FC = () => {
                     Scrap / Old Batteries ({scrapInventory.filter(s => s.status === 'In Stock').length})
                 </button>
                 {userRole === 'admin' && (
-                    <button 
+                    <button
                         onClick={() => setActiveTab('suppliers')}
                         className={`tab-btn ${activeTab === 'suppliers' ? 'active' : ''}`}
                     >

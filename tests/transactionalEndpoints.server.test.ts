@@ -174,6 +174,17 @@ before(async () => {
                     stock: 1,
                 },
                 {
+                    id: 'INV-GUARD',
+                    firmId: 'SHARED',
+                    productTypeId: 'PT-1',
+                    type: 'New',
+                    serialNumber: '',
+                    purchaseDate: '2026-01-01',
+                    purchasePrice: 11000,
+                    mrp: 15000,
+                    stock: 5,
+                },
+                {
                     id: 'INV-RACE',
                     firmId: 'SHARED',
                     productTypeId: 'PT-1',
@@ -284,6 +295,45 @@ describe('transactional checkout endpoints', () => {
         assert.equal(raceTxns.length, 1);
         assert.equal(raceWarranties.length, 1);
         assert.equal(raceLogs.length, 1);
+    });
+
+    it('replays a repeated checkout, and rejects double conversion, over-returns and un-issuing a bill', async () => {
+        const stock = async () => {
+            const { data } = await (await apiReq('/api/data/inventory', adminToken)).json() as { data: { id: string; stock: number }[] };
+            return data.find(i => i.id === 'INV-GUARD')!.stock;
+        };
+        const expectCode = async (res: Response, status: number, code: string) => {
+            const body = await res.json() as { code?: string };
+            assert.deepEqual([res.status, body.code], [status, code]);
+        };
+        const sale = buildSalePayload('INV-GUARD', '', 'Guard Buyer');
+
+        const first = await checkout(staffToken, { transactionId: 'TRN-GUARD-1', transaction: sale });
+        assert.equal(first.status, 201);
+        const issued = (await first.json() as { transaction: { invoiceNumber: string } }).transaction;
+        const again = await checkout(staffToken, { transactionId: 'TRN-GUARD-1', transaction: sale });
+        assert.equal(again.status, 200);
+        const replay = await again.json() as { replayed: boolean; transaction: { invoiceNumber: string } };
+        assert.equal(replay.replayed, true);
+        assert.equal(replay.transaction.invoiceNumber, issued.invoiceNumber);
+        assert.equal(await stock(), 4);
+        await expectCode(await checkout(staffToken, {
+            transactionId: 'TRN-GUARD-1', transaction: { ...sale, customerName: 'Someone Else' },
+        }), 409, 'duplicate_transaction');
+
+        await expectCode(await checkout(staffToken, {
+            existingTransactionId: 'TRN-GUARD-1', transaction: { ...sale, status: 'Quotation' },
+        }), 400, 'invalid_status');
+
+        const refund = { ...sale, type: 'Return', originalTransactionId: 'TRN-GUARD-1' };
+        assert.equal((await checkout(staffToken, { transaction: refund })).status, 201);
+        await expectCode(await checkout(staffToken, { transaction: refund }), 409, 'return_exceeds_sale');
+        assert.equal(await stock(), 5);
+
+        assert.equal((await checkout(staffToken, { transactionId: 'TRN-GUARD-Q', transaction: { ...sale, status: 'Quotation' } })).status, 201);
+        assert.equal((await checkout(staffToken, { convertFromQuotationId: 'TRN-GUARD-Q', transaction: sale })).status, 201);
+        await expectCode(await checkout(staffToken, { convertFromQuotationId: 'TRN-GUARD-Q', transaction: sale }), 409, 'already_converted');
+        assert.equal(await stock(), 4);
     });
 
     it('edits and deletes a transaction atomically and records an audit log entry', async () => {
