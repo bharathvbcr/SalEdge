@@ -7,6 +7,8 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { generateWarrantyClaimPdf } from '../utils/warrantyClaimPdf.ts';
 import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { FormField } from './FormField.tsx';
+import { ServiceJobValidationErrors, validateServiceJobEdit } from '../utils/serviceJobValidation.ts';
 
 interface ServiceJobDetailModalProps {
     job: ServiceJob;
@@ -19,25 +21,33 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     const { warrantyLogs } = useAppData();
     const [isEditing, setIsEditing] = useState(false);
     const [formData, setFormData] = useState<ServiceJob>(job);
+    const [chargeAmountInput, setChargeAmountInput] = useState<string>(
+        job.chargeAmount !== undefined && job.chargeAmount !== null ? String(job.chargeAmount) : ''
+    );
+    const [errors, setErrors] = useState<ServiceJobValidationErrors>({});
 
     const linkedWarranty = warrantyLogs.find(w => w.id === formData.warrantyClaim?.warrantyLogId);
 
+    const clearFieldError = (field: keyof ServiceJobValidationErrors) => {
+        setErrors(prev => {
+            if (!prev[field]) return prev;
+            const next = { ...prev };
+            delete next[field];
+            return next;
+        });
+    };
+
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
-        if (name === 'chargeAmount') {
-            const trimmed = value.trim();
-            if (trimmed === '') {
-                setFormData(prev => ({ ...prev, chargeAmount: undefined }));
-                return;
-            }
-            const parsed = Number(trimmed);
-            setFormData(prev => ({
-                ...prev,
-                chargeAmount: Number.isFinite(parsed) ? parsed : undefined,
-            }));
-            return;
-        }
         setFormData(prev => ({ ...prev, [name]: value }));
+        if (name === 'customerName' || name === 'customerPhone' || name === 'issueDescription') {
+            clearFieldError(name);
+        }
+    };
+
+    const handleChargeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        setChargeAmountInput(e.target.value);
+        clearFieldError('chargeAmount');
     };
 
     const handleClaimChange = (field: string, value: string | boolean) => {
@@ -52,7 +62,34 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     };
 
     const handleSave = () => {
-        onUpdate(formData);
+        const validation = validateServiceJobEdit({
+            customerName: formData.customerName,
+            customerPhone: formData.customerPhone,
+            issueDescription: formData.issueDescription,
+            chargeAmount: chargeAmountInput,
+        });
+
+        if (!validation.valid) {
+            setErrors(validation.errors);
+            return;
+        }
+
+        const updatedJob: ServiceJob = {
+            ...formData,
+            customerName: formData.customerName.trim(),
+            customerPhone: formData.customerPhone.trim(),
+            issueDescription: formData.issueDescription.trim(),
+            chargeAmount: validation.parsedChargeAmount,
+        };
+
+        setErrors({});
+        setFormData(updatedJob);
+        setChargeAmountInput(
+            updatedJob.chargeAmount !== undefined && updatedJob.chargeAmount !== null
+                ? String(updatedJob.chargeAmount)
+                : ''
+        );
+        onUpdate(updatedJob);
         setIsEditing(false);
     };
 
@@ -86,52 +123,181 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
 
                 <div className="flex-1 overflow-y-auto p-6 space-y-4 max-h-[60vh]">
                     {isEditing ? (
-                        <div className="grid grid-cols-2 gap-4">
-                            <input type="text" name="customerName" value={formData.customerName} onChange={handleInputChange} className="form-input col-span-1" placeholder="Customer Name" />
-                            <input type="text" name="customerPhone" value={formData.customerPhone} onChange={handleInputChange} className="form-input col-span-1" placeholder="Phone" />
-                            <input type="text" name="vehicleDetails" value={formData.vehicleDetails} onChange={handleInputChange} className="form-input col-span-2" placeholder="Vehicle Details" />
-                            <textarea name="issueDescription" value={formData.issueDescription} onChange={handleInputChange} className="form-input col-span-2" rows={3} placeholder="Issue Description"></textarea>
-                            <input type="text" name="assignedTo" value={formData.assignedTo || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Assigned To" />
-                             <select name="status" value={formData.status} onChange={handleInputChange} className="form-input col-span-1">
-                                {Object.values(ServiceJobStatus).map(s => <option key={s} value={s}>{s}</option>)}
-                            </select>
-                            <select name="priority" value={formData.priority || 'Medium'} onChange={handleInputChange} className="form-input col-span-1">
-                                <option value="Low">Low</option>
-                                <option value="Medium">Medium</option>
-                                <option value="High">High</option>
-                            </select>
-                            <input type="number" name="chargeAmount" min="0" value={formData.chargeAmount ?? ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Charge Amount" />
-                            <div className="col-span-2 grid grid-cols-2 gap-4 border-t border-border-color pt-2 mt-2">
-                                <input type="text" name="loanerItemDetails" value={formData.loanerItemDetails || ''} onChange={handleInputChange} className="form-input col-span-1" placeholder="Loaner Details" />
-                                <select name="loanerStatus" value={formData.loanerStatus || 'Given'} onChange={handleInputChange} className="form-input col-span-1">
-                                    <option value="Given">Given</option>
-                                    <option value="Returned">Returned</option>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <FormField label="Customer Name" required error={errors.customerName}>
+                                <input
+                                    type="text"
+                                    name="customerName"
+                                    value={formData.customerName}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                    placeholder="Customer Name"
+                                    required
+                                />
+                            </FormField>
+                            <FormField label="Customer Phone" required error={errors.customerPhone}>
+                                <input
+                                    type="tel"
+                                    name="customerPhone"
+                                    value={formData.customerPhone}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                    placeholder="Phone"
+                                    required
+                                />
+                            </FormField>
+                            <FormField label="Vehicle Details" className="md:col-span-2">
+                                <input
+                                    type="text"
+                                    name="vehicleDetails"
+                                    value={formData.vehicleDetails}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                    placeholder="Vehicle Details"
+                                />
+                            </FormField>
+                            <FormField label="Issue Description" required error={errors.issueDescription} className="md:col-span-2">
+                                <textarea
+                                    name="issueDescription"
+                                    value={formData.issueDescription}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                    rows={3}
+                                    placeholder="Issue Description"
+                                    required
+                                />
+                            </FormField>
+                            <FormField label="Assigned To">
+                                <input
+                                    type="text"
+                                    name="assignedTo"
+                                    value={formData.assignedTo || ''}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                    placeholder="Assigned To"
+                                />
+                            </FormField>
+                            <FormField label="Status">
+                                <select
+                                    name="status"
+                                    value={formData.status}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                >
+                                    {Object.values(ServiceJobStatus).map(s => <option key={s} value={s}>{s}</option>)}
                                 </select>
+                            </FormField>
+                            <FormField label="Priority">
+                                <select
+                                    name="priority"
+                                    value={formData.priority || 'Medium'}
+                                    onChange={handleInputChange}
+                                    className="form-input"
+                                >
+                                    <option value="Low">Low</option>
+                                    <option value="Medium">Medium</option>
+                                    <option value="High">High</option>
+                                </select>
+                            </FormField>
+                            <FormField
+                                label={`Charge Amount (${defaultFirm?.financials.currencySymbol || '₹'})`}
+                                error={errors.chargeAmount}
+                            >
+                                <input
+                                    type="number"
+                                    name="chargeAmount"
+                                    min="0"
+                                    step="any"
+                                    value={chargeAmountInput}
+                                    onChange={handleChargeChange}
+                                    className="form-input"
+                                    placeholder="Charge Amount"
+                                />
+                            </FormField>
+                            <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-border-color pt-3 mt-1">
+                                <FormField label="Standby Battery (Loaner)">
+                                    <input
+                                        type="text"
+                                        name="loanerItemDetails"
+                                        value={formData.loanerItemDetails || ''}
+                                        onChange={handleInputChange}
+                                        className="form-input"
+                                        placeholder="Loaner Details"
+                                    />
+                                </FormField>
+                                <FormField label="Loaner Status">
+                                    <select
+                                        name="loanerStatus"
+                                        value={formData.loanerStatus || 'Given'}
+                                        onChange={handleInputChange}
+                                        className="form-input"
+                                    >
+                                        <option value="Given">Given</option>
+                                        <option value="Returned">Returned</option>
+                                    </select>
+                                </FormField>
                             </div>
-                            <div className="col-span-2 border-t border-border-color pt-4 mt-2 space-y-3">
+                            <div className="md:col-span-2 border-t border-border-color pt-4 mt-1 space-y-3">
                                 <label className="flex items-center gap-2 text-sm font-semibold">
-                                    <input type="checkbox" checked={formData.warrantyClaim?.isClaim || false} onChange={e => handleClaimChange('isClaim', e.target.checked)} />
+                                    <input
+                                        type="checkbox"
+                                        checked={formData.warrantyClaim?.isClaim || false}
+                                        onChange={e => handleClaimChange('isClaim', e.target.checked)}
+                                    />
                                     Warranty / RMA Claim
                                 </label>
                                 {formData.warrantyClaim?.isClaim && (
-                                    <>
-                                        <select
-                                            value={formData.warrantyClaim?.warrantyLogId || ''}
-                                            onChange={e => handleClaimChange('warrantyLogId', e.target.value)}
-                                            className="form-input col-span-2"
-                                        >
-                                            <option value="">Link warranty record...</option>
-                                            {customerWarrantyLogs.map(w => (
-                                                <option key={w.id} value={w.id}>
-                                                    {w.productName} — SN: {w.serialNumber} (sold {new Date(w.saleDate).toLocaleDateString()})
-                                                </option>
-                                            ))}
-                                        </select>
-                                        <input type="text" placeholder="Company Name" value={formData.warrantyClaim?.companyName || ''} onChange={e => handleClaimChange('companyName', e.target.value)} className="form-input" />
-                                        <input type="text" placeholder="Ticket Number" value={formData.warrantyClaim?.ticketNumber || ''} onChange={e => handleClaimChange('ticketNumber', e.target.value)} className="form-input" />
-                                        <input type="date" placeholder="Sent Date" value={formData.warrantyClaim?.sentDate?.split('T')[0] || ''} onChange={e => handleClaimChange('sentDate', e.target.value ? new Date(e.target.value).toISOString() : '')} className="form-input" />
-                                        <textarea placeholder="Company Remarks" value={formData.warrantyClaim?.companyRemarks || ''} onChange={e => handleClaimChange('companyRemarks', e.target.value)} className="form-input col-span-2" rows={2} />
-                                    </>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <FormField label="Linked Warranty Record" className="md:col-span-2">
+                                            <select
+                                                value={formData.warrantyClaim?.warrantyLogId || ''}
+                                                onChange={e => handleClaimChange('warrantyLogId', e.target.value)}
+                                                className="form-input"
+                                            >
+                                                <option value="">Link warranty record...</option>
+                                                {customerWarrantyLogs.map(w => (
+                                                    <option key={w.id} value={w.id}>
+                                                        {w.productName} — SN: {w.serialNumber} (sold {new Date(w.saleDate).toLocaleDateString()})
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </FormField>
+                                        <FormField label="Company Name">
+                                            <input
+                                                type="text"
+                                                placeholder="Company Name"
+                                                value={formData.warrantyClaim?.companyName || ''}
+                                                onChange={e => handleClaimChange('companyName', e.target.value)}
+                                                className="form-input"
+                                            />
+                                        </FormField>
+                                        <FormField label="Ticket Number">
+                                            <input
+                                                type="text"
+                                                placeholder="Ticket Number"
+                                                value={formData.warrantyClaim?.ticketNumber || ''}
+                                                onChange={e => handleClaimChange('ticketNumber', e.target.value)}
+                                                className="form-input"
+                                            />
+                                        </FormField>
+                                        <FormField label="Sent Date">
+                                            <input
+                                                type="date"
+                                                value={formData.warrantyClaim?.sentDate?.split('T')[0] || ''}
+                                                onChange={e => handleClaimChange('sentDate', e.target.value ? new Date(e.target.value).toISOString() : '')}
+                                                className="form-input"
+                                            />
+                                        </FormField>
+                                        <FormField label="Company Remarks" className="md:col-span-2">
+                                            <textarea
+                                                placeholder="Company Remarks"
+                                                value={formData.warrantyClaim?.companyRemarks || ''}
+                                                onChange={e => handleClaimChange('companyRemarks', e.target.value)}
+                                                className="form-input"
+                                                rows={2}
+                                            />
+                                        </FormField>
+                                    </div>
                                 )}
                             </div>
                         </div>

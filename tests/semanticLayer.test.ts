@@ -11,7 +11,7 @@ import {
     classifyChatIntent,
 } from '../server/services/ai/ragChunks.ts';
 import { semanticLayerQuery } from '../server/services/ai/semanticLayerClient.ts';
-import { createOllamaProvider } from '../server/services/ai/ollamaProvider.ts';
+import { CircuitBreakerRegistry, createAiRouter } from '../server/services/ai/index.ts';
 import type { ResolvedAiSettings } from '../server/services/ai/types.ts';
 
 const SAMPLE_SNAPSHOT: AiBusinessSnapshot = {
@@ -113,7 +113,7 @@ describe('ragChunks structured domain and message splitting', () => {
     });
 });
 
-describe('semanticLayerClient and ollamaProvider intent/message propagation', () => {
+describe('semanticLayerClient and AI router intent/message propagation', () => {
     const servers: http.Server[] = [];
 
     afterEach(async () => {
@@ -214,9 +214,10 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
             ollamaTextModel: 'llama3.2:3b',
             semanticLayerEnabled: true,
             semanticLayerUrl: semanticUrl,
+            allowCloudFallback: false,
         };
 
-        const provider = createOllamaProvider(settings);
+        const provider = createAiRouter(settings, { breakers: new CircuitBreakerRegistry() });
         const insights = await provider.generateInsights(SAMPLE_SNAPSHOT, 'Last 30 Days');
 
         assert.equal(insights.highlights.length, 1);
@@ -277,9 +278,10 @@ describe('semanticLayerClient and ollamaProvider intent/message propagation', ()
             ollamaTextModel: 'llama3.2:3b',
             semanticLayerEnabled: true,
             semanticLayerUrl: semanticUrl,
+            allowCloudFallback: false,
         };
 
-        const provider = createOllamaProvider(settings);
+        const provider = createAiRouter(settings, { breakers: new CircuitBreakerRegistry() });
         const res = await provider.chat(SAMPLE_MESSAGES, SAMPLE_SNAPSHOT, SAMPLE_ACTION_CONTEXT);
         assert.equal(res.reply, 'Opening Reports page.');
         const capturedSemantic = capturedSemanticPayloads[0];
