@@ -451,6 +451,19 @@ export interface AiSettings {
     /** Route text AI (chat, insights) through the local semantic layer middleware. */
     semanticLayerEnabled?: boolean;
     semanticLayerUrl?: string;
+    /** Explicit opt-in to fail over from local Ollama to Gemini when a server-side Gemini API key is configured. */
+    allowCloudFallback?: boolean;
+}
+
+export type AiEffectiveProvider = 'semantic' | 'ollama' | 'gemini' | 'cache';
+
+export interface AiResponseMeta {
+    provider: AiEffectiveProvider;
+    model?: string;
+    fallback: boolean;
+    fallbackReason?: string;
+    cacheHit?: boolean;
+    attemptedProviders?: string[];
 }
 
 export interface PurchaseExtractionResult {
@@ -472,6 +485,7 @@ export interface PurchaseExtractionResult {
     totalAmount?: number;
     confidence: 'high' | 'medium' | 'low';
     warnings: string[];
+    meta?: AiResponseMeta;
 }
 
 /**
@@ -526,6 +540,7 @@ export interface AiInsightsResult {
     highlights: string[];
     risks: string[];
     suggestedActions: string[];
+    meta?: AiResponseMeta;
 }
 
 export interface AiChatMessage {
@@ -605,6 +620,7 @@ export interface AiActionContext {
 export interface AiChatResult {
     reply: string;
     actions?: AiChatAction[];
+    meta?: AiResponseMeta;
 }
 
 export interface AppPreferences {
