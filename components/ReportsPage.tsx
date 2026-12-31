@@ -20,7 +20,7 @@ import {
     computeSlowMovingStock,
     computeSalesByCategory,
 } from '../utils/reports.ts';
-import { filterByDateRange, getReportDateRange, type ReportPeriod } from '../utils/reportPeriods.ts';
+import { filterByDateRange, getReportDateRange, toDateKey, type ReportPeriod } from '../utils/reportPeriods.ts';
 import { consumeReportsFilterRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { computeDayBook } from '../utils/periodSummary.ts';
@@ -60,7 +60,7 @@ const ReportMetric: React.FC<{ label: string; value: string; subvalue?: string; 
 
 export const ReportsPage: React.FC = () => {
     const { addToast } = useToast();
-    const { transactions, expenses, inventory, purchases } = useAppData();
+    const { transactions, expenses, inventory, purchases, paymentVouchers } = useAppData();
     const { productTypes, suppliers } = useMasterData();
     const { defaultFirm, config } = useConfig();
     const { t, subtitle, isSimpleMode } = useTerminology();
@@ -151,15 +151,15 @@ export const ReportsPage: React.FC = () => {
     }, [filteredTransactions, filteredExpenses]);
 
     const dayBook = useMemo(() => {
-        const todayStr = new Date().toISOString().split('T')[0];
-        const book = computeDayBook(transactions, expenses, todayStr, firmFilter);
+        const todayStr = toDateKey(new Date());
+        const book = computeDayBook(transactions, expenses, todayStr, firmFilter, paymentVouchers, purchases);
         return {
             cashIn: book.cashIn,
             upiIn: book.upiIn,
             cardIn: book.cardIn,
             expenseOut: book.totalExpenses,
         };
-    }, [transactions, expenses, firmFilter]);
+    }, [transactions, expenses, firmFilter, paymentVouchers, purchases]);
 
 
     const customerReport = useMemo(() => {
