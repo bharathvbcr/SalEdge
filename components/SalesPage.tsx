@@ -13,7 +13,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { IconPlus, IconScan, IconClock } from './icons.tsx';
 import { consumeOpenSaleRequest, getSaleQueue } from '../utils/mobileSaleQueue.ts';
-import { consumeViewReceiptRequest } from '../utils/pageActions.ts';
+import { consumeViewReceiptRequest, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { clearSaleDraft } from '../utils/saleDraft.ts';
 import { getEffectiveQuotationStatus, isNonSaleTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
@@ -28,7 +28,7 @@ const DEFAULT_ITEMS_PER_PAGE = 25;
 export const SalesPage: React.FC = () => {
     const {
         inventory, transactions, addTransaction, convertQuotationToSale, updateTransaction,
-        deleteTransaction, getTransactionDeleteWarnings,
+        deleteTransaction, getTransactionDeleteWarnings, completeProRataClaimSale,
         heldBills, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
     } = useAppData();
     const { productTypes } = useMasterData();
@@ -198,8 +198,18 @@ export const SalesPage: React.FC = () => {
         return filteredAndSortedTransactions.slice(startIndex, startIndex + itemsPerPage);
     }, [filteredAndSortedTransactions, currentPage, itemsPerPage]);
 
-    const handleAddSale = (saleData: Omit<Transaction, 'id'>) => {
+    const handleAddSale = (saleData: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => {
         const created = addTransaction(saleData);
+        if (proRataContext?.claimId && saleData.status !== 'Quotation' && saleData.type !== 'Return') {
+            const replacementLine = created.items.find(i => !i.isCustom && !i.isBuyback);
+            const firstSerial = replacementLine?.serialNumbers?.split(',').map(s => s.trim()).filter(Boolean)[0];
+            completeProRataClaimSale({
+                claimId: proRataContext.claimId,
+                transactionId: created.id,
+                replacementInventoryId: replacementLine?.id ?? proRataContext.replacementInventoryId,
+                replacementSerialNumber: firstSerial ?? proRataContext.replacementSerialNumber,
+            });
+        }
         setFormOpen(false);
         setTransactionToReturn(null);
         setQuotationToRevise(null);

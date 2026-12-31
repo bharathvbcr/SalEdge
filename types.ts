@@ -127,11 +127,18 @@ export interface ServiceJob {
     // RMA / Warranty Claim Fields
     warrantyClaim?: {
         isClaim: boolean;
+        claimId?: string; // Link to dedicated WarrantyClaim
         warrantyLogId?: string; // Link to WarrantyLog
+        claimType?: WarrantyClaimType;
         companyName?: string;
+        supplierId?: string;
         ticketNumber?: string;
         sentDate?: string;
         receivedDate?: string;
+        oemApprovalStatus?: OemApprovalOutcome;
+        replacementSerialNumber?: string;
+        creditNoteReference?: string;
+        proRataAmount?: number;
         companyRemarks?: string; // e.g., "Rejected - Physical Damage" or "Approved - Replacement"
         claimDocumentGeneratedAt?: string;
     };
@@ -356,6 +363,84 @@ export interface PaymentVoucher {
     voucherCategory?: 'General' | 'StandbyDeposit' | 'StandbyDepositRefund';
 }
 
+export type WarrantyLogClaimStatus = 'None' | 'Active' | 'Replaced' | 'Voided';
+
+export type WarrantyClaimType = 'Free Replacement' | 'Pro-Rata';
+
+export type WarrantyClaimStatus =
+    | 'Open'
+    | 'Testing'
+    | 'Swapped'
+    | 'Dispatched to OEM'
+    | 'OEM Approved'
+    | 'OEM Rejected'
+    | 'Settled'
+    | 'Closed';
+
+export type OemApprovalOutcome =
+    | 'Pending'
+    | 'Approved - Replacement'
+    | 'Approved - Credit Note'
+    | 'Rejected';
+
+export interface WarrantyProRataDetails {
+    elapsedMonths: number;
+    totalMonths: number;
+    basisPrice: number;
+    discountPercent: number;
+    customerPayable: number;
+    mode: 'slab' | 'linear' | 'manual';
+    brandRule?: string;
+    slabLabel?: string;
+    overrideReason?: string;
+    transactionId?: string;
+}
+
+export interface WarrantySettlementDetails {
+    type: 'OEM Stock Replacement' | 'Supplier Credit Note';
+    date: string;
+    referenceNumber?: string;
+    amount?: number;
+    restockedSerialNumber?: string;
+    restockedInventoryId?: string;
+    voucherId?: string;
+    notes?: string;
+}
+
+export interface WarrantyClaim {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+    status: WarrantyClaimStatus;
+    claimType: WarrantyClaimType;
+    warrantyLogId: string;
+    originalSerialNumber: string;
+    productName: string;
+    productTypeId?: string;
+    customerName: string;
+    customerPhone: string;
+    originalTransactionId: string;
+    vehicleNumber?: string;
+    vehicleModel?: string;
+    saleCategory?: string;
+    linkedServiceJobId?: string;
+    supplierId?: string;
+    companyName?: string;
+    oemTicketNumber?: string;
+    sentDate?: string;
+    receivedDate?: string;
+    approvalOutcome?: OemApprovalOutcome;
+    oemRemarks?: string;
+    replacementInventoryId?: string;
+    replacementSerialNumber?: string;
+    replacementWarrantyLogId?: string;
+    proRata?: WarrantyProRataDetails;
+    settlement?: WarrantySettlementDetails;
+    settlementReference?: string;
+    claimDocumentGeneratedAt?: string;
+    notes?: string;
+}
+
 export interface WarrantyLog {
     id: string;
     transactionId: string;
@@ -372,6 +457,10 @@ export interface WarrantyLog {
     guaranteeEndDate: string; // ISO string
     warrantyPeriodMonths: number;
     warrantyEndDate: string; // ISO string
+    claimStatus?: WarrantyLogClaimStatus;
+    activeClaimId?: string;
+    replacedBySerialNumber?: string;
+    parentWarrantyLogId?: string;
 }
 
 
@@ -742,7 +831,7 @@ export interface AuditLog {
     id: string;
     date: string;
     action: 'DELETE' | 'UPDATE' | 'CREATE' | 'EINVOICE' | 'STOCK_REVERSAL' | 'DATA_IMPORT' | 'DATA_RESET' | 'BACKUP_CREATED';
-    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'AppData' | 'Database';
+    entityType: 'Transaction' | 'Purchase' | 'Expense' | 'ServiceJob' | 'WarrantyClaim' | 'AppData' | 'Database';
     entityId: string;
     userRole: UserRole;
     details: string;

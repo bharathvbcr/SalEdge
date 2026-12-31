@@ -2,13 +2,30 @@ import { Transaction, WarrantyLog } from '../types.ts';
 import { calendarDaysUntil, computeWarrantyEnds, isOnOrBeforeDay } from './warrantyDates.ts';
 
 export interface WarrantyStatus {
-    text: 'In Guarantee' | 'In Warranty' | 'Expired' | 'Not Sold';
+    text: 'In Guarantee' | 'In Warranty' | 'Expired' | 'Not Sold' | 'Replaced' | 'Voided';
     className: string;
     daysRemaining: number | null;
-    phase: 'guarantee' | 'warranty' | 'expired' | 'none';
+    phase: 'guarantee' | 'warranty' | 'expired' | 'none' | 'replaced';
 }
 
 export function getWarrantyStatus(log: WarrantyLog): WarrantyStatus {
+    if (log.claimStatus === 'Replaced' || log.replacedBySerialNumber) {
+        return {
+            text: 'Replaced',
+            className: 'bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-200',
+            daysRemaining: 0,
+            phase: 'replaced',
+        };
+    }
+    if (log.claimStatus === 'Voided') {
+        return {
+            text: 'Voided',
+            className: 'bg-status-red-bg text-status-red-text',
+            daysRemaining: 0,
+            phase: 'expired',
+        };
+    }
+
     // Compare on LOCAL CALENDAR DAYS so coverage doesn't lapse mid-morning of
     // the expiry day for IST users (ends were stored as UTC instants).
     const now = new Date();

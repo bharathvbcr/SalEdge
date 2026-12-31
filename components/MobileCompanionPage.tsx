@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { BrandMark } from './BrandMark.tsx';
-import { Page, InventoryItem, ProductType, WarrantyLog } from '../types.ts';
+import { Page, InventoryItem, ProductType, WarrantyClaim, WarrantyLog } from '../types.ts';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
@@ -9,7 +9,8 @@ import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { MobileInstallBanner } from './MobileInstallBanner.tsx';
 import { lookupByBarcode, searchInventory, getProductName, InventoryLookupResult } from '../utils/inventoryLookup.ts';
 import { lookupWarrantyBySerial, getWarrantyStatus } from '../utils/warrantyLookup.ts';
-import { requestWarrantySearch } from '../utils/pageActions.ts';
+import { requestWarrantySearch, requestViewReceipt } from '../utils/pageActions.ts';
+import { WarrantyClaimModal } from './warranty/WarrantyClaimModal.tsx';
 import { getMobilePrefs, setMobilePrefs, MobilePrefs } from '../utils/mobilePrefs.ts';
 import {
     getSaleQueue, addToSaleQueue, removeFromSaleQueue, clearSaleQueue, requestOpenSale,
@@ -226,8 +227,16 @@ const ResultCard: React.FC<{
     );
 };
 
-const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> = ({ log, onViewWarranty }) => {
+const WarrantyCard: React.FC<{
+    log: WarrantyLog;
+    activeClaim?: WarrantyClaim;
+    onStartClaim?: () => void;
+    onViewClaim?: () => void;
+    onViewInvoice?: () => void;
+    onViewWarranty?: () => void;
+}> = ({ log, activeClaim, onStartClaim, onViewClaim, onViewInvoice, onViewWarranty }) => {
     const status = getWarrantyStatus(log);
+    const isReplacedOrActive = log.claimStatus === 'Replaced' || log.claimStatus === 'Active' || Boolean(activeClaim);
     return (
         <div className="bg-bg-secondary rounded-xl border border-border-color p-4 space-y-3 shadow-sm">
             <div className="flex items-start justify-between gap-2">
@@ -243,6 +252,21 @@ const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> 
                 </div>
                 <span className={`px-3 py-1 rounded-full text-xs font-bold ${status.className}`}>{status.text}</span>
             </div>
+            {(activeClaim || log.replacedBySerialNumber) && (
+                <div className="p-2.5 rounded-lg bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-800 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-purple-800 dark:text-purple-200">
+                            {activeClaim ? `Claim ${activeClaim.id} · ${activeClaim.status}` : 'Already Replaced'}
+                        </span>
+                        {activeClaim && <span className="font-semibold text-text-muted">{activeClaim.claimType}</span>}
+                    </div>
+                    {log.replacedBySerialNumber && (
+                        <p className="font-mono text-purple-700 dark:text-purple-300">
+                            Replaced by SN: {log.replacedBySerialNumber}
+                        </p>
+                    )}
+                </div>
+            )}
             <div className="grid grid-cols-2 gap-2 text-sm">
                 <div className="bg-bg-tertiary rounded-lg p-2">
                     <p className="text-[10px] text-text-muted uppercase">Customer</p>
@@ -262,22 +286,40 @@ const WarrantyCard: React.FC<{ log: WarrantyLog; onViewWarranty?: () => void }> 
                     <p className="font-medium">{new Date(log.warrantyEndDate).toLocaleDateString()}</p>
                 </div>
             </div>
-            {status.daysRemaining !== null && status.phase !== 'expired' && (
+            {status.daysRemaining !== null && status.phase !== 'expired' && status.phase !== 'replaced' && (
                 <p className="text-sm text-center font-semibold text-status-green-text">
                     {status.daysRemaining} days remaining in {status.phase}
                 </p>
             )}
-            {onViewWarranty && (
-                <button onClick={onViewWarranty} className="w-full btn-secondary py-2 text-sm">
-                    Open Warranty Page
-                </button>
-            )}
+            <div className="grid grid-cols-1 gap-2">
+                {isReplacedOrActive && onViewClaim ? (
+                    <button type="button" onClick={onViewClaim} className="w-full btn-primary py-2.5 text-sm">
+                        View Active / Existing Claim
+                    </button>
+                ) : onStartClaim ? (
+                    <button type="button" onClick={onStartClaim} className="w-full btn-primary py-2.5 text-sm">
+                        Start RMA Claim ({status.phase === 'warranty' ? 'Pro-Rata' : 'Free Replacement'})
+                    </button>
+                ) : null}
+                <div className="grid grid-cols-2 gap-2">
+                    {onViewInvoice && (
+                        <button type="button" onClick={onViewInvoice} className="btn-secondary py-2 text-xs">
+                            View Invoice
+                        </button>
+                    )}
+                    {onViewWarranty && (
+                        <button type="button" onClick={onViewWarranty} className="btn-secondary py-2 text-xs">
+                            Open Warranty Hub
+                        </button>
+                    )}
+                </div>
+            </div>
         </div>
     );
 };
 
 export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavigate }) => {
-    const { inventory, addStock, addTransaction, updateStockQuantity, updateBatchDetails, performStockTake, warrantyLogs, addPurchaseInvoiceUpload } = useAppData();
+    const { inventory, addStock, addTransaction, updateStockQuantity, updateBatchDetails, performStockTake, warrantyLogs, warrantyClaims, addPurchaseInvoiceUpload } = useAppData();
     const { productTypes, addProductType, updateProductType } = useMasterData();
     const { config } = useConfig();
     const { addToast } = useToast();
@@ -293,6 +335,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
     const [saleQueue, setSaleQueue] = useState<MobileSaleQueueItem[]>(getSaleQueue);
     const [countMap, setCountMap] = useState<Record<string, number>>({});
     const [warrantyLog, setWarrantyLog] = useState<WarrantyLog | null>(null);
+    const [claimModalState, setClaimModalState] = useState<{ log: WarrantyLog; claim?: WarrantyClaim } | null>(null);
     const [prefs, setPrefs] = useState<MobilePrefs>(getMobilePrefs);
     const [showSettings, setShowSettings] = useState(false);
     const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -1212,14 +1255,38 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                         />
                         {lookupResult.inventoryItem?.serialNumber && (() => {
                             const wLog = lookupWarrantyBySerial(lookupResult.inventoryItem!.serialNumber, warrantyLogs);
-                            return wLog ? <WarrantyCard log={wLog} onViewWarranty={() => { requestWarrantySearch(wLog.serialNumber); onNavigate?.('Warranty'); }} /> : null;
+                            if (!wLog) return null;
+                            const existingClaim = (wLog.activeClaimId ? warrantyClaims.find(c => c.id === wLog.activeClaimId) : undefined)
+                                ?? warrantyClaims.find(c => c.warrantyLogId === wLog.id && c.status !== 'Closed' && c.status !== 'OEM Rejected');
+                            return (
+                                <WarrantyCard
+                                    log={wLog}
+                                    activeClaim={existingClaim}
+                                    onStartClaim={() => setClaimModalState({ log: wLog })}
+                                    onViewClaim={existingClaim ? () => setClaimModalState({ log: wLog, claim: existingClaim }) : undefined}
+                                    onViewInvoice={() => { requestViewReceipt(wLog.transactionId); onNavigate?.('Sales'); }}
+                                    onViewWarranty={() => { requestWarrantySearch(wLog.serialNumber); onNavigate?.('Warranty'); }}
+                                />
+                            );
                         })()}
                     </>
                 )}
 
-                {warrantyLog && mode === 'warranty' && (
-                    <WarrantyCard log={warrantyLog} onViewWarranty={() => { requestWarrantySearch(warrantyLog.serialNumber); onNavigate?.('Warranty'); }} />
-                )}
+                {warrantyLog && mode === 'warranty' && (() => {
+                    const liveLog = warrantyLogs.find(w => w.id === warrantyLog.id) ?? warrantyLog;
+                    const existingClaim = (liveLog.activeClaimId ? warrantyClaims.find(c => c.id === liveLog.activeClaimId) : undefined)
+                        ?? warrantyClaims.find(c => c.warrantyLogId === liveLog.id && c.status !== 'Closed' && c.status !== 'OEM Rejected');
+                    return (
+                        <WarrantyCard
+                            log={liveLog}
+                            activeClaim={existingClaim}
+                            onStartClaim={() => setClaimModalState({ log: liveLog })}
+                            onViewClaim={existingClaim ? () => setClaimModalState({ log: liveLog, claim: existingClaim }) : undefined}
+                            onViewInvoice={() => { requestViewReceipt(liveLog.transactionId); onNavigate?.('Sales'); }}
+                            onViewWarranty={() => { requestWarrantySearch(liveLog.serialNumber); onNavigate?.('Warranty'); }}
+                        />
+                    );
+                })()}
 
                 {mode === 'purchase' && (
                     <div className="bg-bg-secondary rounded-xl border border-border-color p-4 space-y-4">
@@ -1489,6 +1556,22 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                         if (pendingAddSerial) setAddSerial(pendingAddSerial);
                         setShowModelPicker(false);
                         setPendingAddSerial('');
+                    }}
+                />
+            )}
+
+            {claimModalState && (
+                <WarrantyClaimModal
+                    warrantyLog={claimModalState.log}
+                    existingClaim={claimModalState.claim}
+                    onClose={() => setClaimModalState(null)}
+                    onNavigate={onNavigate}
+                    onOpenExistingClaim={(claimId) => {
+                        const existing = warrantyClaims.find(c => c.id === claimId);
+                        if (existing) {
+                            const log = warrantyLogs.find(w => w.id === existing.warrantyLogId);
+                            if (log) setClaimModalState({ log, claim: existing });
+                        }
                     }}
                 />
             )}
