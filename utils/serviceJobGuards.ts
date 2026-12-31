@@ -16,8 +16,11 @@ export function hasChargeAmount(chargeAmount: unknown): chargeAmount is number {
  * Returns true when a standby/loaner battery was issued and has not yet been marked Returned.
  */
 export function needsLoanerReturn(
-    job: Pick<ServiceJob, 'loanerItemDetails' | 'loanerStatus'>
+    job: Pick<ServiceJob, 'loanerItemDetails' | 'loanerStatus' | 'standbyLoaner'>
 ): boolean {
+    if (job.standbyLoaner) {
+        return !job.standbyLoaner.returnedDate && job.loanerStatus !== 'Returned';
+    }
     return Boolean(job.loanerItemDetails?.trim()) && job.loanerStatus !== 'Returned';
 }
 
@@ -25,7 +28,7 @@ export function needsLoanerReturn(
  * Evaluates all guards required before transitioning a service job to Delivered.
  */
 export function evaluateDeliveryGuards(
-    job: Pick<ServiceJob, 'chargeAmount' | 'loanerItemDetails' | 'loanerStatus'>
+    job: Pick<ServiceJob, 'chargeAmount' | 'loanerItemDetails' | 'loanerStatus' | 'standbyLoaner'>
 ): DeliveryGuardResult {
     if (!hasChargeAmount(job.chargeAmount)) {
         return { allowed: false, reason: 'missing_charge' };

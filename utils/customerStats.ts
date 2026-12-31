@@ -1,4 +1,5 @@
 import { PaymentVoucher, Transaction } from '../types.ts';
+import { isStandbyDepositVoucher } from './standbyPool.ts';
 import { isNonSaleTransaction } from './transactionStatus.ts';
 
 export interface CustomerFinancials {
@@ -53,6 +54,7 @@ export function computeCustomerFinancials(
     });
 
     paymentVouchers.forEach(v => {
+        if (isStandbyDepositVoucher(v)) return;
         if (v.type === 'Receipt') {
             totalDue -= v.amount;
         } else if (v.type === 'Payment') {

@@ -227,7 +227,7 @@ describe('stress: durability under concurrent load', () => {
         const bulk = await req('/api/data').then(r => r.json());
         const versions = (bulk.__versions ?? {}) as Record<string, number>;
         const keys = [
-            'inventory', 'scrapInventory', 'serviceJobs', 'transactions', 'warrantyLogs',
+            'inventory', 'scrapInventory', 'standbyBatteries', 'serviceJobs', 'transactions', 'warrantyLogs',
             'expenses', 'inventoryLogs', 'purchases', 'purchaseInvoiceQueue', 'paymentVouchers',
             'productTypes', 'suppliers', 'customerProfiles', 'config',
             'appNotifications', 'notificationSyncKey',

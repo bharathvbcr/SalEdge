@@ -65,6 +65,48 @@ export enum ServiceJobStatus {
     DELIVERED = 'Delivered',
 }
 
+export type StandbyBatteryStatus = 'Available' | 'Checked Out' | 'Maintenance' | 'Retired';
+export type StandbyBatteryCondition = 'Good' | 'Fair' | 'Weak' | 'Damaged';
+export type StandbyDepositStatus = 'Held' | 'Refunded' | 'Forfeited';
+
+export interface StandbyBattery {
+    id: string;
+    serialNumber: string;
+    label: string;
+    capacity: string;
+    status: StandbyBatteryStatus;
+    condition: StandbyBatteryCondition;
+    defaultDeposit: number;
+    defaultDailyRentalRate: number;
+    currentJobId?: string;
+    addedDate: string;
+    retiredDate?: string;
+    notes?: string;
+}
+
+export interface StandbyLoanerAssignment {
+    standbyBatteryId: string;
+    serialNumber: string;
+    label: string;
+    capacity?: string;
+    checkoutDate: string;
+    expectedReturnDate: string;
+    returnedDate?: string;
+    returnCondition?: StandbyBatteryCondition;
+    depositAmount: number;
+    depositPaymentMethod: PaymentMethod;
+    dailyRentalRate: number;
+    depositStatus: StandbyDepositStatus;
+    depositReceiptVoucherId?: string;
+    depositRefundVoucherId?: string;
+    rentalFeeCharged?: number;
+    damageDeduction?: number;
+    depositRefundedAmount?: number;
+    depositAppliedToService?: number;
+    refundPaymentMethod?: PaymentMethod;
+    forfeitureReason?: string;
+}
+
 export interface ServiceJob {
     id: string;
     customerName: string;
@@ -78,8 +120,9 @@ export interface ServiceJob {
     chargeAmount?: number;
     notes?: string;
     priority: 'Low' | 'Medium' | 'High';
-    loanerItemDetails?: string; // New: Standby battery details
-    loanerStatus?: 'Given' | 'Returned'; // New: Track loaner return
+    loanerItemDetails?: string; // Legacy free-text or formatted label for standby battery
+    loanerStatus?: 'Given' | 'Returned'; // Track loaner return
+    standbyLoaner?: StandbyLoanerAssignment; // Pool-backed standby assignment & deposit tracking
 
     // RMA / Warranty Claim Fields
     warrantyClaim?: {
@@ -309,6 +352,8 @@ export interface PaymentVoucher {
     method: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
     referenceNumber?: string; // Cheque No / UPI Ref
     notes?: string;
+    serviceJobId?: string; // Linked service job for standby security deposit / refund
+    voucherCategory?: 'General' | 'StandbyDeposit' | 'StandbyDepositRefund';
 }
 
 export interface WarrantyLog {

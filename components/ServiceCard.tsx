@@ -4,8 +4,8 @@
 
 import React, { useId } from 'react';
 import { ServiceJob, ServiceJobStatus } from '../types.ts';
-import { needsLoanerReturn } from '../utils/serviceJobGuards.ts';
 import { SERVICE_JOB_COLUMNS } from '../utils/serviceJobColumns.ts';
+import { hasActiveLoaner, isStandbyLoanerOverdue } from '../utils/standbyPool.ts';
 
 interface ServiceCardProps {
     job: ServiceJob;
@@ -79,11 +79,31 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({ job, onStatusChange, o
                     </div>
                 )}
 
-                {job.loanerItemDetails && (
-                    <div className="mb-2 p-1.5 bg-blue-50 border border-blue-100 rounded text-xs">
-                        <span className="font-semibold text-blue-800">Standby:</span> <span className="text-blue-700">{job.loanerItemDetails}</span>
-                        {job.status === ServiceJobStatus.COMPLETED && needsLoanerReturn(job) && (
-                            <div className="mt-1 text-red-600 font-bold animate-pulse">Ensure Return!</div>
+                {(job.standbyLoaner || job.loanerItemDetails) && (
+                    <div className={`mb-2 p-2 rounded text-xs border ${
+                        isStandbyLoanerOverdue(job)
+                            ? 'bg-status-red-bg border-negative/30 text-status-red-text'
+                            : 'bg-status-blue-bg border-status-blue-text/20 text-text-primary'
+                    }`}>
+                        <div className="flex items-center justify-between gap-1">
+                            <span className="font-semibold text-status-blue-text">Standby:</span>
+                            {isStandbyLoanerOverdue(job) && (
+                                <span className="font-bold text-[10px] uppercase px-1.5 py-0.5 rounded bg-red-600 text-white">Overdue</span>
+                            )}
+                            {!hasActiveLoaner(job) && (
+                                <span className="font-semibold text-[10px] uppercase px-1.5 py-0.5 rounded bg-status-green-bg text-status-green-text">Returned</span>
+                            )}
+                        </div>
+                        <div className="text-text-primary font-medium truncate">
+                            {job.standbyLoaner ? `${job.standbyLoaner.label} (${job.standbyLoaner.serialNumber})` : job.loanerItemDetails}
+                        </div>
+                        {job.standbyLoaner && job.standbyLoaner.depositAmount > 0 && (
+                            <div className="mt-0.5 text-[11px] text-text-secondary">
+                                Deposit: ₹{job.standbyLoaner.depositAmount.toLocaleString('en-IN')} · {job.standbyLoaner.depositStatus}
+                            </div>
+                        )}
+                        {job.status === ServiceJobStatus.COMPLETED && hasActiveLoaner(job) && (
+                            <div className="mt-1 text-negative font-bold animate-pulse">Ensure Return & Deposit Settlement!</div>
                         )}
                     </div>
                 )}

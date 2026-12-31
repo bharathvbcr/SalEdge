@@ -17,6 +17,7 @@ import type { AppConfig, Firm, Transaction } from '../../types.js';
 const ALLOWED_KEYS = new Set([
     'inventory',
     'scrapInventory',
+    'standbyBatteries',
     'serviceJobs',
     'transactions',
     'warrantyLogs',

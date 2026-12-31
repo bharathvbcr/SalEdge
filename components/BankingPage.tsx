@@ -58,6 +58,8 @@ export const BankingPage: React.FC = () => {
             v.partyName.toLowerCase().includes(q) ||
             v.method.toLowerCase().includes(q) ||
             (v.referenceNumber?.toLowerCase().includes(q) ?? false) ||
+            (v.notes?.toLowerCase().includes(q) ?? false) ||
+            (v.serviceJobId?.toLowerCase().includes(q) ?? false) ||
             v.type.toLowerCase().includes(q)
         );
     }, [sortedVouchers, searchQuery]);
@@ -123,7 +125,20 @@ export const BankingPage: React.FC = () => {
                                             {v.type}
                                         </span>
                                     </td>
-                                    <td className="font-medium text-text-primary">{v.partyName}</td>
+                                    <td className="font-medium text-text-primary">
+                                        <div>{v.partyName}</div>
+                                        {v.voucherCategory === 'StandbyDeposit' && (
+                                            <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
+                                                Standby Deposit{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
+                                            </span>
+                                        )}
+                                        {v.voucherCategory === 'StandbyDepositRefund' && (
+                                            <span className="inline-block mt-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300">
+                                                Deposit Refund{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
+                                            </span>
+                                        )}
+                                        {v.notes && <div className="text-xs text-text-muted mt-0.5">{v.notes}</div>}
+                                    </td>
                                     <td>
                                         {v.method}
                                         {v.referenceNumber && <div className="text-xs text-text-muted">{v.referenceNumber}</div>}

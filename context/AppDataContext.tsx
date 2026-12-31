@@ -3,7 +3,7 @@
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, HeldBill } from '../types.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { backfillTransactionsTaxLines, needsTaxLineBackfill } from '../utils/gstBackfill.ts';
@@ -15,9 +15,36 @@ import { isSerialInInventory, normalizeSerial, isSerialTrackedItem, clampSerialS
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds, sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { computeWarrantyEnds } from '../utils/warrantyDates.ts';
 import { reconcileTransactionWarrantyLogs } from '../utils/warrantyLookup.ts';
+import {
+    calculateStandbySettlement,
+    formatStandbyLabel,
+    getAvailableStandbyBatteries,
+    isStandbySerialDuplicate,
+} from '../utils/standbyPool.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
 import { applyTransactionInventoryDelta, applyUpdatedTransactionInventoryDelta, buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
+
+export interface StandbyCheckoutInput {
+    standbyBatteryId: string;
+    expectedReturnDate: string;
+    depositAmount: number;
+    depositPaymentMethod: PaymentMethod;
+    dailyRentalRate: number;
+}
+
+export interface StandbyReturnInput {
+    jobId: string;
+    returnCondition: StandbyBatteryCondition;
+    postReturnPoolStatus: 'Available' | 'Maintenance' | 'Retired';
+    rentalFeeCharged: number;
+    damageDeduction: number;
+    applyDepositToService: boolean;
+    forfeitDeposit: boolean;
+    refundPaymentMethod: PaymentMethod;
+    forfeitureReason?: string;
+    markDelivered?: boolean;
+}
 
 // Unbounded growth directly inflates every debounced whole-collection save,
 // so rolling logs are hard-capped.
@@ -38,9 +65,16 @@ interface AppDataContextType {
     addScrapItem: (item: Omit<ScrapItem, 'id'>) => void;
     markScrapSold: (id: string) => void;
 
+    standbyBatteries: StandbyBattery[];
+    addStandbyBattery: (unit: Omit<StandbyBattery, 'id' | 'addedDate' | 'status' | 'currentJobId' | 'retiredDate'> & { status?: StandbyBatteryStatus }) => boolean;
+    updateStandbyBattery: (unitId: string, updates: Partial<Omit<StandbyBattery, 'id' | 'addedDate'>>) => boolean;
+    retireStandbyBattery: (unitId: string) => boolean;
+
     serviceJobs: ServiceJob[];
-    addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => void;
+    addServiceJob: (newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>, standbyCheckout?: StandbyCheckoutInput) => ServiceJob | null;
     updateServiceJob: (updatedJob: ServiceJob) => void;
+    assignStandbyToJob: (jobId: string, standbyCheckout: StandbyCheckoutInput) => ServiceJob | null;
+    settleStandbyReturn: (input: StandbyReturnInput) => ServiceJob | null;
     transactions: Transaction[];
     addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Transaction;
     convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Transaction;
@@ -92,6 +126,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     const [inventory, setInventory, invLoading] = useApiStorage<InventoryItem[]>('inventory', normalizeInventoryFirmIds(INITIAL_INVENTORY));
     const [scrapInventory, setScrapInventory, scrapLoading] = useApiStorage<ScrapItem[]>('scrapInventory', []);
+    const [standbyBatteries, setStandbyBatteries, standbyLoading] = useApiStorage<StandbyBattery[]>('standbyBatteries', []);
     const [serviceJobs, setServiceJobs, jobsLoading] = useApiStorage<ServiceJob[]>('serviceJobs', INITIAL_SERVICE_JOBS);
     const [transactions, setTransactions, txLoading] = useApiStorage<Transaction[]>('transactions', INITIAL_TRANSACTIONS.map(t => ({ ...t, type: t.type || 'Sale' })));
     const [warrantyLogs, setWarrantyLogs, wtyLoading] = useApiStorage<WarrantyLog[]>('warrantyLogs', []);
@@ -128,7 +163,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return () => { cancelled = true; };
     }, [userRole]);
 
-    const isLoading = invLoading || scrapLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading || heldBillsLoading;
+    const isLoading = invLoading || scrapLoading || standbyLoading || jobsLoading || txLoading || wtyLoading || expLoading || logsLoading || purLoading || piqLoading || vchLoading || dcLoading || mcLoading || ycLoading || heldBillsLoading;
 
     // Mirror held bills to localStorage for offline resilience and prune expired drafts on load.
     useEffect(() => {
@@ -401,15 +436,342 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         setScrapInventory(prev => prev.map(item => item.id === id ? { ...item, status: 'Sold' } : item));
     }, [setScrapInventory]);
 
-    const addServiceJob = useCallback((newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>) => {
-        const job: ServiceJob = {
-            ...newJob, id: `JOB${Date.now()}`,
-            status: ServiceJobStatus.PENDING,
-            receivedDate: new Date().toISOString(),
+    const addStandbyBattery = useCallback((
+        unit: Omit<StandbyBattery, 'id' | 'addedDate' | 'status' | 'currentJobId' | 'retiredDate'> & { status?: StandbyBatteryStatus }
+    ): boolean => {
+        const serialNumber = normalizeSerial(unit.serialNumber);
+        if (!serialNumber) {
+            addToast('Serial number is required for standby batteries.', 'error');
+            return false;
+        }
+        if (isStandbySerialDuplicate(serialNumber, standbyBatteries)) {
+            addToast(`Standby serial "${serialNumber}" already exists in the pool.`, 'error');
+            return false;
+        }
+        const status: StandbyBatteryStatus = unit.status && unit.status !== 'Checked Out' ? unit.status : 'Available';
+        const newUnit: StandbyBattery = {
+            id: `SBY-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            serialNumber,
+            label: unit.label.trim(),
+            capacity: unit.capacity.trim(),
+            status,
+            condition: unit.condition || 'Good',
+            defaultDeposit: Math.max(0, Number(unit.defaultDeposit) || 0),
+            defaultDailyRentalRate: Math.max(0, Number(unit.defaultDailyRentalRate) || 0),
+            addedDate: new Date().toISOString(),
+            retiredDate: status === 'Retired' ? new Date().toISOString() : undefined,
+            notes: unit.notes?.trim() || undefined,
         };
+        setStandbyBatteries(prev => [newUnit, ...prev]);
+        addToast(`Standby unit ${serialNumber} added to pool.`, 'success');
+        return true;
+    }, [standbyBatteries, setStandbyBatteries, addToast]);
+
+    const updateStandbyBattery = useCallback((
+        unitId: string,
+        updates: Partial<Omit<StandbyBattery, 'id' | 'addedDate'>>
+    ): boolean => {
+        const existing = standbyBatteries.find(u => u.id === unitId);
+        if (!existing) {
+            addToast('Standby battery not found.', 'error');
+            return false;
+        }
+        let nextSerial = existing.serialNumber;
+        if (updates.serialNumber !== undefined) {
+            nextSerial = normalizeSerial(updates.serialNumber);
+            if (!nextSerial) {
+                addToast('Serial number cannot be empty.', 'error');
+                return false;
+            }
+            if (isStandbySerialDuplicate(nextSerial, standbyBatteries, unitId)) {
+                addToast(`Standby serial "${nextSerial}" already exists in the pool.`, 'error');
+                return false;
+            }
+        }
+        if (existing.status === 'Checked Out' && updates.status && updates.status !== 'Checked Out') {
+            addToast('Return this standby battery from its active service job before changing its status.', 'error');
+            return false;
+        }
+        if (existing.status !== 'Checked Out' && updates.status === 'Checked Out') {
+            addToast('Assign this standby battery via a service job to check it out.', 'error');
+            return false;
+        }
+
+        setStandbyBatteries(prev => prev.map(u => {
+            if (u.id !== unitId) return u;
+            const nextStatus = updates.status ?? u.status;
+            return {
+                ...u,
+                ...updates,
+                serialNumber: nextSerial,
+                label: updates.label !== undefined ? updates.label.trim() : u.label,
+                capacity: updates.capacity !== undefined ? updates.capacity.trim() : u.capacity,
+                defaultDeposit: updates.defaultDeposit !== undefined ? Math.max(0, Number(updates.defaultDeposit) || 0) : u.defaultDeposit,
+                defaultDailyRentalRate: updates.defaultDailyRentalRate !== undefined ? Math.max(0, Number(updates.defaultDailyRentalRate) || 0) : u.defaultDailyRentalRate,
+                retiredDate: nextStatus === 'Retired' ? (u.retiredDate || new Date().toISOString()) : undefined,
+            };
+        }));
+        addToast(`Standby unit ${nextSerial} updated.`, 'info');
+        return true;
+    }, [standbyBatteries, setStandbyBatteries, addToast]);
+
+    const retireStandbyBattery = useCallback((unitId: string): boolean => {
+        const existing = standbyBatteries.find(u => u.id === unitId);
+        if (!existing) {
+            addToast('Standby battery not found.', 'error');
+            return false;
+        }
+        if (existing.status === 'Checked Out') {
+            addToast('Cannot retire a standby battery that is currently checked out.', 'error');
+            return false;
+        }
+        setStandbyBatteries(prev => prev.map(u =>
+            u.id === unitId
+                ? { ...u, status: 'Retired', currentJobId: undefined, retiredDate: new Date().toISOString() }
+                : u
+        ));
+        addToast(`Standby unit ${existing.serialNumber} marked as Retired.`, 'warning');
+        return true;
+    }, [standbyBatteries, setStandbyBatteries, addToast]);
+
+    const addServiceJob = useCallback((
+        newJob: Omit<ServiceJob, 'id' | 'status' | 'receivedDate'>,
+        standbyCheckout?: StandbyCheckoutInput
+    ): ServiceJob | null => {
+        const nowIso = new Date().toISOString();
+        const jobId = `JOB${Date.now()}`;
+        let standbyLoaner: StandbyLoanerAssignment | undefined;
+        let loanerItemDetails = newJob.loanerItemDetails;
+        let loanerStatus = newJob.loanerStatus;
+        let depositVoucher: PaymentVoucher | null = null;
+
+        if (standbyCheckout) {
+            const available = getAvailableStandbyBatteries(standbyBatteries, serviceJobs);
+            const unit = available.find(u => u.id === standbyCheckout.standbyBatteryId);
+            if (!unit) {
+                addToast('Selected standby battery is no longer available.', 'error');
+                return null;
+            }
+
+            const depositAmount = Math.max(0, Number(standbyCheckout.depositAmount) || 0);
+            const dailyRentalRate = Math.max(0, Number(standbyCheckout.dailyRentalRate) || 0);
+            let depositReceiptVoucherId: string | undefined;
+
+            if (depositAmount > 0) {
+                depositReceiptVoucherId = `VCH${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+                const firmId = config.preferences.defaultFirmId || config.firms[0]?.id || 'FIRM001';
+                const customerPartyId = `${newJob.customerName.toLowerCase().trim()}|${newJob.customerPhone.trim()}`;
+                depositVoucher = {
+                    id: depositReceiptVoucherId,
+                    date: nowIso,
+                    type: 'Receipt',
+                    firmId,
+                    partyType: 'Customer',
+                    partyId: customerPartyId,
+                    partyName: newJob.customerName,
+                    amount: depositAmount,
+                    method: standbyCheckout.depositPaymentMethod,
+                    referenceNumber: `${jobId} / ${unit.serialNumber}`,
+                    notes: `Standby security deposit (${unit.label} — SN: ${unit.serialNumber})`,
+                    serviceJobId: jobId,
+                    voucherCategory: 'StandbyDeposit',
+                };
+            }
+
+            standbyLoaner = {
+                standbyBatteryId: unit.id,
+                serialNumber: unit.serialNumber,
+                label: unit.label,
+                capacity: unit.capacity,
+                checkoutDate: nowIso,
+                expectedReturnDate: standbyCheckout.expectedReturnDate || newJob.estimatedCompletionDate || nowIso.split('T')[0],
+                depositAmount,
+                depositPaymentMethod: standbyCheckout.depositPaymentMethod,
+                dailyRentalRate,
+                depositStatus: 'Held',
+                depositReceiptVoucherId,
+            };
+            loanerItemDetails = formatStandbyLabel(unit);
+            loanerStatus = 'Given';
+
+            setStandbyBatteries(prev => prev.map(u =>
+                u.id === unit.id ? { ...u, status: 'Checked Out', currentJobId: jobId } : u
+            ));
+        }
+
+        const job: ServiceJob = {
+            ...newJob,
+            id: jobId,
+            status: ServiceJobStatus.PENDING,
+            receivedDate: nowIso,
+            loanerItemDetails,
+            loanerStatus,
+            standbyLoaner,
+        };
+
+        if (depositVoucher) {
+            setPaymentVouchers(prev => [depositVoucher!, ...prev]);
+        }
         setServiceJobs(prev => [job, ...prev]);
-        addToast('New service job added!', 'success');
-    }, [setServiceJobs, addToast]);
+        addToast(
+            depositVoucher
+                ? `Service job added & ₹${depositVoucher.amount.toLocaleString('en-IN')} standby deposit recorded!`
+                : 'New service job added!',
+            'success'
+        );
+        return job;
+    }, [standbyBatteries, serviceJobs, config, setStandbyBatteries, setPaymentVouchers, setServiceJobs, addToast]);
+
+    const assignStandbyToJob = useCallback((jobId: string, standbyCheckout: StandbyCheckoutInput): ServiceJob | null => {
+        const job = serviceJobs.find(j => j.id === jobId);
+        if (!job) {
+            addToast('Service job not found.', 'error');
+            return null;
+        }
+        const available = getAvailableStandbyBatteries(standbyBatteries, serviceJobs, jobId);
+        const unit = available.find(u => u.id === standbyCheckout.standbyBatteryId);
+        if (!unit) {
+            addToast('Selected standby battery is no longer available.', 'error');
+            return null;
+        }
+
+        const nowIso = new Date().toISOString();
+        const depositAmount = Math.max(0, Number(standbyCheckout.depositAmount) || 0);
+        const dailyRentalRate = Math.max(0, Number(standbyCheckout.dailyRentalRate) || 0);
+        let depositReceiptVoucherId: string | undefined;
+
+        if (depositAmount > 0) {
+            depositReceiptVoucherId = `VCH${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+            const firmId = config.preferences.defaultFirmId || config.firms[0]?.id || 'FIRM001';
+            const customerPartyId = `${job.customerName.toLowerCase().trim()}|${job.customerPhone.trim()}`;
+            const depositVoucher: PaymentVoucher = {
+                id: depositReceiptVoucherId,
+                date: nowIso,
+                type: 'Receipt',
+                firmId,
+                partyType: 'Customer',
+                partyId: customerPartyId,
+                partyName: job.customerName,
+                amount: depositAmount,
+                method: standbyCheckout.depositPaymentMethod,
+                referenceNumber: `${job.id} / ${unit.serialNumber}`,
+                notes: `Standby security deposit (${unit.label} — SN: ${unit.serialNumber})`,
+                serviceJobId: job.id,
+                voucherCategory: 'StandbyDeposit',
+            };
+            setPaymentVouchers(prev => [depositVoucher, ...prev]);
+        }
+
+        const updatedJob: ServiceJob = {
+            ...job,
+            loanerItemDetails: formatStandbyLabel(unit),
+            loanerStatus: 'Given',
+            standbyLoaner: {
+                standbyBatteryId: unit.id,
+                serialNumber: unit.serialNumber,
+                label: unit.label,
+                capacity: unit.capacity,
+                checkoutDate: nowIso,
+                expectedReturnDate: standbyCheckout.expectedReturnDate || job.estimatedCompletionDate || nowIso.split('T')[0],
+                depositAmount,
+                depositPaymentMethod: standbyCheckout.depositPaymentMethod,
+                dailyRentalRate,
+                depositStatus: 'Held',
+                depositReceiptVoucherId,
+            },
+        };
+
+        setStandbyBatteries(prev => prev.map(u =>
+            u.id === unit.id ? { ...u, status: 'Checked Out', currentJobId: job.id } : u
+        ));
+        setServiceJobs(prev => prev.map(j => j.id === job.id ? updatedJob : j));
+        addToast(`Assigned standby ${unit.serialNumber} to ${job.id}.`, 'success');
+        return updatedJob;
+    }, [serviceJobs, standbyBatteries, config, setPaymentVouchers, setStandbyBatteries, setServiceJobs, addToast]);
+
+    const settleStandbyReturn = useCallback((input: StandbyReturnInput): ServiceJob | null => {
+        const job = serviceJobs.find(j => j.id === input.jobId);
+        if (!job || !job.standbyLoaner) {
+            addToast('Standby loaner record not found for this job.', 'error');
+            return null;
+        }
+
+        const nowIso = new Date().toISOString();
+        const loaner = job.standbyLoaner;
+        const settlement = calculateStandbySettlement({
+            depositAmount: loaner.depositAmount,
+            serviceCharge: job.chargeAmount ?? 0,
+            rentalFee: input.rentalFeeCharged,
+            damageDeduction: input.damageDeduction,
+            applyDepositToService: input.applyDepositToService,
+            forfeitDeposit: input.forfeitDeposit,
+        });
+
+        let depositRefundVoucherId: string | undefined;
+        if (!input.forfeitDeposit && settlement.depositRefundedAmount > 0) {
+            depositRefundVoucherId = `VCH${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+            const firmId = config.preferences.defaultFirmId || config.firms[0]?.id || 'FIRM001';
+            const customerPartyId = `${job.customerName.toLowerCase().trim()}|${job.customerPhone.trim()}`;
+            const refundVoucher: PaymentVoucher = {
+                id: depositRefundVoucherId,
+                date: nowIso,
+                type: 'Payment',
+                firmId,
+                partyType: 'Customer',
+                partyId: customerPartyId,
+                partyName: job.customerName,
+                amount: settlement.depositRefundedAmount,
+                method: input.refundPaymentMethod,
+                referenceNumber: `${job.id} / ${loaner.serialNumber}`,
+                notes: `Standby deposit refund (${loaner.label} — SN: ${loaner.serialNumber})`,
+                serviceJobId: job.id,
+                voucherCategory: 'StandbyDepositRefund',
+            };
+            setPaymentVouchers(prev => [refundVoucher, ...prev]);
+        }
+
+        const updatedLoaner: StandbyLoanerAssignment = {
+            ...loaner,
+            returnedDate: nowIso,
+            returnCondition: input.returnCondition,
+            depositStatus: input.forfeitDeposit ? 'Forfeited' : 'Refunded',
+            depositRefundVoucherId,
+            rentalFeeCharged: settlement.rentalFeeCharged,
+            damageDeduction: settlement.damageDeduction,
+            depositRefundedAmount: settlement.depositRefundedAmount,
+            depositAppliedToService: settlement.depositAppliedToService,
+            refundPaymentMethod: input.forfeitDeposit ? undefined : input.refundPaymentMethod,
+            forfeitureReason: input.forfeitDeposit ? (input.forfeitureReason?.trim() || 'Deposit forfeited') : undefined,
+        };
+
+        const updatedJob: ServiceJob = {
+            ...job,
+            status: input.markDelivered ? ServiceJobStatus.DELIVERED : job.status,
+            loanerStatus: 'Returned',
+            standbyLoaner: updatedLoaner,
+        };
+
+        setStandbyBatteries(prev => prev.map(u => {
+            if (u.id !== loaner.standbyBatteryId) return u;
+            return {
+                ...u,
+                status: input.postReturnPoolStatus,
+                condition: input.returnCondition,
+                currentJobId: undefined,
+                retiredDate: input.postReturnPoolStatus === 'Retired' ? nowIso : undefined,
+            };
+        }));
+        setServiceJobs(prev => prev.map(j => j.id === job.id ? updatedJob : j));
+
+        if (input.forfeitDeposit) {
+            addToast(`Standby deposit forfeited for ${job.id}. Unit marked ${input.postReturnPoolStatus}.`, 'warning');
+        } else if (settlement.depositRefundedAmount > 0) {
+            addToast(`Standby returned & ₹${settlement.depositRefundedAmount.toLocaleString('en-IN')} deposit refunded!`, 'success');
+        } else {
+            addToast(`Standby returned & deposit settled for ${job.id}.`, 'success');
+        }
+        return updatedJob;
+    }, [serviceJobs, config, setPaymentVouchers, setStandbyBatteries, setServiceJobs, addToast]);
 
     const updateServiceJob = useCallback((updatedJob: ServiceJob) => {
         setServiceJobs(prev => prev.map(job => (job.id === updatedJob.id ? updatedJob : job)));
@@ -996,7 +1358,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         isLoading,
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
-        serviceJobs, addServiceJob, updateServiceJob,
+        standbyBatteries, addStandbyBattery, updateStandbyBattery, retireStandbyBattery,
+        serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn,
         transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,
@@ -1013,7 +1376,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         isLoading,
         inventory, addStock, updateStockQuantity, updateBatchDetails, deleteBatch, adjustStock, performStockTake,
         scrapInventory, addScrapItem, markScrapSold,
-        serviceJobs, addServiceJob, updateServiceJob,
+        standbyBatteries, addStandbyBattery, updateStandbyBattery, retireStandbyBattery,
+        serviceJobs, addServiceJob, updateServiceJob, assignStandbyToJob, settleStandbyReturn,
         transactions, addTransaction, convertQuotationToSale, updateTransaction, deleteTransaction, getTransactionDeleteWarnings, updateTransactionCompliance,
         heldBills, holdBill, removeHeldBill, clearExpiredHeldBills, clearAllHeldBills,
         warrantyLogs,

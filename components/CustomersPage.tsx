@@ -7,6 +7,7 @@ import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { isStandbyDepositVoucher } from '../utils/standbyPool.ts';
 import { IconCustomers } from './icons.tsx';
 
 // A simple card for displaying customer info
@@ -152,6 +153,7 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
         // 2. Process Banking Vouchers (Standalone Receipts)
         // These reduce total due (Credit the customer ledger)
         paymentVouchers.forEach(v => {
+            if (isStandbyDepositVoucher(v)) return;
             if (v.partyType === 'Customer' && v.partyId) {
                 // partyId for customers is "Name|Phone"
                 const customer = customerMap.get(v.partyId);
@@ -246,7 +248,7 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     transactions={transactions.filter(t => selectedCustomer.transactionIds.includes(t.id))}
                     serviceJobs={serviceJobs.filter(j => selectedCustomer.serviceJobIds.includes(j.id))}
                     warrantyLogs={warrantyLogs.filter(w => w.customerPhone === selectedCustomer.phone && w.customerName === selectedCustomer.name)}
-                    paymentVouchers={paymentVouchers.filter(v => v.partyType === 'Customer' && v.partyId === selectedCustomer.id)}
+                    paymentVouchers={paymentVouchers.filter(v => !isStandbyDepositVoucher(v) && v.partyType === 'Customer' && v.partyId === selectedCustomer.id)}
                     onClose={() => setSelectedCustomer(null)}
                     onStartSale={onNavigate ? handleStartSale : undefined}
                 />

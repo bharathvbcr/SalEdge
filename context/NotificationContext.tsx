@@ -5,6 +5,7 @@ import { useAppData } from './AppDataContext.tsx';
 import { useMasterData } from './MasterDataContext.tsx';
 import { useConfig } from './ConfigContext.tsx';
 import { getUpcomingDues } from '../utils/reports.ts';
+import { buildOverdueServiceNotifications } from '../utils/standbyPool.ts';
 
 interface NotificationContextType {
     notifications: AppNotification[];
@@ -17,7 +18,7 @@ interface NotificationContextType {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const { transactions, purchases, inventory } = useAppData();
+    const { transactions, purchases, inventory, serviceJobs } = useAppData();
     const { productTypes } = useMasterData();
     const { config } = useConfig();
     const [notifications, setNotifications] = useApiStorage<AppNotification[]>('appNotifications', []);
@@ -42,11 +43,13 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             return dueDate < now;
         });
 
-        const syncKey = `${upcomingReceivables.length}-${upcomingPayables.length}-${overdueReceivables.length}-${transactions.length}`;
+        const overdueServiceAlerts = buildOverdueServiceNotifications(serviceJobs, now);
+
+        const syncKey = `${upcomingReceivables.length}-${upcomingPayables.length}-${overdueReceivables.length}-${transactions.length}-${overdueServiceAlerts.map(a => a.referenceId).sort().join(',')}`;
         if (syncKey === lastSyncKey) return;
         setLastSyncKey(syncKey);
 
-        const newNotifs: Omit<AppNotification, 'id'>[] = [];
+        const newNotifs: Omit<AppNotification, 'id'>[] = [...overdueServiceAlerts];
 
         upcomingReceivables.forEach(t => {
             const due = t.total - t.payments.reduce((s, p) => s + p.amount, 0);
@@ -101,7 +104,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             if (toAdd.length === 0) return prev;
             return [...toAdd, ...prev].slice(0, 50);
         });
-    }, [transactions, purchases, inventory, productTypes, lastSyncKey, setLastSyncKey, setNotifications]);
+    }, [transactions, purchases, inventory, serviceJobs, productTypes, lastSyncKey, setLastSyncKey, setNotifications]);
 
     useEffect(() => {
         syncDueReminders();
