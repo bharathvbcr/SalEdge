@@ -219,6 +219,8 @@ To connect a mobile phone or tablet:
 3. Scan the generated QR code using your phone's native camera.
 4. **Safari / Chrome Certificate Warning:** The QR code routes to an HTTPS endpoint using a local self-signed certificate (critical for secure camera access). Accept the browser certificate exception on the first visit.
 
+Pairing needs the HTTPS server (`bun run start`) or `bun run dev`. The desktop app serves plain HTTP to its own computer only, so phones cannot connect to it.
+
 ---
 
 ## Desktop Distribution (Tauri)
@@ -243,6 +245,7 @@ Configure application parameters using a `.env` file in the root directory:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `auto` | Express API port. If `auto`, it will bind to the first free port starting from 3001. |
+| `BSMS_HOST` | *(automatic)* | Interface to listen on. Automatic: all interfaces when serving HTTPS, `127.0.0.1` for plain HTTP and the desktop app. Behind Docker or a remote reverse proxy that terminates TLS, set `0.0.0.0`. |
 | `DATABASE_PATH` | `data/bsms.sqlite` | Absolute or relative path to the SQLite DB file. |
 | `TRUST_PROXY` | *(disabled)* | Express `trust proxy` value (`true`, hop count, or subnet list). Set only when running behind a reverse proxy. |
 | `BSMS_SECRETS_KEY` | *(unset)* | AES-256-GCM encryption key for `DATA_DIR/secrets.enc` (`0600`) in standalone server mode. Desktop builds use the OS keychain instead. Generate with `openssl rand -hex 32`. |

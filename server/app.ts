@@ -12,6 +12,7 @@ import { createEInvoiceRoutes } from './routes/einvoice.js';
 import { createUsersRoutes } from './routes/users.js';
 import { createAiRoutes, type AiRouteDeps } from './routes/ai.js';
 import { getLanAddresses } from './networkInfo.js';
+import { isLoopbackHost } from './security/urlValidation.js';
 import type { SecretStore } from './services/secretStore.js';
 import type { DnsLookupFn } from './security/urlValidation.js';
 import type { GspTransportFn } from './services/gsp/index.js';
@@ -27,6 +28,10 @@ export interface CreateAppOptions {
     serveFrontend?: boolean;
     getListeningPort?: () => number;
     getServerUsesHttps?: () => boolean;
+    /** Interface the server listens on; loopback means phones cannot pair. */
+    getBindHost?: () => string;
+    /** Per-launch token the desktop shell uses to recognise the server it started. */
+    instanceToken?: string;
     authRateLimit?: RateLimitOptions;
     registerRateLimit?: RateLimitOptions;
     /** Replaces the DNS-pinned GSP transport (tests). */
@@ -69,6 +74,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const isServingBuiltFrontend = !isDevMode && serveFrontend;
     const getListeningPort = options.getListeningPort ?? (() => PREFERRED_API_PORT);
     const getServerUsesHttps = options.getServerUsesHttps ?? (() => false);
+    const getBindHost = options.getBindHost ?? (() => '127.0.0.1');
+    const instanceToken = options.instanceToken ?? (process.env.BSMS_INSTANCE_TOKEN?.trim() || undefined);
 
     const auth = createAuth({
         db,
@@ -144,7 +151,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
             'Content-Security-Policy',
             [
                 "default-src 'self' http://localhost:* http://127.0.0.1:*",
-                "script-src 'self' 'unsafe-inline'",
+                "script-src 'self'",
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
                 "font-src 'self' data: https://fonts.gstatic.com",
                 "img-src 'self' data: blob:",
@@ -183,15 +190,23 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     // ---------------------------------------------------------------------------
 
     app.get('/api/health', (_req, res) => {
-        res.json({ status: 'ok', storage: 'sqlite', port: getListeningPort() });
+        res.json({
+            status: 'ok',
+            storage: 'sqlite',
+            port: getListeningPort(),
+            ...(instanceToken ? { instanceToken } : {}),
+        });
     });
 
     app.get('/api/network-info', auth.authMiddleware, (_req, res) => {
         const listeningPort = getListeningPort();
         const frontendPort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
         const httpsAvailable = resolveHttpsAvailable({ isServingBuiltFrontend, serverUsesHttps: getServerUsesHttps() });
+        // In dev mode phones connect to Vite, which listens on the LAN and proxies to this server.
+        const loopbackOnly = !isDevMode && isLoopbackHost(getBindHost());
         res.json({
-            lanHosts: getLanAddresses(),
+            lanHosts: loopbackOnly ? [] : getLanAddresses(),
+            loopbackOnly,
             apiPort: listeningPort,
             frontendPort,
             protocol: httpsAvailable ? 'https' : 'http',

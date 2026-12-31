@@ -7,6 +7,7 @@ import path from 'node:path';
 import selfsigned from 'selfsigned';
 import { ensureLocalCerts, isCertValidForIps } from '../server/localCerts.ts';
 import { getLanAddresses } from '../server/networkInfo.ts';
+import { startTestApp } from './helpers/testApp.ts';
 import {
     patchDevRuntime,
     readDevRuntime,
@@ -340,5 +341,33 @@ describe('dev-mode httpsAvailable resolution and devRuntime', () => {
         assert.equal(afterVite?.apiPort, 3001);
         assert.equal(afterVite?.frontendPort, 3002);
         assert.equal(afterVite?.frontendHttps, true);
+    });
+});
+
+describe('GET /api/network-info', () => {
+    async function networkInfo(options: Parameters<typeof startTestApp>[0]) {
+        const app = await startTestApp(options);
+        try {
+            const { token } = await app.login('admin', 'admin123');
+            return (await app.request('/api/network-info', { token })).json;
+        } finally {
+            await app.close();
+        }
+    }
+
+    it('offers LAN hosts for pairing over HTTPS and in dev mode, but not on a loopback-only server', async () => {
+        const https = await networkInfo({
+            isDevMode: false, serveFrontend: true, getServerUsesHttps: () => true, getBindHost: () => '0.0.0.0',
+        });
+        assert.deepEqual(https.lanHosts, getLanAddresses());
+        assert.equal(https.loopbackOnly, false);
+        assert.equal(https.protocol, 'https');
+
+        const dev = await networkInfo({ isDevMode: true, getBindHost: () => '127.0.0.1' });
+        assert.deepEqual(dev.lanHosts, getLanAddresses());
+
+        const desktop = await networkInfo({ isDevMode: false, serveFrontend: true, getBindHost: () => '127.0.0.1' });
+        assert.deepEqual(desktop.lanHosts, []);
+        assert.equal(desktop.loopbackOnly, true);
     });
 });

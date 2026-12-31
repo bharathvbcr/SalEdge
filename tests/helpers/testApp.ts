@@ -67,6 +67,7 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
         serveFrontend: options.serveFrontend ?? false,
         getListeningPort: () => port,
         getServerUsesHttps: options.getServerUsesHttps ?? (() => false),
+        getBindHost: options.getBindHost,
         authRateLimit: options.authRateLimit,
         registerRateLimit: options.registerRateLimit,
         gspTransport: options.gspTransport,

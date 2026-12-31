@@ -12,12 +12,6 @@ const PREFERRED_API_PORT: u16 = 13001;
 
 struct ServerProcess(Mutex<Option<Child>>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ApiPortDecision {
-    Spawn(u16),
-    ReuseExisting(u16),
-}
-
 fn node_executable() -> PathBuf {
     // Explicit escape hatch for support/debugging.
     if let Ok(path) = std::env::var("BSMS_NODE_PATH") {
@@ -124,7 +118,8 @@ fn app_dir(handle: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn port_in_use(port: u16) -> bool {
-    std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok()
+    TcpListener::bind(("127.0.0.1", port)).is_err()
+        || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 fn find_available_port() -> Result<u16, String> {
@@ -134,30 +129,33 @@ fn find_available_port() -> Result<u16, String> {
     Ok(port)
 }
 
-fn resolve_api_port_for(preferred_port: u16) -> Result<ApiPortDecision, String> {
+fn resolve_api_port_from(preferred_port: u16) -> Result<u16, String> {
     if !port_in_use(preferred_port) {
-        return Ok(ApiPortDecision::Spawn(preferred_port));
+        return Ok(preferred_port);
     }
 
-    if check_api_health(preferred_port) {
-        return Ok(ApiPortDecision::ReuseExisting(preferred_port));
-    }
-
-    find_available_port().map(ApiPortDecision::Spawn)
+    // Never adopt a server this process did not start: another program or user
+    // could be squatting on the port.
+    find_available_port()
 }
 
-fn resolve_api_port() -> Result<ApiPortDecision, String> {
-    resolve_api_port_for(PREFERRED_API_PORT)
+fn resolve_api_port() -> Result<u16, String> {
+    resolve_api_port_from(PREFERRED_API_PORT)
 }
 
-fn check_api_health(port: u16) -> bool {
+fn check_api_health(port: u16, expected_token: &str) -> bool {
     use std::io::{Read, Write};
 
-    let Ok(mut stream) = std::net::TcpStream::connect(format!("127.0.0.1:{port}")) else {
+    if expected_token.is_empty() {
+        return false;
+    }
+
+    let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
         return false;
     };
 
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let request =
         format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
@@ -166,7 +164,25 @@ fn check_api_health(port: u16) -> bool {
 
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
-    response.contains("sqlite")
+    let Some((headers, body)) = response
+        .split_once("\r\n\r\n")
+        .or_else(|| response.split_once("\n\n"))
+    else {
+        return false;
+    };
+
+    let status_line = headers.lines().next().unwrap_or("");
+    if !(status_line.starts_with("HTTP/1.1 200") || status_line.starts_with("HTTP/1.0 200")) {
+        return false;
+    }
+
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+        return false;
+    };
+
+    json.get("status").and_then(|v| v.as_str()) == Some("ok")
+        && json.get("storage").and_then(|v| v.as_str()) == Some("sqlite")
+        && json.get("instanceToken").and_then(|v| v.as_str()) == Some(expected_token)
 }
 
 const MIN_NODE_MAJOR: u32 = 18;
@@ -215,7 +231,11 @@ fn ensure_node_runtime() -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, String> {
+fn spawn_api_server(
+    handle: &tauri::AppHandle,
+    port: u16,
+    instance_token: &str,
+) -> Result<Child, String> {
     let node_exe = ensure_node_runtime()?;
     let cwd = app_dir(handle)?;
     let data_dir = handle.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -259,7 +279,9 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
         .stdin(Stdio::piped())
         .env("PATH", augmented_path())
         .env("PORT", port.to_string())
+        .env("BSMS_HOST", "127.0.0.1")
         .env("BSMS_HTTPS", "false")
+        .env("BSMS_INSTANCE_TOKEN", instance_token)
         // Selects desktop behaviour: keychain-backed secrets (with a per-install
         // key file fallback) and shutdown when stdin closes.
         .env("BSMS_DESKTOP_MANAGED", "true")
@@ -279,6 +301,7 @@ fn spawn_api_server(handle: &tauri::AppHandle, port: u16) -> Result<Child, Strin
 
 fn wait_for_api_server_with_retries(
     port: u16,
+    instance_token: &str,
     child: &mut Child,
     max_attempts: usize,
     poll_interval: Duration,
@@ -297,7 +320,7 @@ fn wait_for_api_server_with_retries(
                 ));
             }
         }
-        if check_api_health(port) {
+        if check_api_health(port, instance_token) {
             thread::sleep(Duration::from_millis(300));
             return Ok(());
         }
@@ -309,10 +332,10 @@ fn wait_for_api_server_with_retries(
     ))
 }
 
-fn wait_for_api_server(port: u16, child: &mut Child) -> Result<(), String> {
+fn wait_for_api_server(port: u16, instance_token: &str, child: &mut Child) -> Result<(), String> {
     // 120 x 500ms = 60s: first launch on Windows can spend tens of seconds in
     // antivirus scans over the bundled node_modules before Node even binds.
-    wait_for_api_server_with_retries(port, child, 120, Duration::from_millis(500))
+    wait_for_api_server_with_retries(port, instance_token, child, 120, Duration::from_millis(500))
 }
 
 fn open_main_window(handle: &tauri::AppHandle, port: u16) -> Result<(), String> {
@@ -396,20 +419,16 @@ pub fn run() {
             if !cfg!(debug_assertions) {
                 let handle = app.handle().clone();
                 let startup = (|| -> Result<u16, String> {
-                    let port = match resolve_api_port()? {
-                        ApiPortDecision::ReuseExisting(port) => port,
-                        ApiPortDecision::Spawn(port) => {
-                            let mut child = spawn_api_server(&handle, port)?;
-                            if let Err(err) = wait_for_api_server(port, &mut child) {
-                                terminate_gracefully(&mut child);
-                                return Err(err);
-                            }
-                            // Register the child so open_main_window failures and
-                            // RunEvent::Exit terminate it cleanly.
-                            app.manage(ServerProcess(Mutex::new(Some(child))));
-                            port
-                        }
-                    };
+                    let port = resolve_api_port()?;
+                    let instance_token = keychain::generate_token()?;
+                    let mut child = spawn_api_server(&handle, port, &instance_token)?;
+                    if let Err(err) = wait_for_api_server(port, &instance_token, &mut child) {
+                        terminate_gracefully(&mut child);
+                        return Err(err);
+                    }
+                    // Register the child so open_main_window failures and
+                    // RunEvent::Exit terminate it cleanly.
+                    app.manage(ServerProcess(Mutex::new(Some(child))));
                     open_main_window(&handle, port)?;
                     Ok(port)
                 })();
@@ -463,76 +482,7 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use std::time::Instant;
-
-    fn spawn_mock_http_server(
-        body: &'static str,
-    ) -> (u16, Arc<AtomicBool>, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-        listener
-            .set_nonblocking(true)
-            .expect("set listener nonblocking");
-        let port = listener.local_addr().expect("listener addr").port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-
-        let handle = thread::spawn(move || {
-            while !stop_flag.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                        let mut buf = [0u8; 512];
-                        let _ = stream.read(&mut buf);
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        );
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.flush();
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        (port, stop, handle)
-    }
-
-    #[test]
-    fn resolve_api_port_spawns_on_free_preferred_port() {
-        let free_port = find_available_port().expect("find free port");
-        let decision = resolve_api_port_for(free_port).expect("resolve free port");
-        assert_eq!(decision, ApiPortDecision::Spawn(free_port));
-    }
-
-    #[test]
-    fn resolve_api_port_reuses_healthy_saledge_server() {
-        let (port, stop, handle) = spawn_mock_http_server(r#"{"status":"ok","storage":"sqlite"}"#);
-        let decision = resolve_api_port_for(port).expect("resolve healthy port");
-        stop.store(true, Ordering::Relaxed);
-        let _ = handle.join();
-        assert_eq!(decision, ApiPortDecision::ReuseExisting(port));
-    }
-
-    #[test]
-    fn resolve_api_port_falls_back_when_occupied_by_other_service() {
-        let (port, stop, handle) = spawn_mock_http_server(r#"{"service":"other"}"#);
-        let decision = resolve_api_port_for(port).expect("resolve occupied port");
-        stop.store(true, Ordering::Relaxed);
-        let _ = handle.join();
-        match decision {
-            ApiPortDecision::Spawn(fallback_port) => assert_ne!(fallback_port, port),
-            ApiPortDecision::ReuseExisting(_) => {
-                panic!("expected Spawn on fallback port for non-SalEdge service")
-            }
-        }
-    }
 
     #[test]
     fn wait_for_api_server_detects_early_child_exit() {
@@ -549,9 +499,14 @@ mod tests {
             .expect("spawn exiting child");
 
         let start = Instant::now();
-        let err =
-            wait_for_api_server_with_retries(free_port, &mut child, 50, Duration::from_millis(50))
-                .expect_err("expected error on early child exit");
+        let err = wait_for_api_server_with_retries(
+            free_port,
+            "token",
+            &mut child,
+            50,
+            Duration::from_millis(50),
+        )
+        .expect_err("expected error on early child exit");
 
         assert!(
             start.elapsed() < Duration::from_secs(2),
@@ -616,5 +571,83 @@ mod tests {
         assert_eq!(validate_node_version("v18.0.0"), Ok(18));
         assert!(validate_node_version("v16.20.2").is_err());
         assert!(validate_node_version("invalid").is_err());
+    }
+
+    fn spawn_mock_health_server(body: String) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock health listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn resolve_api_port_skips_occupied_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind occupied listener");
+        let occupied_port = listener.local_addr().expect("local addr").port();
+
+        let resolved = resolve_api_port_from(occupied_port).expect("resolve port");
+        assert_ne!(resolved, occupied_port, "must not reuse an occupied port");
+        drop(listener);
+    }
+
+    #[test]
+    fn resolve_api_port_uses_free_preferred_port() {
+        let free_port = find_available_port().expect("find free port");
+        let resolved = resolve_api_port_from(free_port).expect("resolve port");
+        assert_eq!(resolved, free_port);
+    }
+
+    #[test]
+    fn check_api_health_accepts_matching_token() {
+        let token = "test-launch-token-123";
+        let body = format!(
+            r#"{{"status":"ok","storage":"sqlite","port":13001,"instanceToken":"{token}"}}"#
+        );
+        let (port, handle) = spawn_mock_health_server(body);
+
+        assert!(check_api_health(port, token));
+        handle.join().expect("mock server thread");
+    }
+
+    #[test]
+    fn check_api_health_rejects_mismatched_token() {
+        let body =
+            r#"{"status":"ok","storage":"sqlite","port":13001,"instanceToken":"other-token"}"#
+                .to_string();
+        let (port, handle) = spawn_mock_health_server(body);
+
+        assert!(!check_api_health(port, "expected-token"));
+        handle.join().expect("mock server thread");
+    }
+
+    #[test]
+    fn check_api_health_rejects_missing_token() {
+        let body = r#"{"status":"ok","storage":"sqlite","port":13001}"#.to_string();
+        let (port, handle) = spawn_mock_health_server(body);
+
+        assert!(!check_api_health(port, "expected-token"));
+        handle.join().expect("mock server thread");
+    }
+
+    #[test]
+    fn generate_instance_token_produces_unique_hex_tokens() {
+        let first = keychain::generate_token().expect("generate token");
+        let second = keychain::generate_token().expect("generate token");
+        assert_eq!(first.len(), 64);
+        assert_eq!(second.len(), 64);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 }

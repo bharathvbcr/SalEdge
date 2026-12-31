@@ -6,12 +6,13 @@ import https from 'https';
 import type { Server } from 'node:http';
 import { initDb, seedUsersIfEmpty, closeDb, backupDatabase, pruneExpiredSessions, scrubLegacyBackups } from './db.js';
 import { createApp } from './app.js';
+import { isLoopbackHost } from './security/urlValidation.js';
 import { initSecretStore, migrateLegacySecretsFromDb } from './services/secretStore.js';
 import { ensureSemanticLayerRunning, shutdownSemanticLayer } from './services/ai/semanticLayerProcess.js';
 import { logNetworkAccess } from './networkInfo.js';
 import { ensureLocalCerts } from './localCerts.js';
 import { findAvailablePort, parsePreferredPort, PREFERRED_API_PORT } from './portUtils.js';
-import { getDevFrontendPort, writeDevRuntime } from './devRuntime.js';
+import { getDevFrontendPort, resolveHttpsAvailable, writeDevRuntime } from './devRuntime.js';
 
 initDb();
 seedUsersIfEmpty();
@@ -31,6 +32,7 @@ const distPath = path.resolve(process.cwd(), 'dist');
 const isDevMode = process.env.BSMS_DEV === 'true';
 const isServingBuiltFrontend = !isDevMode && fs.existsSync(distPath);
 let serverUsesHttps = false;
+let bindHost = '127.0.0.1';
 let listeningPort = PREFERRED_API_PORT;
 
 const app = createApp({
@@ -38,22 +40,32 @@ const app = createApp({
     isDevMode,
     getListeningPort: () => listeningPort,
     getServerUsesHttps: () => serverUsesHttps,
+    getBindHost: () => bindHost,
 });
 
 // ---------------------------------------------------------------------------
 // Startup
 // ---------------------------------------------------------------------------
 
-async function resolveApiPort(): Promise<number> {
-    const preferred = parsePreferredPort(process.env.PORT, PREFERRED_API_PORT);
-    return findAvailablePort('0.0.0.0', preferred);
+function resolveBindHost(usesHttps: boolean): string {
+    const configured = process.env.BSMS_HOST?.trim();
+    if (configured) return configured;
+    if (process.env.BSMS_DESKTOP_MANAGED === 'true' || !usesHttps) {
+        return '127.0.0.1';
+    }
+    return '0.0.0.0';
 }
 
-function listenServer(createServer: () => Server, port: number): Promise<Server> {
+async function resolveApiPort(host: string): Promise<number> {
+    const preferred = parsePreferredPort(process.env.PORT, PREFERRED_API_PORT);
+    return findAvailablePort(host, preferred);
+}
+
+function listenServer(createServer: () => Server, port: number, host: string): Promise<Server> {
     return new Promise((resolve, reject) => {
         const server = createServer();
         server.once('error', reject);
-        server.listen(port, () => resolve(server));
+        server.listen(port, host, () => resolve(server));
     });
 }
 
@@ -114,29 +126,34 @@ async function startServer() {
         console.warn('[backup] Could not check older backups:', err instanceof Error ? err.message : err);
     }
 
-    listeningPort = await resolveApiPort();
+    const localCerts = isServingBuiltFrontend ? await ensureLocalCerts() : null;
+    serverUsesHttps = !!localCerts;
+    bindHost = resolveBindHost(serverUsesHttps);
+    listeningPort = await resolveApiPort(bindHost);
     if (!isServingBuiltFrontend) {
         writeDevRuntime({ apiPort: listeningPort, frontendPort: getDevFrontendPort() });
     }
 
-    const localCerts = isServingBuiltFrontend ? await ensureLocalCerts() : null;
-    serverUsesHttps = !!localCerts;
-    const mobileProtocol = serverUsesHttps ? 'https' : 'http';
+    const mobileProtocol = resolveHttpsAvailable({ isServingBuiltFrontend, serverUsesHttps }) ? 'https' : 'http';
     const mobilePort = isServingBuiltFrontend ? listeningPort : getDevFrontendPort(listeningPort);
+    const displayHost = isLoopbackHost(bindHost) ? bindHost : 'localhost';
 
     if (serverUsesHttps && localCerts) {
         activeServer = await listenServer(
             () => https.createServer({ key: localCerts.key, cert: localCerts.cert }, app),
             listeningPort,
+            bindHost,
         );
-        console.log(`SalEdge API server running on https://localhost:${listeningPort}`);
+        console.log(`SalEdge API server running on https://${displayHost}:${listeningPort}`);
     } else {
-        activeServer = await listenServer(() => http.createServer(app), listeningPort);
-        console.log(`SalEdge API server running on http://localhost:${listeningPort}`);
+        activeServer = await listenServer(() => http.createServer(app), listeningPort, bindHost);
+        console.log(`SalEdge API server running on http://${displayHost}:${listeningPort}`);
     }
 
     startScheduledBackupTimer();
-    logNetworkAccess(mobilePort, mobileProtocol);
+    if (isDevMode || !isLoopbackHost(bindHost)) {
+        logNetworkAccess(mobilePort, mobileProtocol);
+    }
     void ensureSemanticLayerRunning().catch(err => {
         console.warn('[semantic] startup error:', err instanceof Error ? err.message : err);
     });

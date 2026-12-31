@@ -10,12 +10,14 @@ async function makeQrDataUrl(text: string): Promise<string> {
     });
 }
 
-function describeDiscoveryFailure(reason: 'no_network' | 'api_unreachable' | 'unauthorized'): string {
+function describeDiscoveryFailure(reason: 'no_network' | 'loopback_only' | 'api_unreachable' | 'unauthorized'): string {
     switch (reason) {
         case 'unauthorized':
             return 'Session expired — sign in again, then refresh.';
         case 'api_unreachable':
             return 'Could not reach the app server. Ensure it is running, then refresh.';
+        case 'loopback_only':
+            return 'This installation only accepts connections from this computer. To pair phones, run the SalEdge server with HTTPS on your network.';
         case 'no_network':
             return 'No Wi‑Fi address found on this computer. Connect to Wi‑Fi and refresh.';
     }

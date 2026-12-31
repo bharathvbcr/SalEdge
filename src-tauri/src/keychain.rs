@@ -20,7 +20,7 @@ struct PutSecretPayload {
     value: String,
 }
 
-fn generate_token() -> Result<String, String> {
+pub fn generate_token() -> Result<String, String> {
     let mut buf = [0u8; 32];
     getrandom::getrandom(&mut buf).map_err(|e| format!("Failed to generate bridge token: {e}"))?;
     let mut hex = String::with_capacity(64);
