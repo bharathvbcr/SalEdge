@@ -209,6 +209,8 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         const created = createWarrantyClaim({
             warrantyLogId: warrantyLog.id,
             claimType,
+            status,
+            approvalOutcome,
             supplierId: supplierId || undefined,
             companyName: companyName.trim() || undefined,
             oemTicketNumber: oemTicketNumber.trim() || undefined,
@@ -235,12 +237,12 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         if (!saved) return;
 
         const result = executeCounterSwap({
-            claimId: saved.id,
+            claim: saved,
             replacementInventoryId: selectedReplacementId,
             overrideExpiry: isAdmin && overrideExpiryEnabled
                 ? {
-                      guaranteeEndDate: new Date(overrideGuaranteeEnd).toISOString(),
-                      warrantyEndDate: new Date(overrideWarrantyEnd).toISOString(),
+                      guaranteeEndDate: overrideGuaranteeEnd ? new Date(overrideGuaranteeEnd).toISOString() : warrantyLog.guaranteeEndDate,
+                      warrantyEndDate: overrideWarrantyEnd ? new Date(overrideWarrantyEnd).toISOString() : warrantyLog.warrantyEndDate,
                   }
                 : undefined,
         });
@@ -308,7 +310,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         setActiveClaim(stamped);
     };
 
-    const isSwapped = Boolean(activeClaim?.replacementSerialNumber);
+    const isSwapped = Boolean(activeClaim?.replacementSerialNumber || activeClaim?.proRata?.transactionId);
 
     return (
         <Modal

@@ -9,10 +9,12 @@ import {
     applyCounterSwapTransition,
     applyProRataSaleCompletion,
     canStartWarrantyClaim,
+    revertClaimsForDeletedTransaction,
+    revertWarrantyLogsForDeletedTransaction,
 } from '../utils/warrantyClaims.ts';
-import { getWarrantyStatus } from '../utils/warrantyLookup.ts';
+import { getExpiringSoonWarranties, getWarrantyStatus, reconcileTransactionWarrantyLogs } from '../utils/warrantyLookup.ts';
 import { buildWarrantyClaimPdfLines } from '../utils/warrantyClaimPdf.ts';
-import type { Firm, InventoryItem, WarrantyClaim, WarrantyLog } from '../types.ts';
+import type { Firm, InventoryItem, Transaction, WarrantyClaim, WarrantyLog } from '../types.ts';
 
 const baseWarrantyLog: WarrantyLog = {
     id: 'WTY-100',
@@ -363,5 +365,128 @@ describe('warranty claim PDF content', () => {
         assert.match(lines, /OEM Remarks: Cell short confirmed; credit note issued/);
         assert.match(lines, /Customer Payable: ₹7,200/);
         assert.match(lines, /CN-2026-441/);
+    });
+});
+
+describe('warranty claims across invoice edits and deletion', () => {
+    const saleTx: Transaction = {
+        id: 'TRN-100',
+        firmId: 'FIRM-1',
+        type: 'Sale',
+        status: 'Paid',
+        date: baseWarrantyLog.saleDate,
+        customerName: baseWarrantyLog.customerName,
+        customerPhone: baseWarrantyLog.customerPhone,
+        items: [{
+            id: 'INV-ORIG',
+            name: baseWarrantyLog.productName,
+            quantity: 1,
+            price: 12000,
+            serialNumbers: baseWarrantyLog.serialNumber,
+            guaranteePeriodMonths: 24,
+            warrantyPeriodMonths: 24,
+        }],
+        subtotal: 12000,
+        gstAmount: 0,
+        total: 12000,
+        payments: [{ method: 'Cash', amount: 12000 }],
+    } as unknown as Transaction;
+    const claim: WarrantyClaim = {
+        id: 'RMA-1',
+        createdAt: '2025-06-01T10:00:00.000Z',
+        updatedAt: '2025-06-01T10:00:00.000Z',
+        status: 'Open',
+        claimType: 'Pro-Rata',
+        warrantyLogId: baseWarrantyLog.id,
+        originalSerialNumber: baseWarrantyLog.serialNumber,
+        productName: baseWarrantyLog.productName,
+        customerName: baseWarrantyLog.customerName,
+        customerPhone: baseWarrantyLog.customerPhone,
+        proRata: { elapsedMonths: 30, totalMonths: 48, basisPrice: 12000, discountPercent: 40, customerPayable: 7200, mode: 'slab' },
+    };
+    const swap = applyCounterSwapTransition({
+        claim: { ...claim, claimType: 'Free Replacement', proRata: undefined },
+        replacementInventoryId: 'INV-REP-1',
+        inventory: baseInventory,
+        warrantyLogs: [baseWarrantyLog],
+        getProductName: () => 'Exide Xpress 150Ah',
+        userRole: 'staff',
+    });
+    const complete = (logs: WarrantyLog[]) => applyProRataSaleCompletion({
+        claim,
+        transactionId: 'TRN-PR',
+        replacementInventoryId: 'INV-REP-1',
+        replacementSerialNumber: 'EXD-NEW-777',
+        warrantyLogs: logs,
+        userRole: 'staff',
+    });
+
+    it('keeps replaced state and the swapped unit when the original invoice is edited', () => {
+        assert.ok(swap.ok);
+        const logs = reconcileTransactionWarrantyLogs(swap.updatedWarrantyLogs, { ...saleTx, customerName: 'Ramesh K' });
+        assert.equal(logs.length, 2);
+        const original = logs.find(l => l.id === baseWarrantyLog.id);
+        assert.equal(original?.customerName, 'Ramesh K');
+        assert.equal(original?.claimStatus, 'Replaced');
+        assert.equal(original?.replacedBySerialNumber, 'EXD-NEW-777');
+        assert.equal(logs.find(l => l.parentWarrantyLogId)?.serialNumber, 'EXD-NEW-777');
+    });
+
+    it('drops the swapped unit once the unit it replaced leaves the invoice', () => {
+        assert.ok(swap.ok);
+        assert.deepEqual(reconcileTransactionWarrantyLogs(swap.updatedWarrantyLogs, { ...saleTx, items: [] }), []);
+    });
+
+    it('does not restart carried-over cover when the pro-rata invoice is edited', () => {
+        const { updatedWarrantyLogs } = complete([baseWarrantyLog]);
+        const prTx = {
+            ...saleTx,
+            id: 'TRN-PR',
+            date: '2026-07-15T10:00:00.000Z',
+            items: [{ ...saleTx.items[0], id: 'INV-REP-1', serialNumbers: 'EXD-NEW-777' }],
+        };
+        for (const items of [prTx.items, [{ ...prTx.items[0], guaranteePeriodMonths: 0, warrantyPeriodMonths: 0 }]]) {
+            const carried = reconcileTransactionWarrantyLogs(updatedWarrantyLogs, { ...prTx, items })
+                .filter(l => l.serialNumber === 'EXD-NEW-777');
+            assert.equal(carried.length, 1);
+            assert.equal(carried[0].warrantyEndDate, baseWarrantyLog.warrantyEndDate);
+            assert.equal(carried[0].parentWarrantyLogId, baseWarrantyLog.id);
+        }
+    });
+
+    it('is repeatable and refuses a counter swap on a claim that was already billed', () => {
+        assert.deepEqual(complete([baseWarrantyLog]).updatedWarrantyLogs, complete([baseWarrantyLog]).updatedWarrantyLogs);
+        const billed = complete([baseWarrantyLog]).updatedClaim;
+        const second = applyCounterSwapTransition({
+            claim: billed,
+            replacementInventoryId: 'INV-REP-1',
+            inventory: baseInventory,
+            warrantyLogs: [baseWarrantyLog],
+            getProductName: () => 'X',
+            userRole: 'staff',
+        });
+        assert.equal(second.ok, false);
+    });
+
+    it('restores cover and reopens the claim when the pro-rata invoice is deleted', () => {
+        const done = complete([baseWarrantyLog]);
+        const logs = revertWarrantyLogsForDeletedTransaction(done.updatedWarrantyLogs, [done.updatedClaim], 'TRN-PR');
+        assert.equal(logs.length, 1);
+        assert.equal(logs[0].claimStatus, 'Active');
+        assert.equal(logs[0].replacedBySerialNumber, undefined);
+        const [reopened] = revertClaimsForDeletedTransaction([done.updatedClaim], 'TRN-PR', '2026-08-01T00:00:00.000Z');
+        assert.equal(reopened.status, 'Open');
+        assert.equal(reopened.proRata?.transactionId, undefined);
+        assert.equal(reopened.replacementSerialNumber, undefined);
+    });
+
+    it('omits replaced units from expiry reminders and honours the whole expiry day', () => {
+        const now = new Date('2028-01-10T10:00:00.000Z');
+        assert.equal(getExpiringSoonWarranties([baseWarrantyLog], now).length, 1);
+        assert.equal(getExpiringSoonWarranties([{ ...baseWarrantyLog, claimStatus: 'Replaced' }], now).length, 0);
+        const lastDay = new Date(baseWarrantyLog.guaranteeEndDate);
+        lastDay.setHours(23, 0, 0, 0);
+        const quote = calculateProRataQuote({ warrantyLog: baseWarrantyLog, basisPrice: 12000, mode: 'slab', asOfDate: lastDay });
+        assert.equal(quote.customerPayable, 0);
     });
 });

@@ -106,6 +106,7 @@ export function getExpiringSoonWarranties(
 ): WarrantyLog[] {
     const expiring = logs
         .filter(log => {
+            if (log.claimStatus === 'Replaced' || log.claimStatus === 'Voided' || log.replacedBySerialNumber) return false;
             const daysRemaining = calendarDaysUntil(new Date(log.warrantyEndDate), now);
             return daysRemaining >= 0 && daysRemaining <= maxDays;
         })
@@ -169,7 +170,7 @@ export function reconcileTransactionWarrantyLogs(
     });
 
     const usedExisting = new Set<number>();
-    const matchedIds: Array<string | undefined> = new Array(desiredEntries.length);
+    const matched: Array<WarrantyLog | undefined> = new Array(desiredEntries.length);
 
     // Pass 1: exact match on (inventoryId, normalized serialNumber)
     desiredEntries.forEach((desired, idx) => {
@@ -181,13 +182,13 @@ export function reconcileTransactionWarrantyLogs(
         );
         if (matchIdx !== -1) {
             usedExisting.add(matchIdx);
-            matchedIds[idx] = existingForTx[matchIdx].id;
+            matched[idx] = existingForTx[matchIdx];
         }
     });
 
     // Pass 2: fallback match on normalized serialNumber within the same transaction
     desiredEntries.forEach((desired, idx) => {
-        if (matchedIds[idx]) return;
+        if (matched[idx]) return;
         const normSerial = desired.serialNumber.trim().toLowerCase();
         const matchIdx = existingForTx.findIndex((existing, eIdx) =>
             !usedExisting.has(eIdx) &&
@@ -195,16 +196,49 @@ export function reconcileTransactionWarrantyLogs(
         );
         if (matchIdx !== -1) {
             usedExisting.add(matchIdx);
-            matchedIds[idx] = existingForTx[matchIdx].id;
+            matched[idx] = existingForTx[matchIdx];
         }
     });
 
     // Pass 3: materialize reconciled logs, minting new IDs only for unmatched serials
     let mintedIndex = 0;
-    const reconciledForTx: WarrantyLog[] = desiredEntries.map((desired, idx) => ({
-        ...desired,
-        id: matchedIds[idx] ?? idFactory(mintedIndex++),
-    }));
+    const reconciledForTx: WarrantyLog[] = desiredEntries.map((desired, idx) => {
+        const existing = matched[idx];
+        if (!existing) return { ...desired, id: idFactory(mintedIndex++) };
+        const claimFields: Partial<WarrantyLog> = {};
+        if (existing.claimStatus !== undefined) claimFields.claimStatus = existing.claimStatus;
+        if (existing.activeClaimId !== undefined) claimFields.activeClaimId = existing.activeClaimId;
+        if (existing.replacedBySerialNumber !== undefined) claimFields.replacedBySerialNumber = existing.replacedBySerialNumber;
+        if (existing.parentWarrantyLogId !== undefined) {
+            // Claim replacement: cover carried over from the failed unit must not
+            // restart from the replacement invoice's date.
+            claimFields.parentWarrantyLogId = existing.parentWarrantyLogId;
+            claimFields.guaranteePeriodMonths = existing.guaranteePeriodMonths;
+            claimFields.guaranteeEndDate = existing.guaranteeEndDate;
+            claimFields.warrantyPeriodMonths = existing.warrantyPeriodMonths;
+            claimFields.warrantyEndDate = existing.warrantyEndDate;
+        }
+        return { ...desired, ...claimFields, id: existing.id };
+    });
+
+    // Replacement logs issued by a claim have no matching line of their own:
+    // keep them while the unit they replaced, or their serial, is still on the invoice.
+    const invoiceSerials = new Set(
+        transaction.items.flatMap(item => (item.serialNumbers || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean))
+    );
+    const keptIds = new Set(reconciledForTx.map(log => log.id));
+    let candidates = existingForTx.filter((log, idx) => !usedExisting.has(idx) && log.parentWarrantyLogId);
+    for (let progressed = true; progressed;) {
+        progressed = false;
+        candidates = candidates.filter(log => {
+            const keep = keptIds.has(log.parentWarrantyLogId!) || invoiceSerials.has(log.serialNumber.trim().toLowerCase());
+            if (!keep) return true;
+            keptIds.add(log.id);
+            reconciledForTx.push(log);
+            progressed = true;
+            return false;
+        });
+    }
 
     return [...otherLogs, ...reconciledForTx];
 }

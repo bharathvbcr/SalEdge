@@ -120,7 +120,15 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
             const status = getWarrantyStatus(w);
             const guaranteeEnd = new Date(w.guaranteeEndDate);
             const warrantyEnd = new Date(w.warrantyEndDate);
-            if (status.phase === 'guarantee') {
+            if (status.phase === 'replaced' || w.claimStatus === 'Voided') {
+                setWarrantyAlert({
+                    phase: status.phase,
+                    className: status.className,
+                    message: status.phase === 'replaced'
+                        ? `⚠️ Already replaced under warranty${w.replacedBySerialNumber ? ` by SN ${w.replacedBySerialNumber}` : ''}`
+                        : '❌ Warranty Voided',
+                });
+            } else if (status.phase === 'guarantee') {
                 setWarrantyAlert({
                     phase: status.phase,
                     className: status.className,
@@ -180,10 +188,12 @@ export const AddServiceJobModal: React.FC<AddServiceJobModalProps> = ({ onClose,
         } = formData;
 
         const trimmedCompany = warrantyCompany.trim();
+        const linkedLog = warrantyLogs.find(w => w.id === warrantyLogId);
         const warrantyClaim: ServiceJob['warrantyClaim'] = isWarrantyClaim
             ? {
                 isClaim: true,
                 ...(warrantyLogId ? { warrantyLogId } : {}),
+                ...(linkedLog?.claimStatus === 'Active' && linkedLog.activeClaimId ? { claimId: linkedLog.activeClaimId } : {}),
                 ...(trimmedCompany ? { companyName: trimmedCompany } : {}),
             }
             : undefined;

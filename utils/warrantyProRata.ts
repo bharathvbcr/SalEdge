@@ -1,4 +1,5 @@
 import { WarrantyLog, WarrantyProRataDetails } from '../types.ts';
+import { isOnOrBeforeDay } from './warrantyDates.ts';
 
 export interface ProRataSlab {
     /** Inclusive maximum elapsed month for this slab (e.g. 24 means up to 24 months). */
@@ -132,8 +133,9 @@ export function calculateProRataQuote(input: ProRataCalculationInput): ProRataCa
     const guaranteeEnd = new Date(warrantyLog.guaranteeEndDate);
     const warrantyEnd = new Date(warrantyLog.warrantyEndDate);
 
-    const isWithinGuarantee = now.getTime() <= guaranteeEnd.getTime();
-    const isWithinProRata = !isWithinGuarantee && now.getTime() <= warrantyEnd.getTime();
+    // Calendar days, matching getWarrantyStatus: cover holds through the expiry day.
+    const isWithinGuarantee = isOnOrBeforeDay(now, guaranteeEnd);
+    const isWithinProRata = !isWithinGuarantee && isOnOrBeforeDay(now, warrantyEnd);
     const isExpired = !isWithinGuarantee && !isWithinProRata;
 
     const rules = customRules && customRules.length > 0 ? customRules : DEFAULT_PRO_RATA_RULES;

@@ -110,7 +110,10 @@ export function applyCounterSwapTransition(params: CounterSwapParams): CounterSw
     } = params;
 
     // Idempotency guard: if this claim already completed a swap, do not deduct stock again.
-    if (claim.replacementWarrantyLogId && claim.replacementSerialNumber) {
+    if (claim.proRata?.transactionId) {
+        return { ok: false, error: `Claim ${claim.id} was already billed on invoice ${claim.proRata.transactionId}.` };
+    }
+    if (claim.replacementSerialNumber) {
         const existingCarriedLog = warrantyLogs.find(w => w.id === claim.replacementWarrantyLogId);
         return {
             ok: true,
@@ -295,7 +298,8 @@ export function applyProRataSaleCompletion(params: ProRataSaleCompletionParams):
     // If the POS sale didn't auto-create a warranty log for the replacement serial, create one now.
     if (originalLog && normalizedReplacementSerial && !replacementWarrantyLogId) {
         const carriedLog: WarrantyLog = {
-            id: `WTY-PRORATA-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            // Deterministic so re-running the transition cannot mint a second record.
+            id: `WTY-PRORATA-${claim.id}-${transactionId}`,
             transactionId,
             inventoryId: replacementInventoryId || originalLog.inventoryId,
             productName: claim.productName,
@@ -330,4 +334,41 @@ export function applyProRataSaleCompletion(params: ProRataSaleCompletionParams):
     };
 
     return { updatedClaim, updatedWarrantyLogs };
+}
+
+/** Reopen claims billed on a pro-rata invoice that is being deleted. */
+export function revertClaimsForDeletedTransaction(claims: WarrantyClaim[], transactionId: string, nowIso: string): WarrantyClaim[] {
+    return claims.map(claim => claim.proRata?.transactionId === transactionId
+        ? {
+              ...claim,
+              status: claim.status === 'Swapped' ? 'Open' as const : claim.status,
+              updatedAt: nowIso,
+              replacementInventoryId: undefined,
+              replacementSerialNumber: undefined,
+              replacementWarrantyLogId: undefined,
+              proRata: { ...claim.proRata, transactionId: undefined },
+          }
+        : claim);
+}
+
+/** Drop the deleted invoice's warranty records and restore cover on any unit it had replaced. */
+export function revertWarrantyLogsForDeletedTransaction(
+    logs: WarrantyLog[],
+    claims: WarrantyClaim[],
+    transactionId: string
+): WarrantyLog[] {
+    const billedClaims = claims.filter(claim => claim.proRata?.transactionId === transactionId);
+    return logs
+        .filter(log => log.transactionId !== transactionId)
+        .map(log => {
+            const claim = billedClaims.find(c => c.warrantyLogId === log.id);
+            if (!claim) return log;
+            const stillOpen = claim.status !== 'Closed' && claim.status !== 'OEM Rejected';
+            return {
+                ...log,
+                claimStatus: stillOpen ? 'Active' as const : 'None' as const,
+                activeClaimId: stillOpen ? claim.id : undefined,
+                replacedBySerialNumber: undefined,
+            };
+        });
 }

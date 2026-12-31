@@ -3,7 +3,7 @@
 import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { api } from '../utils/api.ts';
-import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimType, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill } from '../types.ts';
+import { InventoryItem, ServiceJob, Transaction, ServiceJobStatus, WarrantyLog, WarrantyClaim, WarrantyClaimStatus, WarrantyClaimType, OemApprovalOutcome, WarrantyProRataDetails, Expense, InventoryLog, ScrapItem, Purchase, PurchaseItem, PaymentVoucher, PaymentMethod, StockTakeAdjustment, AuditLog, UserRole, PurchaseInvoiceUpload, DailyClose, MonthlyClose, YearlyClose, StandbyBattery, StandbyBatteryStatus, StandbyBatteryCondition, StandbyLoanerAssignment, HeldBill } from '../types.ts';
 import { INITIAL_INVENTORY, INITIAL_SERVICE_JOBS, INITIAL_TRANSACTIONS, INITIAL_EXPENSES } from '../constants.ts';
 import { hasLegacyNegativeReturns, normalizeLegacyReturnSigns } from '../utils/canonicalReturns.ts';
 import { backfillTransactionsTaxLines, needsTaxLineBackfill } from '../utils/gstBackfill.ts';
@@ -21,7 +21,7 @@ import {
     getAvailableStandbyBatteries,
     isStandbySerialDuplicate,
 } from '../utils/standbyPool.ts';
-import { canStartWarrantyClaim, applyCounterSwapTransition, applyProRataSaleCompletion } from '../utils/warrantyClaims.ts';
+import { canStartWarrantyClaim, applyCounterSwapTransition, applyProRataSaleCompletion, revertClaimsForDeletedTransaction, revertWarrantyLogsForDeletedTransaction } from '../utils/warrantyClaims.ts';
 import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
 import { applyTransactionInventoryDelta, applyUpdatedTransactionInventoryDelta, buildBuybackScrapItems } from '../utils/quotationLifecycle.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
@@ -93,6 +93,8 @@ interface AppDataContextType {
     createWarrantyClaim: (input: {
         warrantyLogId: string;
         claimType: WarrantyClaimType;
+        status?: WarrantyClaimStatus;
+        approvalOutcome?: OemApprovalOutcome;
         supplierId?: string;
         companyName?: string;
         oemTicketNumber?: string;
@@ -104,8 +106,9 @@ interface AppDataContextType {
         notes?: string;
     }) => { ok: true; claim: WarrantyClaim } | { ok: false; error: string; existingClaimId?: string };
     updateWarrantyClaim: (updatedClaim: WarrantyClaim) => void;
+    /** Takes the claim itself: callers swap right after saving it, before state has settled. */
     executeCounterSwap: (params: {
-        claimId: string;
+        claim: WarrantyClaim;
         replacementInventoryId: string;
         overrideExpiry?: { guaranteeEndDate: string; warrantyEndDate: string };
     }) => { ok: true; idempotent: boolean; claim: WarrantyClaim } | { ok: false; error: string };
@@ -1026,7 +1029,11 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (!skipConfirm) return false;
 
         reverseTransactionStock(transaction);
-        setWarrantyLogs(prev => prev.filter(log => log.transactionId !== transactionId));
+        setWarrantyLogs(prev => revertWarrantyLogsForDeletedTransaction(prev, warrantyClaims, transactionId));
+        if (warrantyClaims.some(c => c.proRata?.transactionId === transactionId)) {
+            const nowIso = new Date().toISOString();
+            setWarrantyClaims(prev => revertClaimsForDeletedTransaction(prev, transactionId, nowIso));
+        }
         setTransactions(prev => prev.filter(t => t.id !== transactionId));
 
         addAuditLog({
@@ -1040,7 +1047,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         addToast('Transaction deleted.', 'warning');
         return true;
-    }, [transactions, setWarrantyLogs, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
+    }, [transactions, warrantyClaims, setWarrantyLogs, setWarrantyClaims, setTransactions, reverseTransactionStock, addAuditLog, addToast]);
 
     const updateTransactionCompliance = useCallback((transactionId: string, updates: Partial<Transaction>) => {
         setTransactions(prev => prev.map(t =>
@@ -1295,6 +1302,8 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     const createWarrantyClaim = useCallback((input: {
         warrantyLogId: string;
         claimType: WarrantyClaimType;
+        status?: WarrantyClaimStatus;
+        approvalOutcome?: OemApprovalOutcome;
         supplierId?: string;
         companyName?: string;
         oemTicketNumber?: string;
@@ -1322,7 +1331,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             id: `RMA-${Date.now()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
             createdAt: now,
             updatedAt: now,
-            status: input.sentDate ? 'Dispatched to OEM' : (input.linkedServiceJobId ? 'Testing' : 'Open'),
+            status: input.status && input.status !== 'Open' ? input.status : input.sentDate ? 'Dispatched to OEM' : (input.linkedServiceJobId ? 'Testing' : 'Open'),
             claimType: input.claimType,
             warrantyLogId: log.id,
             originalSerialNumber: log.serialNumber,
@@ -1340,7 +1349,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             oemTicketNumber: input.oemTicketNumber,
             sentDate: input.sentDate,
             receivedDate: input.receivedDate,
-            approvalOutcome: 'Pending',
+            approvalOutcome: input.approvalOutcome ?? 'Pending',
             oemRemarks: input.oemRemarks,
             proRata: input.proRata,
             notes: input.notes,
@@ -1422,15 +1431,12 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [setWarrantyClaims, setWarrantyLogs, setServiceJobs, addToast]);
 
     const executeCounterSwap = useCallback((params: {
-        claimId: string;
+        claim: WarrantyClaim;
         replacementInventoryId: string;
         overrideExpiry?: { guaranteeEndDate: string; warrantyEndDate: string };
     }): { ok: true; idempotent: boolean; claim: WarrantyClaim } | { ok: false; error: string } => {
-        const claim = warrantyClaims.find(c => c.id === params.claimId);
-        if (!claim) {
-            addToast('Warranty claim not found.', 'error');
-            return { ok: false, error: 'Warranty claim not found.' };
-        }
+        const stored = warrantyClaims.find(c => c.id === params.claim.id);
+        const claim = stored?.replacementSerialNumber || stored?.proRata?.transactionId ? stored : params.claim;
         const role: UserRole = userRole ?? 'staff';
         const result = applyCounterSwapTransition({
             claim,
@@ -1500,25 +1506,29 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }): boolean => {
         const claim = warrantyClaims.find(c => c.id === params.claimId);
         if (!claim) return false;
+        if (claim.replacementSerialNumber || (claim.proRata?.transactionId && claim.proRata.transactionId !== params.transactionId)) {
+            addToast(`Claim ${claim.id} was already completed; invoice ${params.transactionId} was not linked to it.`, 'error');
+            return false;
+        }
 
-        const role: UserRole = userRole ?? 'staff';
-        setWarrantyLogs(prevLogs => {
-            const { updatedClaim, updatedWarrantyLogs } = applyProRataSaleCompletion({
-                claim,
-                transactionId: params.transactionId,
-                replacementInventoryId: params.replacementInventoryId,
-                replacementSerialNumber: params.replacementSerialNumber,
-                warrantyLogs: prevLogs,
-                userRole: role,
-                overrideExpiry: params.overrideExpiry,
-            });
-            setWarrantyClaims(prevClaims => prevClaims.map(c => (c.id === updatedClaim.id ? updatedClaim : c)));
-            return updatedWarrantyLogs;
+        const complete = (logs: WarrantyLog[]) => applyProRataSaleCompletion({
+            claim,
+            transactionId: params.transactionId,
+            replacementInventoryId: params.replacementInventoryId,
+            replacementSerialNumber: params.replacementSerialNumber,
+            warrantyLogs: logs,
+            userRole: userRole ?? 'staff',
+            overrideExpiry: params.overrideExpiry,
         });
+        // The invoice's own warranty record is still queued, so its id is unknown
+        // here; it links back through parentWarrantyLogId instead.
+        const updatedClaim: WarrantyClaim = { ...complete(warrantyLogs).updatedClaim, replacementWarrantyLogId: undefined };
+        setWarrantyLogs(prevLogs => complete(prevLogs).updatedWarrantyLogs);
+        setWarrantyClaims(prev => prev.map(c => (c.id === updatedClaim.id ? updatedClaim : c)));
 
         addToast(`Pro-rata claim ${claim.id} linked to invoice ${params.transactionId}.`, 'success');
         return true;
-    }, [warrantyClaims, userRole, setWarrantyLogs, setWarrantyClaims, addToast]);
+    }, [warrantyClaims, warrantyLogs, userRole, setWarrantyLogs, setWarrantyClaims, addToast]);
 
     const reconcileOemReplacementStock = useCallback((params: {
         claimId: string;

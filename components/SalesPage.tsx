@@ -201,7 +201,10 @@ export const SalesPage: React.FC = () => {
     const handleAddSale = (saleData: Omit<Transaction, 'id'>, proRataContext?: ProRataSalePrefill | null) => {
         const created = addTransaction(saleData);
         if (proRataContext?.claimId && saleData.status !== 'Quotation' && saleData.type !== 'Return') {
-            const replacementLine = created.items.find(i => !i.isCustom && !i.isBuyback);
+            const stockLines = created.items.filter(i => !i.isCustom && !i.isBuyback);
+            const replacementLine = stockLines.find(i => i.id === proRataContext.replacementInventoryId)
+                ?? stockLines.find(i => i.serialNumbers?.trim())
+                ?? stockLines[0];
             const firstSerial = replacementLine?.serialNumbers?.split(',').map(s => s.trim()).filter(Boolean)[0];
             completeProRataClaimSale({
                 claimId: proRataContext.claimId,

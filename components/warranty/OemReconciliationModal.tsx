@@ -51,7 +51,7 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
     const [creditMethod, setCreditMethod] = useState<PaymentVoucher['method']>('Bank Transfer');
 
     const handleSubmit = () => {
-        const isoReceived = new Date(receivedDate).toISOString();
+        const isoReceived = (receivedDate ? new Date(receivedDate) : new Date()).toISOString();
         if (tab === 'stock') {
             const res = reconcileOemReplacementStock({
                 claimId: claim.id,
