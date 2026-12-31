@@ -1,5 +1,6 @@
 import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.js';
-import { DEFAULT_BATTERY_HSN, calculateGSTSplit, roundPaise } from '../indianGST.js';
+import { roundPaise } from '../indianGST.js';
+import { resolveTransactionTaxLines } from './gstBackfill.js';
 import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.js';
 
 export type AgingBucket = {
@@ -107,6 +108,8 @@ export function computePayablesAging(purchases: Purchase[], suppliers: { id: str
 export type HsnSummaryRow = {
     hsn: string;
     description: string;
+    uqc?: string;
+    rate?: number;
     qty: number;
     taxableValue: number;
     cgst: number;
@@ -120,45 +123,48 @@ export function computeHsnSummary(
     productTypes: ProductType[],
     defaultGstRate: number
 ): HsnSummaryRow[] {
-    const hsnMap: Record<string, HsnSummaryRow> = {};
+    const hsnMap: Record<string, HsnSummaryRow & { _fromBuyback?: boolean }> = {};
 
     transactions
-        .filter(t => isFinalizedSaleTransaction(t) && t.type !== 'Return')
+        .filter(t => isFinalizedSaleTransaction(t) && t.taxRegime !== 'Composition')
         .forEach(t => {
-            t.items.forEach(item => {
-                if (item.isBuyback) return;
+            const direction = t.type === 'Return' ? -1 : 1;
+            const { lines } = resolveTransactionTaxLines(t, productTypes, defaultGstRate);
 
-                const productType = productTypes.find(pt => `${pt.brandName} ${pt.name}` === item.name);
-                const hsn = item.hsnCode || productType?.hsnCode || DEFAULT_BATTERY_HSN;
-                const gstRate = item.gstRate ?? defaultGstRate;
-
-                if (!hsnMap[hsn]) {
-                    hsnMap[hsn] = { hsn, description: item.name, qty: 0, taxableValue: 0, cgst: 0, sgst: 0, igst: 0, totalValue: 0 };
+            lines.forEach(line => {
+                const key = `${line.hsnCode}|${line.gstRate}`;
+                if (!hsnMap[key]) {
+                    hsnMap[key] = {
+                        hsn: line.hsnCode,
+                        description: line.description,
+                        uqc: 'NOS',
+                        rate: line.gstRate,
+                        qty: 0,
+                        taxableValue: 0,
+                        cgst: 0,
+                        sgst: 0,
+                        igst: 0,
+                        totalValue: 0,
+                        _fromBuyback: line.isBuyback,
+                    };
+                } else if (hsnMap[key]._fromBuyback && !line.isBuyback) {
+                    hsnMap[key].description = line.description;
+                    hsnMap[key]._fromBuyback = false;
                 }
 
-                const itemGross = item.price * item.quantity;
-                const itemDiscount = item.discount
-                    ? (item.discount.type === 'percentage' ? itemGross * (item.discount.value / 100) : item.discount.value * item.quantity)
-                    : 0;
-                const itemNet = itemGross - itemDiscount;
-                const taxableNet = t.priceIncludesTax
-                    ? itemNet / (1 + gstRate / 100)
-                    : itemNet;
-                const split = calculateGSTSplit(taxableNet, gstRate, !!t.isInterstate);
-                const cgst = item.cgstAmount ?? split.cgst;
-                const sgst = item.sgstAmount ?? split.sgst;
-                const igst = item.igstAmount ?? split.igst;
-
-                hsnMap[hsn].qty += item.quantity;
-                hsnMap[hsn].taxableValue += taxableNet;
-                hsnMap[hsn].cgst += cgst;
-                hsnMap[hsn].sgst += sgst;
-                hsnMap[hsn].igst += igst;
-                hsnMap[hsn].totalValue += t.priceIncludesTax ? itemNet : itemNet + cgst + sgst + igst;
+                hsnMap[key].qty += direction * line.qty;
+                hsnMap[key].taxableValue = roundPaise(hsnMap[key].taxableValue + direction * line.taxableValue);
+                hsnMap[key].cgst = roundPaise(hsnMap[key].cgst + direction * line.cgstAmount);
+                hsnMap[key].sgst = roundPaise(hsnMap[key].sgst + direction * line.sgstAmount);
+                hsnMap[key].igst = roundPaise(hsnMap[key].igst + direction * line.igstAmount);
+                hsnMap[key].totalValue = roundPaise(hsnMap[key].totalValue + direction * line.lineTotal);
             });
         });
 
-    return Object.values(hsnMap).sort((a, b) => b.taxableValue - a.taxableValue);
+    return Object.values(hsnMap)
+        .filter(r => r.qty !== 0 || r.taxableValue !== 0 || r.cgst !== 0 || r.sgst !== 0 || r.igst !== 0 || r.totalValue !== 0)
+        .map(({ _fromBuyback: _, ...row }) => row)
+        .sort((a, b) => b.taxableValue - a.taxableValue);
 }
 
 export type ProfitLossStatement = {
