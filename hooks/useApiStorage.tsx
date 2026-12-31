@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, Dispatch, SetStateAction, useCallback } from 'react';
-import { api, ApiError } from '../utils/api.ts';
+import { api, ApiError, getActiveWorkspaceId, notifyWorkspaceChanged } from '../utils/api.ts';
+import type { WorkspaceId } from '../types.ts';
 
 type ConflictHandler = (message: string) => void;
 type SaveErrorHandler = (message: string, key: string) => void;
@@ -59,6 +60,7 @@ interface SyncMessage {
     key: string;
     version: number;
     tabId: string;
+    workspace: WorkspaceId;
 }
 
 const tabId = Math.random().toString(36).slice(2);
@@ -86,6 +88,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     const skipNextSave = useRef(true);
     const suppressNextSave = useRef(false);
     const versionRef = useRef<number | undefined>(undefined);
+    const workspaceRef = useRef<WorkspaceId>(getActiveWorkspaceId());
 
     // One in-flight/queued write at a time; retries replace the queue.
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -114,6 +117,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         globalConflictHandler?.('Another user saved changes. Reloading latest data…');
         try {
             const fresh = await api.refetchData<T>(key);
+            if (fresh?.workspace && fresh.workspace !== workspaceRef.current) {
+                notifyWorkspaceChanged();
+                return;
+            }
             if (fresh) adoptServerValue(fresh.data, fresh.version);
         } catch { /* ignore */ }
     }, [key, adoptServerValue]);
@@ -121,14 +128,20 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
     const attemptSave = useCallback((value: T): Promise<boolean> => {
         if (!isReady.current) return Promise.resolve(false);
         writingRef.current = true;
-        return api.putData(key, value, versionRef.current)
+        const targetWorkspace = workspaceRef.current;
+        return api.putData(key, value, versionRef.current, targetWorkspace)
             .then(result => {
                 writingRef.current = false;
                 versionRef.current = result.version;
                 markHydrationRecovered(key);
 
                 const channel = getSyncChannel();
-                channel?.postMessage({ key, version: result.version, tabId } satisfies SyncMessage);
+                channel?.postMessage({
+                    key,
+                    version: result.version,
+                    tabId,
+                    workspace: targetWorkspace,
+                } satisfies SyncMessage);
 
                 if (hasFailedSaveRef.current) {
                     hasFailedSaveRef.current = false;
@@ -138,6 +151,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             })
             .catch(err => {
                 writingRef.current = false;
+                if (err instanceof ApiError && err.code === 'workspace_mismatch') {
+                    globalConflictHandler?.(err.message);
+                    return true; // the workspace provider remounts the app
+                }
                 if (err instanceof ApiError && err.status === 409) {
                     void handleConflict();
                     return true; // conflict resolved via reload; stop retrying
@@ -198,11 +215,13 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             .then(envelope => {
                 if (cancelled) return;
                 if (envelope) {
+                    workspaceRef.current = envelope.workspace;
                     versionRef.current = envelope.version;
                     // Direct set (not adoptServerValue): this IS the initial load,
                     // consumed by skipNextSave below.
                     setStoredValue(envelope.data);
                 } else {
+                    workspaceRef.current = getActiveWorkspaceId();
                     versionRef.current = 0;
                     skipNextSave.current = false;
                 }
@@ -249,6 +268,10 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
         if ((!isReady.current && !hydrationFailedRef.current) || writingRef.current || saveTimerRef.current || retryTimerRef.current) return;
         try {
             const fresh = await api.refetchData<T>(key);
+            if (fresh?.workspace && fresh.workspace !== workspaceRef.current) {
+                notifyWorkspaceChanged();
+                return;
+            }
             if (fresh) {
                 if (!isReady.current || versionRef.current === undefined || fresh.version > versionRef.current) {
                     adoptServerValue(fresh.data, fresh.version);
@@ -276,6 +299,7 @@ function useApiStorage<T>(key: string, initialValue: T): [T, Dispatch<SetStateAc
             const onMessage = (event: MessageEvent<SyncMessage>) => {
                 const msg = event.data as SyncMessage;
                 if (!msg || msg.key !== key || msg.tabId === tabId) return;
+                if (msg.workspace !== workspaceRef.current) return;
                 if (versionRef.current === undefined || msg.version > versionRef.current) {
                     void refreshIfStale();
                 }

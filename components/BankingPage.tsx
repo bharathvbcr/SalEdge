@@ -141,13 +141,34 @@ export const BankingPage: React.FC = () => {
                             )) : sortedVouchers.length === 0 ? (
                                 <tr>
                                     <td colSpan={7} className="p-0">
-                                        <EmptyState icon={<IconBuildingBank />} title="No Vouchers Recorded" message="Use Receive/Make Payment buttons to record ledger transactions." />
+                                        <EmptyState
+                                            icon={<IconBuildingBank />}
+                                            title="No Vouchers Recorded"
+                                            message="Record customer receipts or supplier payments to keep cash and bank ledgers up to date."
+                                            action={{
+                                                label: 'Receive Money',
+                                                onClick: () => { setVoucherPrefill(null); setVoucherType('Receipt'); },
+                                            }}
+                                            secondaryAction={{
+                                                label: 'Make Payment',
+                                                onClick: () => { setVoucherPrefill(null); setVoucherType('Payment'); },
+                                            }}
+                                        />
                                     </td>
                                 </tr>
                             ) : (
                                 <tr>
                                     <td colSpan={7} className="p-0">
-                                        <EmptyState compact icon={<IconBuildingBank />} title="No matching vouchers" message="Try a different search term." />
+                                        <EmptyState
+                                            compact
+                                            icon={<IconBuildingBank />}
+                                            title="No matching vouchers"
+                                            message="Try a different search term."
+                                            action={{
+                                                label: 'Clear Search',
+                                                onClick: () => setSearchQuery(''),
+                                            }}
+                                        />
                                     </td>
                                 </tr>
                             )}

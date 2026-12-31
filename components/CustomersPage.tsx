@@ -8,6 +8,7 @@ import { PaginationBar } from './PaginationBar.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { IconCustomers } from './icons.tsx';
+import { requestOpenServiceJob } from '../utils/pageActions.ts';
 
 // A simple card for displaying customer info
 const CustomerCard: React.FC<{ customer: Customer; onClick: () => void }> = ({ customer, onClick }) => {
@@ -226,7 +227,25 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                         <EmptyState
                             icon={<IconCustomers />}
                             title={searchQuery ? 'No Customers Found' : 'No Customers Yet'}
-                            message={searchQuery ? 'Try a different name or phone number.' : 'Customers appear here after their first sale or service job.'}
+                            message={searchQuery ? 'Try a different name or phone number.' : 'Customers appear here automatically after their first sale or service job.'}
+                            action={
+                                searchQuery
+                                    ? { label: 'Clear Search', onClick: () => setSearchQuery('') }
+                                    : onNavigate
+                                        ? {
+                                            label: 'Record First Sale',
+                                            onClick: () => { requestOpenSale(); onNavigate('Sales'); },
+                                        }
+                                        : undefined
+                            }
+                            secondaryAction={
+                                !searchQuery && onNavigate
+                                    ? {
+                                        label: 'New Service Job',
+                                        onClick: () => { requestOpenServiceJob(); onNavigate('Charging Services'); },
+                                    }
+                                    : undefined
+                            }
                         />
                     </div>
                 )}

@@ -34,14 +34,27 @@ function sanitizeDataValue(key: string, value: unknown): unknown {
 }
 
 export function createDataRoutes(db: DbStore = getDefaultDb()) {
+    /**
+     * Live books that already have a firm (import, snapshot restore) must not be
+     * sent back to the setup wizard.
+     */
+    function markProvisionedIfConfigured(): void {
+        const meta = db.getWorkspaceMeta();
+        if (meta.provisioned || meta.activeMode !== 'live') return;
+        const firms = (db.getData<Partial<AppConfig>>('config')?.value)?.firms;
+        if (Array.isArray(firms) && firms.length > 0) {
+            db.setWorkspaceMeta({ provisioned: true, provisionedAt: new Date().toISOString() });
+        }
+    }
+
     function getAllDataHandler(_req: Request, res: Response): void {
-        // Bulk boot payload: collections plus their OCC versions under a reserved
-        // key (imports whitelist ALLOWED_KEYS, so __versions is never persisted).
+        // Bulk boot payload: collections plus their OCC versions and workspace under
+        // reserved keys (imports whitelist ALLOWED_KEYS, so neither is ever persisted).
         const allData = db.getAllData();
         if ('config' in allData) {
             allData.config = stripConfigSecrets(allData.config);
         }
-        res.json({ ...allData, __versions: db.getAllDataVersions() });
+        res.json({ ...allData, __versions: db.getAllDataVersions(), __workspace: db.getActiveWorkspace() });
     }
 
     function getDataHandler(req: Request, res: Response): void {
@@ -55,7 +68,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             res.status(404).json({ error: 'Key not found' });
             return;
         }
-        res.json({ data: sanitizeDataValue(key, envelope.value), version: envelope.version });
+        res.json({ data: sanitizeDataValue(key, envelope.value), version: envelope.version, workspace: db.getActiveWorkspace() });
     }
 
     function putDataHandler(req: Request, res: Response): void {
@@ -163,6 +176,11 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             return;
         }
 
+        if (data.__workspace === 'demo' && db.getActiveWorkspace() === 'live') {
+            res.status(400).json({ error: 'Cannot import Demo Sandbox data into Live Books.' });
+            return;
+        }
+
         const filtered: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(data)) {
             if (ALLOWED_KEYS.has(key)) {
@@ -228,6 +246,9 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             return;
         }
 
+        markProvisionedIfConfigured();
+        const workspace = db.getActiveWorkspace();
+
         db.appendAuditLog({
             userId: req.user?.userId,
             username: req.user?.username ?? 'unknown',
@@ -235,10 +256,10 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             action: 'DATA_IMPORT',
             entityType: 'AppData',
             entityId: Object.keys(filtered).join(','),
-            details: `Imported ${Object.keys(filtered).length} collection(s); prior state saved to ${snapshotKey}`,
+            details: `Imported ${Object.keys(filtered).length} collection(s) into ${workspace}; prior state saved to ${snapshotKey}`,
         });
 
-        res.json({ ok: true, imported: Object.keys(filtered), versions: result.versions, snapshotKey });
+        res.json({ ok: true, workspace, imported: Object.keys(filtered), versions: result.versions, snapshotKey });
     }
 
     function resetDataHandler(req: Request, res: Response): void {
@@ -251,16 +272,23 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
         const snapshotKey = db.createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
         db.clearAllData();
 
+        // Clean live books start over with the company setup wizard.
+        const workspace = db.getActiveWorkspace();
+        if (workspace === 'live') {
+            db.setWorkspaceMeta({ provisioned: false, provisionedAt: undefined, setupChecklistDismissed: false });
+        }
+
         db.appendAuditLog({
             userId: req.user?.userId,
             username: req.user?.username ?? 'unknown',
             role: req.user?.role ?? 'system',
             action: 'DATA_RESET',
             entityType: 'AppData',
-            details: `All collections cleared; prior state saved to ${snapshotKey}`,
+            entityId: workspace,
+            details: `All ${workspace} collections cleared; prior state saved to ${snapshotKey}`,
         });
 
-        res.json({ ok: true, snapshotKey });
+        res.json({ ok: true, workspace, snapshotKey, status: db.getWorkspaceMeta() });
     }
 
     // ---------------------------------------------------------------------------
@@ -279,6 +307,8 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             res.status(result.status).json({ error: result.error });
             return;
         }
+
+        markProvisionedIfConfigured();
 
         db.appendAuditLog({
             source: 'server',
@@ -303,7 +333,7 @@ export function createDataRoutes(db: DbStore = getDefaultDb()) {
             const name = path.basename(await db.backupDatabase('manual'));
             const manifest = db.readBackupManifest();
             db.appendAuditLog({
-            source: 'server',
+                source: 'server',
                 userId: req.user?.userId,
                 username: req.user?.username ?? 'unknown',
                 role: req.user?.role ?? 'system',

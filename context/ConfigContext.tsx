@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useMemo, useCallback, ReactNode } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
 import { AppConfig, Firm, AppPreferences, AiSettings } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
@@ -9,68 +9,35 @@ const DEFAULT_TIER_DISCOUNTS = {
     platinum: 5,
 };
 
-export const INITIAL_CONFIG: AppConfig = {
-    firms: [
-        {
-            id: 'FIRM001',
-            shopDetails: {
-                name: 'Usha Traders',
-                address: '123 Battery Lane, Charge City, 110011',
-                phone: '+91 12345 67890',
-                email: 'contact@ushatraders.com',
-                gstin: 'YOUR_GSTIN_FOR_USHA',
-                invoiceTerms: '1. Goods once sold will not be taken back.\n2. Warranty as per company policy only.\n3. Interest @18% pa will be charged if not paid by due date.'
-            },
-            financials: {
-                taxRegime: 'Regular',
-                gstRate: 18,
-                currencySymbol: '₹',
-                upiId: '',
-            }
+export const DEFAULT_PREFERENCES: AppPreferences = {
+    defaultDashboardView: 'last7',
+    defaultLowStockAlert: 5,
+    defaultFirmId: '',
+    loyaltyProgram: {
+        enabled: true,
+        earnRate: LOYALTY_POINTS_EARN_RATE,
+        redemptionValue: LOYALTY_POINT_VALUE,
+        tiers: {
+            silver: 0,
+            gold: 20000,
+            platinum: 50000,
         },
-        {
-            id: 'FIRM002',
-            shopDetails: {
-                name: 'Bharath Battery Care',
-                address: '456 Power Street, Charge City, 110011',
-                phone: '+91 98765 43210',
-                email: 'support@bharathbattery.com',
-                gstin: 'YOUR_GSTIN_FOR_BHARATH',
-                invoiceTerms: '1. No guarantee on electronics items.\n2. Subject to local jurisdiction.'
-            },
-            financials: {
-                taxRegime: 'Composition',
-                gstRate: 1,
-                currencySymbol: '₹',
-                upiId: '',
-            }
-        }
-    ],
-    preferences: {
-        defaultDashboardView: 'last7',
-        defaultLowStockAlert: 5,
-        defaultFirmId: 'FIRM001',
-        loyaltyProgram: {
-            enabled: true,
-            earnRate: LOYALTY_POINTS_EARN_RATE,
-            redemptionValue: LOYALTY_POINT_VALUE,
-            tiers: {
-                silver: 0,
-                gold: 20000,
-                platinum: 50000
-            },
-            tierDiscounts: DEFAULT_TIER_DISCOUNTS,
-        },
-        saleCategories: DEFAULT_SALE_CATEGORIES,
-        aiSettings: {
-            enabled: false,
-            provider: 'gemini',
-            geminiModel: 'gemini-2.0-flash',
-            ollamaBaseUrl: 'http://127.0.0.1:11434',
-            ollamaVisionModel: 'auto',
-            ollamaTextModel: 'auto',
-        },
+        tierDiscounts: DEFAULT_TIER_DISCOUNTS,
     },
+    saleCategories: DEFAULT_SALE_CATEGORIES,
+    aiSettings: {
+        enabled: false,
+        provider: 'gemini',
+        geminiModel: 'gemini-2.0-flash',
+        ollamaBaseUrl: 'http://127.0.0.1:11434',
+        ollamaVisionModel: 'auto',
+        ollamaTextModel: 'auto',
+    },
+};
+
+export const EMPTY_CONFIG: AppConfig = {
+    firms: [],
+    preferences: DEFAULT_PREFERENCES,
 };
 
 function stripGeminiApiKey(aiSettings?: AiSettings): AiSettings | undefined {
@@ -80,18 +47,30 @@ function stripGeminiApiKey(aiSettings?: AiSettings): AiSettings | undefined {
 }
 
 function mergeFirmWithDefaults(firm: Firm): Firm {
-    const defaults = INITIAL_CONFIG.firms.find(d => d.id === firm.id);
     return {
         ...firm,
         shopDetails: {
-            ...defaults?.shopDetails,
             ...firm.shopDetails,
-            invoiceTerms: firm.shopDetails?.invoiceTerms || defaults?.shopDetails.invoiceTerms || '',
+            name: firm.shopDetails?.name || '',
+            address: firm.shopDetails?.address || '',
+            phone: firm.shopDetails?.phone || '',
+            email: firm.shopDetails?.email || '',
+            gstin: firm.shopDetails?.gstin || '',
+            stateCode: firm.shopDetails?.stateCode || (/^\d{2}/.exec(firm.shopDetails?.gstin ?? '')?.[0] ?? ''),
+            invoicePrefix: firm.shopDetails?.invoicePrefix || 'INV',
+            invoiceTerms: firm.shopDetails?.invoiceTerms || '',
         },
         financials: {
-            ...defaults?.financials,
             ...firm.financials,
+            taxRegime: firm.financials?.taxRegime === 'Composition' ? 'Composition' : 'Regular',
+            gstRate: typeof firm.financials?.gstRate === 'number' ? firm.financials.gstRate : 18,
+            currencySymbol: firm.financials?.currencySymbol || '₹',
+            financialYearStart: firm.financials?.financialYearStart || '',
             upiId: firm.financials?.upiId || '',
+            bankName: firm.financials?.bankName || '',
+            bankAccountNumber: firm.financials?.bankAccountNumber || '',
+            bankIfsc: firm.financials?.bankIfsc || '',
+            bankBranch: firm.financials?.bankBranch || '',
         },
     };
 }
@@ -99,7 +78,9 @@ function mergeFirmWithDefaults(firm: Firm): Firm {
 interface ConfigContextType {
     isLoading: boolean;
     config: AppConfig;
+    addFirm: (newFirm: Omit<Firm, 'id'>) => Firm;
     updateFirm: (updatedFirm: Firm) => void;
+    deleteFirm: (firmId: string) => boolean;
     updatePreferences: (updatedPreferences: Partial<AppPreferences>) => void;
     defaultFirm: Firm | undefined;
     resetConfig: () => void;
@@ -108,43 +89,31 @@ interface ConfigContextType {
 const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 
 export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const [config, setConfig, configLoading] = useApiStorage<AppConfig>('config', INITIAL_CONFIG);
+    const [config, setConfig, configLoading] = useApiStorage<AppConfig>('config', EMPTY_CONFIG);
 
-    // Repair corrupted/partial config persisted to the database (e.g. empty firms array).
-    useEffect(() => {
-        if (configLoading || config.firms.length > 0) return;
-        const repairedAiSettings = stripGeminiApiKey({
-            ...INITIAL_CONFIG.preferences.aiSettings!,
-            ...(config.preferences?.aiSettings || {}),
-        });
-        setConfig(prev => ({
-            ...INITIAL_CONFIG,
-            ...prev,
-            firms: INITIAL_CONFIG.firms,
-            preferences: {
-                ...INITIAL_CONFIG.preferences,
-                ...prev.preferences,
-                ...(repairedAiSettings ? { aiSettings: repairedAiSettings } : {}),
-            },
-        }));
-    }, [configLoading, config.firms.length, setConfig]);
-
-    // Merge with defaults in case of new fields added to existing structure (Schema Migration strategy).
+    // Merge with neutral schema defaults in case new fields are added.
     // Memoized so parent re-renders (e.g. auth activity ticks) do not recreate preferences and
     // wipe unsaved Settings form state.
     const effectiveConfig: AppConfig = useMemo(() => {
-        const sourceFirms = config.firms.length > 0 ? config.firms : INITIAL_CONFIG.firms;
+        const firms = Array.isArray(config.firms) ? config.firms.map(mergeFirmWithDefaults) : [];
+        const fallbackDefaultFirmId = firms[0]?.id || '';
+        const configuredDefaultFirmId = config.preferences?.defaultFirmId;
+        const resolvedDefaultFirmId = firms.some(f => f.id === configuredDefaultFirmId)
+            ? configuredDefaultFirmId
+            : fallbackDefaultFirmId;
+
         return {
             ...config,
-            firms: sourceFirms.map(mergeFirmWithDefaults),
+            firms,
             preferences: {
-                ...INITIAL_CONFIG.preferences,
+                ...DEFAULT_PREFERENCES,
                 ...config.preferences,
+                defaultFirmId: resolvedDefaultFirmId,
                 loyaltyProgram: {
-                    ...INITIAL_CONFIG.preferences.loyaltyProgram,
+                    ...DEFAULT_PREFERENCES.loyaltyProgram,
                     ...(config.preferences?.loyaltyProgram || {}),
                     tiers: {
-                        ...INITIAL_CONFIG.preferences.loyaltyProgram.tiers,
+                        ...DEFAULT_PREFERENCES.loyaltyProgram.tiers,
                         ...(config.preferences?.loyaltyProgram?.tiers || {}),
                     },
                     tierDiscounts: {
@@ -156,23 +125,66 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                     ? config.preferences.saleCategories
                     : DEFAULT_SALE_CATEGORIES,
                 aiSettings: stripGeminiApiKey({
-                    ...INITIAL_CONFIG.preferences.aiSettings!,
+                    ...DEFAULT_PREFERENCES.aiSettings!,
                     ...(config.preferences?.aiSettings || {}),
                 }),
             },
         };
     }, [config]);
 
+    const addFirm = useCallback((newFirm: Omit<Firm, 'id'>): Firm => {
+        const created: Firm = mergeFirmWithDefaults({
+            ...newFirm,
+            id: `FIRM-${Date.now()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+        });
+        setConfig(prev => {
+            const existingFirms = Array.isArray(prev.firms) ? prev.firms : [];
+            return {
+                ...prev,
+                firms: [...existingFirms, created],
+                preferences: {
+                    ...DEFAULT_PREFERENCES,
+                    ...prev.preferences,
+                    defaultFirmId: prev.preferences?.defaultFirmId || created.id,
+                },
+            };
+        });
+        return created;
+    }, [setConfig]);
+
     const updateFirm = useCallback((updatedFirm: Firm) => {
         setConfig(prev => ({
             ...prev,
-            firms: prev.firms.map(f => f.id === updatedFirm.id ? updatedFirm : f),
+            firms: (prev.firms || []).map(f => f.id === updatedFirm.id ? mergeFirmWithDefaults(updatedFirm) : f),
         }));
     }, [setConfig]);
 
+    const deleteFirm = useCallback((firmId: string): boolean => {
+        if (effectiveConfig.firms.length <= 1) {
+            return false;
+        }
+        setConfig(prev => {
+            const remaining = (prev.firms || []).filter(f => f.id !== firmId);
+            if (remaining.length === 0) return prev;
+            const nextDefaultFirmId = prev.preferences?.defaultFirmId === firmId
+                ? remaining[0].id
+                : (prev.preferences?.defaultFirmId || remaining[0].id);
+            return {
+                ...prev,
+                firms: remaining,
+                preferences: {
+                    ...DEFAULT_PREFERENCES,
+                    ...prev.preferences,
+                    defaultFirmId: nextDefaultFirmId,
+                },
+            };
+        });
+        return true;
+    }, [effectiveConfig.firms.length, setConfig]);
+
     const updatePreferences = useCallback((updatedPreferences: Partial<AppPreferences>) => {
         setConfig(prev => {
-            const mergedPreferences: AppPreferences = { ...prev.preferences, ...updatedPreferences };
+            const mergedPreferences: AppPreferences = { ...DEFAULT_PREFERENCES, ...prev.preferences, ...updatedPreferences };
             if (mergedPreferences.aiSettings) {
                 mergedPreferences.aiSettings = stripGeminiApiKey(mergedPreferences.aiSettings);
             }
@@ -184,7 +196,7 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }, [setConfig]);
 
     const resetConfig = useCallback(() => {
-        setConfig(INITIAL_CONFIG);
+        setConfig(EMPTY_CONFIG);
     }, [setConfig]);
 
     const defaultFirm = effectiveConfig.firms.find(f => f.id === effectiveConfig.preferences.defaultFirmId)
@@ -193,11 +205,13 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const contextValue = useMemo(() => ({
         isLoading: configLoading,
         config: effectiveConfig,
+        addFirm,
         updateFirm,
+        deleteFirm,
         updatePreferences,
         defaultFirm,
         resetConfig,
-    }), [configLoading, effectiveConfig, updateFirm, updatePreferences, defaultFirm, resetConfig]);
+    }), [configLoading, effectiveConfig, addFirm, updateFirm, deleteFirm, updatePreferences, defaultFirm, resetConfig]);
 
     return (
         <ConfigContext.Provider value={contextValue}>

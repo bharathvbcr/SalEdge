@@ -74,7 +74,8 @@ export function createAuditRoutes(db: DbStore = getDefaultDb()) {
 
         const entityType = typeof body.entityType === 'string' ? body.entityType.slice(0, 128) : undefined;
         const entityId = typeof body.entityId === 'string' ? body.entityId.slice(0, 256) : undefined;
-        const details = typeof body.details === 'string' ? body.details.slice(0, 2000) : undefined;
+        const sandboxNote = db.getActiveWorkspace() === 'demo' ? '[Demo Sandbox] ' : '';
+        const details = typeof body.details === 'string' ? `${sandboxNote}${body.details}`.slice(0, 2000) : sandboxNote.trim() || undefined;
         const snapshot = typeof body.snapshot === 'string' ? body.snapshot.slice(0, MAX_SNAPSHOT_LENGTH) : undefined;
 
         const id = db.appendAuditLog({

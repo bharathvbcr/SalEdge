@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useWorkspace } from '../context/WorkspaceContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
@@ -8,7 +9,8 @@ import { CollapsibleDisclosure } from './CollapsibleDisclosure.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { AuditLogViewer } from './AuditLogViewer.tsx';
 import { UserManagement } from './UserManagement.tsx';
-import { IconSun, IconMoon, IconX } from './icons.tsx';
+import { IconSun, IconMoon, IconX, IconPlus, IconTrash } from './icons.tsx';
+import { INDIAN_STATES } from '../indianGST.ts';
 import {
     api,
     aiTestConnection,
@@ -48,7 +50,8 @@ const FormField: React.FC<{ label: string; hint?: string; children: React.ReactN
 
 export const SettingsPage: React.FC = () => {
     const { theme, setTheme } = useTheme();
-    const { config, updateFirm, updatePreferences } = useConfig();
+    const { config, addFirm, updateFirm, deleteFirm, updatePreferences } = useConfig();
+    const { isDemoMode, refreshStatus } = useWorkspace();
     const { addToast } = useToast();
     const { userRole } = useAuth();
     const { mode: terminologyMode, setMode: setTerminologyMode, t, subtitle } = useTerminology();
@@ -57,6 +60,7 @@ export const SettingsPage: React.FC = () => {
 
     const [editingFirmId, setEditingFirmId] = useState<string>(config.firms[0]?.id || '');
     const [firmData, setFirmData] = useState<Firm | null>(config.firms.find(f => f.id === editingFirmId) || null);
+    const [firmToDelete, setFirmToDelete] = useState<Firm | null>(null);
     const [preferences, setPreferences] = useState(config.preferences);
     const [newSaleCategory, setNewSaleCategory] = useState('');
     const [isResetModalOpen, setResetModalOpen] = useState(false);
@@ -193,7 +197,15 @@ export const SettingsPage: React.FC = () => {
 
     
     useEffect(() => {
-        setFirmData(config.firms.find(f => f.id === editingFirmId) || null);
+        const match = config.firms.find(f => f.id === editingFirmId);
+        if (match) {
+            setFirmData(match);
+        } else if (config.firms.length > 0) {
+            setEditingFirmId(config.firms[0].id);
+            setFirmData(config.firms[0]);
+        } else {
+            setFirmData(null);
+        }
     }, [editingFirmId, config.firms]);
 
     useEffect(() => {
@@ -239,6 +251,10 @@ export const SettingsPage: React.FC = () => {
 
     const handleSaveFirm = () => {
         if (firmData) {
+            if (!firmData.shopDetails.name.trim()) {
+                addToast('Firm name is required.', 'error');
+                return;
+            }
             updateFirm(firmData);
             addToast(`${firmData.shopDetails.name} settings saved!`, 'success');
         }
@@ -247,6 +263,48 @@ export const SettingsPage: React.FC = () => {
     const stripGeminiApiKey = (settings: AiSettings): AiSettings => {
         const { geminiApiKey: _removed, ...rest } = settings;
         return rest;
+    };
+
+    const handleAddFirm = () => {
+        const nextNum = config.firms.length + 1;
+        const created = addFirm({
+            shopDetails: {
+                name: `New Billing Firm ${nextNum}`,
+                address: '',
+                phone: '',
+                email: '',
+                gstin: '',
+                stateCode: config.firms[0]?.shopDetails.stateCode || '27',
+                invoicePrefix: `F${nextNum}`,
+                invoiceTerms: '1. Goods once sold will not be taken back.\n2. Warranty as per manufacturer policy only.',
+            },
+            financials: {
+                taxRegime: 'Regular',
+                gstRate: 18,
+                currencySymbol: '₹',
+                financialYearStart: config.firms[0]?.financials.financialYearStart || '',
+                upiId: '',
+                bankName: '',
+                bankAccountNumber: '',
+                bankIfsc: '',
+                bankBranch: '',
+            },
+        });
+        setEditingFirmId(created.id);
+        setFirmData(created);
+        addToast(`Added "${created.shopDetails.name}". Update its details and click Save.`, 'info');
+    };
+
+    const handleConfirmDeleteFirm = () => {
+        if (!firmToDelete) return;
+        const deletedName = firmToDelete.shopDetails.name;
+        const ok = deleteFirm(firmToDelete.id);
+        setFirmToDelete(null);
+        if (ok) {
+            addToast(`Deleted firm "${deletedName}".`, 'warning');
+        } else {
+            addToast('At least one billing firm must remain configured.', 'error');
+        }
     };
 
     const handleSavePreferences = () => {
@@ -519,9 +577,16 @@ export const SettingsPage: React.FC = () => {
     const confirmResetApp = async () => {
         try {
             await api.resetData();
+            api.invalidateHydration();
             setResetModalOpen(false);
-            addToast('Application has been reset. Reloading...', 'warning');
-            setTimeout(() => window.location.reload(), 2000);
+            addToast(
+                isDemoMode
+                    ? 'Demo Sandbox data has been cleared. Reloading...'
+                    : 'Live Books have been reset. Redirecting to Company Setup...',
+                'warning'
+            );
+            await refreshStatus();
+            setTimeout(() => window.location.reload(), 1200);
         } catch (error) {
             console.error("Failed to reset data:", error);
             addToast('Failed to reset application data.', 'error');
@@ -537,8 +602,20 @@ export const SettingsPage: React.FC = () => {
                     {/* Firm Settings */}
                     <div className="card-section">
                         <div className="p-4 border-b border-border-color">
-                            <h3 className="text-lg font-bold text-text-primary">Firm Management</h3>
-                            <p className="text-sm text-text-muted">Configure invoice and GST details for each billing entity.</p>
+                            <div className="flex items-start justify-between gap-3">
+                                <div>
+                                    <h3 className="text-lg font-bold text-text-primary">Firm Management</h3>
+                                    <p className="text-sm text-text-muted">Configure invoice, GST, and bank details for each billing entity.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={handleAddFirm}
+                                    className="btn-secondary btn-sm flex items-center gap-1 flex-shrink-0"
+                                >
+                                    <IconPlus className="h-4 w-4" />
+                                    <span>Add Firm</span>
+                                </button>
+                            </div>
                             {config.firms.length > 1 && (
                                 <p className="text-xs text-status-blue-text mt-2 bg-status-blue-bg/40 border border-status-blue-text/20 rounded-lg px-3 py-2">
                                     Inventory is shared — all firms draw from the same physical stock. Firm settings only affect invoices, purchases, and reports.
@@ -565,7 +642,29 @@ export const SettingsPage: React.FC = () => {
                                     <FormField label="Address"><input type="text" value={firmData.shopDetails.address} onChange={e => handleFirmDataChange('shopDetails', 'address', e.target.value)} className="form-input" /></FormField>
                                     <FormField label="Phone"><input type="text" value={firmData.shopDetails.phone} onChange={e => handleFirmDataChange('shopDetails', 'phone', e.target.value)} className="form-input" /></FormField>
                                     <FormField label="Email"><input type="email" value={firmData.shopDetails.email} onChange={e => handleFirmDataChange('shopDetails', 'email', e.target.value)} className="form-input" /></FormField>
-                                    <FormField label="GSTIN"><input type="text" value={firmData.shopDetails.gstin} onChange={e => handleFirmDataChange('shopDetails', 'gstin', e.target.value)} className="form-input" /></FormField>
+                                    <FormField label="GSTIN"><input type="text" maxLength={15} value={firmData.shopDetails.gstin} onChange={e => handleFirmDataChange('shopDetails', 'gstin', e.target.value.toUpperCase())} className="form-input font-mono uppercase" placeholder="e.g. 27AABCU9603R1ZM" /></FormField>
+                                    <FormField label="State (Place of Supply)">
+                                        <select
+                                            value={firmData.shopDetails.stateCode || ''}
+                                            onChange={e => handleFirmDataChange('shopDetails', 'stateCode', e.target.value)}
+                                            className="form-input"
+                                        >
+                                            <option value="">Select State</option>
+                                            {INDIAN_STATES.map(s => (
+                                                <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
+                                            ))}
+                                        </select>
+                                    </FormField>
+                                    <FormField label="Invoice Prefix">
+                                        <input
+                                            type="text"
+                                            maxLength={12}
+                                            value={firmData.shopDetails.invoicePrefix || ''}
+                                            onChange={e => handleFirmDataChange('shopDetails', 'invoicePrefix', e.target.value.toUpperCase())}
+                                            className="form-input font-mono uppercase"
+                                            placeholder="e.g. INV"
+                                        />
+                                    </FormField>
                                     <FormField label="Invoice Terms (Footer)">
                                         <textarea 
                                             value={firmData.shopDetails.invoiceTerms || ''} 
@@ -597,7 +696,7 @@ export const SettingsPage: React.FC = () => {
                                     </FormField>
                                 </div>
                                 <div className="space-y-4 pt-6 border-t border-border-color">
-                                    <h4 className="font-bold text-text-primary">Financial & Tax</h4>
+                                    <h4 className="font-bold text-text-primary">Financial, Tax & Bank Details</h4>
                                     <FormField label="Tax Regime" hint={firmData.financials.taxRegime === 'Composition' ? subtitle('taxRegimeComposition') : undefined}>
                                         <select value={firmData.financials.taxRegime} onChange={e => handleFirmDataChange('financials', 'taxRegime', e.target.value)} className="form-input">
                                             <option value="Regular">Regular</option><option value="Composition">{t('taxRegimeComposition')}</option>
@@ -605,6 +704,14 @@ export const SettingsPage: React.FC = () => {
                                     </FormField>
                                     <FormField label="GST Rate (%)">
                                         <input type="number" value={firmData.financials.gstRate} onChange={e => handleFirmDataChange('financials', 'gstRate', Number(e.target.value))} className="form-input" />
+                                    </FormField>
+                                    <FormField label="Financial Year Start">
+                                        <input
+                                            type="date"
+                                            value={firmData.financials.financialYearStart || ''}
+                                            onChange={e => handleFirmDataChange('financials', 'financialYearStart', e.target.value)}
+                                            className="form-input"
+                                        />
                                     </FormField>
                                     <FormField label={t('upiIdLabel')}>
                                         <input 
@@ -616,8 +723,56 @@ export const SettingsPage: React.FC = () => {
                                         />
                                         <p className="text-xs text-text-muted mt-1">Customers can scan a generated QR code on the bill to pay directly to this ID.</p>
                                     </FormField>
+                                    <FormField label="Bank Name">
+                                        <input
+                                            type="text"
+                                            value={firmData.financials.bankName || ''}
+                                            onChange={e => handleFirmDataChange('financials', 'bankName', e.target.value)}
+                                            className="form-input"
+                                            placeholder="e.g. State Bank of India"
+                                        />
+                                    </FormField>
+                                    <FormField label="Account Number">
+                                        <input
+                                            type="text"
+                                            value={firmData.financials.bankAccountNumber || ''}
+                                            onChange={e => handleFirmDataChange('financials', 'bankAccountNumber', e.target.value)}
+                                            className="form-input font-mono"
+                                            placeholder="Account number"
+                                        />
+                                    </FormField>
+                                    <FormField label="IFSC Code">
+                                        <input
+                                            type="text"
+                                            value={firmData.financials.bankIfsc || ''}
+                                            onChange={e => handleFirmDataChange('financials', 'bankIfsc', e.target.value.toUpperCase())}
+                                            className="form-input font-mono uppercase"
+                                            placeholder="e.g. SBIN0001234"
+                                        />
+                                    </FormField>
+                                    <FormField label="Bank Branch">
+                                        <input
+                                            type="text"
+                                            value={firmData.financials.bankBranch || ''}
+                                            onChange={e => handleFirmDataChange('financials', 'bankBranch', e.target.value)}
+                                            className="form-input"
+                                            placeholder="e.g. MG Road Branch"
+                                        />
+                                    </FormField>
                                 </div>
-                                <div className="flex justify-end"><button onClick={handleSaveFirm} className="btn-primary btn-sm">Save {firmData.shopDetails.name} Details</button></div>
+                                <div className="flex items-center justify-between gap-3 pt-2">
+                                    {config.firms.length > 1 ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => setFirmToDelete(firmData)}
+                                            className="btn-danger btn-sm flex items-center gap-1.5"
+                                        >
+                                            <IconTrash className="h-4 w-4" />
+                                            <span>Delete Firm</span>
+                                        </button>
+                                    ) : <span />}
+                                    <button onClick={handleSaveFirm} className="btn-primary btn-sm">Save {firmData.shopDetails.name} Details</button>
+                                </div>
                             </div>
                         )}
                     </div>
@@ -1253,9 +1408,15 @@ export const SettingsPage: React.FC = () => {
                             </div>
                         </div>
                          <div className="p-4 bg-red-800/20 border border-red-500/30 rounded-lg mt-4">
-                             <h4 className="font-bold text-red-400">Danger Zone</h4>
-                             <p className="text-sm text-red-400/80 mt-1 mb-3">Resetting the application will permanently delete all sales, inventory, and settings. This cannot be undone.</p>
-                             <button onClick={() => setResetModalOpen(true)} className="btn-danger w-full">Reset Application</button>
+                             <h4 className="font-bold text-red-400">Danger Zone ({isDemoMode ? 'Demo Sandbox' : 'Live Books'})</h4>
+                             <p className="text-sm text-red-400/80 mt-1 mb-3">
+                                 {isDemoMode
+                                     ? 'Resetting will clear all Demo Sandbox collections. Your Live Books remain completely untouched.'
+                                     : 'Resetting will clear all Live Books collections (sales, inventory, firms) and return to the Create Company wizard. A pre-reset snapshot is saved.'}
+                             </p>
+                             <button onClick={() => setResetModalOpen(true)} className="btn-danger w-full">
+                                 {isDemoMode ? 'Reset Demo Sandbox' : 'Reset Application'}
+                             </button>
                          </div>
                     </SettingsSection>
 
@@ -1284,7 +1445,6 @@ export const SettingsPage: React.FC = () => {
                 </div>
             </div>
 
-            {isResetModalOpen && <ConfirmationModal title="Reset Application" message="Are you sure you want to delete ALL data? This is irreversible." confirmText="Yes, Delete Everything" onConfirm={confirmResetApp} onCancel={() => setResetModalOpen(false)} />}
             {stageRestoreTarget && (
                 <ConfirmationModal
                     title="Stage Cold Database Restore"
@@ -1302,6 +1462,28 @@ export const SettingsPage: React.FC = () => {
                     confirmText={restoringSnapshot ? 'Restoring…' : 'Restore Snapshot'}
                     onConfirm={handleConfirmRestoreSnapshot}
                     onCancel={() => setRestoreSnapshotTarget(null)}
+                />
+            )}
+            {isResetModalOpen && (
+                <ConfirmationModal
+                    title={isDemoMode ? 'Reset Demo Sandbox' : 'Reset Application'}
+                    message={
+                        isDemoMode
+                            ? 'Are you sure you want to clear all Demo Sandbox data? Live Books will not be affected.'
+                            : 'Are you sure you want to clear ALL Live Books data and restart company setup? This cannot be undone.'
+                    }
+                    confirmText={isDemoMode ? 'Yes, Reset Demo' : 'Yes, Delete Everything'}
+                    onConfirm={confirmResetApp}
+                    onCancel={() => setResetModalOpen(false)}
+                />
+            )}
+            {firmToDelete && (
+                <ConfirmationModal
+                    title="Delete Billing Firm"
+                    message={`Delete "${firmToDelete.shopDetails.name}"? Existing historical invoices will remain, but this firm will no longer be available for new billing.`}
+                    confirmText="Delete Firm"
+                    onConfirm={handleConfirmDeleteFirm}
+                    onCancel={() => setFirmToDelete(null)}
                 />
             )}
             {showImportConfirm && (

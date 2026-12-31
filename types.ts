@@ -448,6 +448,8 @@ export interface ShopDetails {
     phone: string;
     email: string;
     gstin: string;
+    stateCode?: string;
+    invoicePrefix?: string;
     logo?: string;
     invoiceTerms?: string; // New: Custom terms for invoice footer
 }
@@ -456,7 +458,42 @@ export interface FinancialSettings {
     taxRegime: 'Regular' | 'Composition';
     gstRate: number;
     currencySymbol: string;
+    financialYearStart?: string;
     upiId?: string; // New: For QR Code generation
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    bankBranch?: string;
+}
+
+export type WorkspaceId = 'live' | 'demo';
+
+export interface WorkspaceStatus {
+    provisioned: boolean;
+    activeMode: WorkspaceId;
+    provisionedAt?: string;
+    financialYearStart?: string;
+    setupChecklistDismissed?: boolean;
+    demoSeededAt?: string;
+}
+
+export interface WorkspaceProvisionInput {
+    legalName: string;
+    gstin?: string;
+    stateCode: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    taxRegime?: 'Regular' | 'Composition';
+    gstRate?: number;
+    financialYearStart?: string;
+    invoicePrefix?: string;
+    invoiceTerms?: string;
+    upiId?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    bankBranch?: string;
 }
 
 export interface LoyaltySettings {

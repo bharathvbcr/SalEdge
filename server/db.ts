@@ -12,10 +12,29 @@ import {
 } from './backups.js';
 import { purgeSecrets, readConfigGeminiKey, stripConfigSecrets } from './security/configSecrets.js';
 import { ensureSecureDir, ensureSecureFile } from './security/fileModes.js';
+import { backfillLegacyDefaults } from './legacyDefaults.js';
 
 export { computeFileSha256, verifySqliteFile } from './backups.js';
 
 const MAX_SNAPSHOTS = 5;
+export type WorkspaceId = 'live' | 'demo';
+
+export interface WorkspaceMeta {
+    provisioned: boolean;
+    activeMode: WorkspaceId;
+    provisionedAt?: string;
+    financialYearStart?: string;
+    setupChecklistDismissed?: boolean;
+    demoSeededAt?: string;
+}
+
+const WORKSPACE_META_KEY = '_workspace_meta';
+/** Collections the old client saved on its own, without anyone entering data. */
+const HOUSEKEEPING_KEYS = new Set(['appNotifications', 'notificationSyncKey']);
+const DEMO_SNAPSHOT_PREFIX = '_snapshot_demo_';
+/** Newest first by timestamp; older builds wrote keys without a workspace part. */
+const SNAPSHOT_ORDER = `ORDER BY replace(replace(key, '_snapshot_live_', '_snapshot_'), '_snapshot_demo_', '_snapshot_') DESC`;
+
 const SAFE_SNAPSHOT_KEY_RE = /^_snapshot_[A-Za-z0-9:._-]+$/;
 const SESSION_PRUNE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_PRUNE_BATCH_SIZE = 500;
@@ -296,6 +315,10 @@ export interface DbStore extends BackupStore {
         userAgent?: string | null;
     }): DbSession;
     pruneExpiredSessions(nowMs?: number): number;
+    /**
+     * Collection helpers take bare names ('transactions') and address the ACTIVE
+     * workspace. '_internal' keys and explicit 'live:x' / 'demo:x' keys are used as given.
+     */
     getData<T = unknown>(key: string): DataEnvelope<T> | null;
     setData(
         key: string,
@@ -315,6 +338,12 @@ export interface DbStore extends BackupStore {
         expectedVersions: Record<string, number>
     ): { ok: true; versions: Record<string, number> } | { ok: false; error: 'version_conflict'; conflicts: BulkVersionConflict[] };
     clearAllData(): void;
+    getWorkspaceMeta(): WorkspaceMeta;
+    setWorkspaceMeta(updates: Partial<WorkspaceMeta>): WorkspaceMeta;
+    getActiveWorkspace(): WorkspaceId;
+    getAllWorkspaceData(workspace: WorkspaceId): Record<string, unknown>;
+    /** Makes `data` the whole content of a workspace. Versions keep rising so stale clients conflict. */
+    replaceWorkspaceData(workspace: WorkspaceId, data: Record<string, unknown>): void;
     appendAuditLog(entry: AuditEntryInput): number;
     listAuditLogs(limit: number, offset: number): Record<string, unknown>[];
     getEInvoiceRecord(transactionId: string): DbEInvoiceRecord | null;
@@ -393,6 +422,67 @@ export function createDb(options: DbOptions = {}): DbStore {
         if (!auditColumns.includes('entry_hash')) {
             handle.exec(`ALTER TABLE audit_log ADD COLUMN entry_hash TEXT`);
         }
+    }
+
+    /** Bare collection names belong to the active workspace. */
+    function resolveKey(key: string): string {
+        return /^(_|live:|demo:)/.test(key) ? key : `${storeApi.getActiveWorkspace()}:${key}`;
+    }
+
+    /** Moves collections saved by single-tenant builds into `live:`, keeping their versions. */
+    function migrateToWorkspaces(): void {
+        const handle = requireDb();
+        const bareRows = handle.prepare(`
+            SELECT key, value FROM app_data
+            WHERE substr(key, 1, 1) != '_' AND substr(key, 1, 5) NOT IN ('live:', 'demo:')
+        `).all() as { key: string; value: string }[];
+        const isFirstRun = getDataRaw(WORKSPACE_META_KEY) === null;
+        if (bareRows.length === 0 && !isFirstRun) return;
+
+        const migrate = handle.transaction(() => {
+            // Both forms exist only after running an older build again. The
+            // workspace copy wins; keep the other one restorable.
+            const superseded: Record<string, unknown> = {};
+            for (const row of bareRows) {
+                const target = `live:${row.key}`;
+                if (getDataRaw(target) === null) {
+                    handle.prepare('UPDATE app_data SET key = ? WHERE key = ?').run(target, row.key);
+                } else {
+                    superseded[row.key] = JSON.parse(row.value);
+                    handle.prepare('DELETE FROM app_data WHERE key = ?').run(row.key);
+                }
+            }
+            if (Object.keys(superseded).length > 0) saveSnapshot('live', 'saved by an older version', superseded);
+
+            const live = storeApi.getAllWorkspaceData('live');
+            const hasBooks = Object.keys(live).some(key => !HOUSEKEEPING_KEYS.has(key));
+            if (isFirstRun && hasBooks) {
+                for (const [key, value] of Object.entries(backfillLegacyDefaults(live))) {
+                    storeApi.setData(`live:${key}`, value);
+                }
+            }
+            storeApi.setWorkspaceMeta(hasBooks && !storeApi.getWorkspaceMeta().provisioned
+                ? { provisioned: true, provisionedAt: new Date().toISOString() }
+                : {});
+        });
+        migrate();
+        if (bareRows.length > 0) {
+            console.log(`Moved ${bareRows.length} collection(s) into the live workspace`);
+        }
+    }
+
+    function saveSnapshot(workspace: WorkspaceId, reason: string, data: Record<string, unknown>): string {
+        const stamp = new Date().toISOString();
+        // Millisecond timestamps collide when several destructive ops run in one
+        // tick — add a short random suffix so every snapshot is its own row.
+        const snapKey = `_snapshot_${workspace}_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
+        if (data.config) data = { ...data, config: stripConfigSecrets(data.config) };
+        storeApi.setData(snapKey, { workspace, reason, at: stamp, data });
+        return snapKey;
+    }
+
+    function snapshotWorkspace(key: string): WorkspaceId {
+        return key.startsWith(DEMO_SNAPSHOT_PREFIX) ? 'demo' : 'live';
     }
 
     function migrateFromLegacyJson(): void {
@@ -484,11 +574,12 @@ export function createDb(options: DbOptions = {}): DbStore {
         writeAuditArchive: writeAuditArchiveForBackup,
     });
 
-    function pruneSnapshots(): void {
+    /** Each workspace has its own quota, so demo resets never evict live snapshots. */
+    function pruneSnapshots(workspace: WorkspaceId): void {
         const handle = requireDb();
-        const rows = handle.prepare(`SELECT key FROM app_data WHERE key LIKE '_snapshot_%' ORDER BY key DESC`).all() as
+        const rows = handle.prepare(`SELECT key FROM app_data WHERE key LIKE '_snapshot_%' ${SNAPSHOT_ORDER}`).all() as
             { key: string }[];
-        for (const row of rows.slice(MAX_SNAPSHOTS)) {
+        for (const row of rows.filter(r => snapshotWorkspace(r.key) === workspace).slice(MAX_SNAPSHOTS)) {
             handle.prepare('DELETE FROM app_data WHERE key = ?').run(row.key);
         }
     }
@@ -592,6 +683,7 @@ export function createDb(options: DbOptions = {}): DbStore {
 
             migrateSchema();
             migrateFromLegacyJson();
+            migrateToWorkspaces();
 
             if (appliedRestore) {
                 // Everyone signs in again: the copy may hold sessions revoked since.
@@ -850,6 +942,7 @@ export function createDb(options: DbOptions = {}): DbStore {
         },
 
         getData<T = unknown>(key: string): DataEnvelope<T> | null {
+            key = resolveKey(key);
             const row = requireDb().prepare('SELECT value, version FROM app_data WHERE key = ?').get(key) as
                 | { value: string; version: number }
                 | undefined;
@@ -862,6 +955,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             value: unknown,
             expectedVersion?: number
         ): { ok: true; version: number } | { ok: false; version: number; error: 'version_conflict' } {
+            key = resolveKey(key);
             const handle = requireDb();
             const now = new Date().toISOString();
             const json = JSON.stringify(value);
@@ -905,6 +999,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             value: unknown,
             expectedVersion?: number
         ): { ok: true; version: number } | { ok: false; version: number; error: 'version_conflict' } {
+            key = resolveKey(key);
             if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
                 const current = requireDb().prepare('SELECT version FROM app_data WHERE key = ?').get(key) as
                     | { version: number }
@@ -944,23 +1039,14 @@ export function createDb(options: DbOptions = {}): DbStore {
         },
 
         getAllData(): Record<string, unknown> {
-            const rows = requireDb().prepare('SELECT key, value FROM app_data').all() as { key: string; value: string }[];
-            const result: Record<string, unknown> = {};
-            for (const row of rows) {
-                if (row.key.startsWith('_')) continue;
-                result[row.key] = JSON.parse(row.value);
-            }
-            return result;
+            return storeApi.getAllWorkspaceData(storeApi.getActiveWorkspace());
         },
 
         getAllDataVersions(): Record<string, number> {
-            const rows = requireDb().prepare('SELECT key, version FROM app_data').all() as { key: string; version: number }[];
-            const result: Record<string, number> = {};
-            for (const row of rows) {
-                if (row.key.startsWith('_')) continue;
-                result[row.key] = row.version;
-            }
-            return result;
+            const prefix = resolveKey('');
+            const rows = requireDb().prepare('SELECT key, version FROM app_data WHERE substr(key, 1, ?) = ?')
+                .all(prefix.length, prefix) as { key: string; version: number }[];
+            return Object.fromEntries(rows.map(row => [row.key.slice(prefix.length), row.version]));
         },
 
         setBulkData(data: Record<string, unknown>): void {
@@ -981,7 +1067,7 @@ export function createDb(options: DbOptions = {}): DbStore {
                 const selectVersion = requireDb().prepare('SELECT version FROM app_data WHERE key = ?');
 
                 for (const [key] of entries) {
-                    const row = selectVersion.get(key) as { version: number } | undefined;
+                    const row = selectVersion.get(resolveKey(key)) as { version: number } | undefined;
                     const actual = row?.version ?? 0;
                     const expected = Object.prototype.hasOwnProperty.call(expectedVersions, key)
                         ? expectedVersions[key]
@@ -1008,7 +1094,48 @@ export function createDb(options: DbOptions = {}): DbStore {
         },
 
         clearAllData(): void {
-            requireDb().prepare(`DELETE FROM app_data WHERE substr(key, 1, 1) != '_'`).run();
+            const prefix = resolveKey('');
+            requireDb().prepare('DELETE FROM app_data WHERE substr(key, 1, ?) = ?').run(prefix.length, prefix);
+        },
+
+        getWorkspaceMeta(): WorkspaceMeta {
+            const raw = getDataRaw(WORKSPACE_META_KEY) as Partial<WorkspaceMeta> | null;
+            return {
+                ...raw,
+                provisioned: Boolean(raw?.provisioned),
+                activeMode: raw?.activeMode === 'demo' ? 'demo' : 'live',
+                setupChecklistDismissed: Boolean(raw?.setupChecklistDismissed),
+            };
+        },
+
+        setWorkspaceMeta(updates: Partial<WorkspaceMeta>): WorkspaceMeta {
+            storeApi.setData(WORKSPACE_META_KEY, { ...storeApi.getWorkspaceMeta(), ...updates });
+            return storeApi.getWorkspaceMeta();
+        },
+
+        getActiveWorkspace(): WorkspaceId {
+            return storeApi.getWorkspaceMeta().activeMode;
+        },
+
+        getAllWorkspaceData(workspace: WorkspaceId): Record<string, unknown> {
+            const prefix = `${workspace}:`;
+            const rows = requireDb().prepare('SELECT key, value FROM app_data WHERE substr(key, 1, ?) = ?')
+                .all(prefix.length, prefix) as { key: string; value: string }[];
+            return Object.fromEntries(rows.map(row => [row.key.slice(prefix.length), JSON.parse(row.value)]));
+        },
+
+        replaceWorkspaceData(workspace: WorkspaceId, data: Record<string, unknown>): void {
+            const replace = requireDb().transaction(() => {
+                for (const key of Object.keys(storeApi.getAllWorkspaceData(workspace))) {
+                    if (!(key in data)) {
+                        requireDb().prepare('DELETE FROM app_data WHERE key = ?').run(`${workspace}:${key}`);
+                    }
+                }
+                for (const [key, value] of Object.entries(data)) {
+                    storeApi.setData(`${workspace}:${key}`, value);
+                }
+            });
+            replace();
         },
 
         appendAuditLog(entry: AuditEntryInput): number {
@@ -1308,23 +1435,19 @@ export function createDb(options: DbOptions = {}): DbStore {
         },
 
         createDataSnapshot(reason: string): string {
-            const stamp = new Date().toISOString();
-            // Millisecond timestamps collide when several destructive ops run in one
-            // tick — add a short random suffix so every snapshot is its own row.
-            const snapKey = `_snapshot_${stamp}_${Math.random().toString(36).slice(2, 6)}`;
-            const payload = { reason, at: stamp, data: storeApi.getAllData() };
-            payload.data.config &&= stripConfigSecrets(payload.data.config);
-            storeApi.setData(snapKey, payload);
-
-            pruneSnapshots();
+            const workspace = storeApi.getActiveWorkspace();
+            const snapKey = saveSnapshot(workspace, reason, storeApi.getAllWorkspaceData(workspace));
+            pruneSnapshots(workspace);
             return snapKey;
         },
 
         listDataSnapshots(): DataSnapshotSummary[] {
-            const rows = requireDb().prepare(`SELECT key, value, updated_at FROM app_data WHERE key LIKE '_snapshot_%' ORDER BY key DESC`).all() as
+            const rows = requireDb().prepare(`SELECT key, value, updated_at FROM app_data WHERE key LIKE '_snapshot_%' ${SNAPSHOT_ORDER}`).all() as
                 { key: string; value: string; updated_at: string }[];
+            const workspace = storeApi.getActiveWorkspace();
             const snapshots: DataSnapshotSummary[] = [];
             for (const row of rows) {
+                if (snapshotWorkspace(row.key) !== workspace) continue;
                 try {
                     const parsed = JSON.parse(row.value) as { reason?: string; at?: string; data?: Record<string, unknown> };
                     const collections = parsed?.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
@@ -1352,6 +1475,10 @@ export function createDb(options: DbOptions = {}): DbStore {
             | { ok: false; status: 400 | 404; error: string } {
             if (typeof key !== 'string' || !SAFE_SNAPSHOT_KEY_RE.test(key)) {
                 return { ok: false, status: 400, error: 'Invalid snapshot key.' };
+            }
+            const workspace = snapshotWorkspace(key);
+            if (workspace !== storeApi.getActiveWorkspace()) {
+                return { ok: false, status: 400, error: `This snapshot belongs to the ${workspace} workspace. Switch to it first.` };
             }
 
             const row = requireDb().prepare('SELECT value FROM app_data WHERE key = ?').get(key) as { value: string } | undefined;
@@ -1381,19 +1508,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             // evict the snapshot currently being restored.
             const safetySnapshotKey = storeApi.createDataSnapshot(`pre-snapshot-restore by ${actor}`);
 
-            const apply = requireDb().transaction((entries: [string, unknown][]) => {
-                // Overwrite in place so versions keep rising: recreating the rows at
-                // version 1 would let a stale client pass the concurrency check.
-                for (const existing of Object.keys(storeApi.getAllDataVersions())) {
-                    if (!(existing in filtered)) {
-                        requireDb().prepare('DELETE FROM app_data WHERE key = ?').run(existing);
-                    }
-                }
-                for (const [colKey, value] of entries) {
-                    storeApi.setData(colKey, value);
-                }
-            });
-            apply(Object.entries(filtered));
+            storeApi.replaceWorkspaceData(workspace, filtered);
 
             return {
                 ok: true,
@@ -1409,7 +1524,8 @@ export function createDb(options: DbOptions = {}): DbStore {
          * when there is nothing left to migrate.
          */
         readLegacySecretsRow(): Record<string, string> | null {
-            const configKey = readConfigGeminiKey(storeApi.getData('config')?.value);
+            const configKey = readConfigGeminiKey(storeApi.getData('live:config')?.value)
+                ?? readConfigGeminiKey(storeApi.getData('demo:config')?.value);
             const row = requireDb().prepare(`SELECT value FROM app_data WHERE key = '_secrets'`).get() as
                 | { value: string }
                 | undefined;
@@ -1601,6 +1717,14 @@ export function setBulkDataStrict(
     expectedVersions: Record<string, number>
 ): { ok: true; versions: Record<string, number> } | { ok: false; error: 'version_conflict'; conflicts: BulkVersionConflict[] } {
     return getDefaultDb().setBulkDataStrict(data, expectedVersions);
+}
+
+export function getWorkspaceMeta(): WorkspaceMeta {
+    return getDefaultDb().getWorkspaceMeta();
+}
+
+export function setWorkspaceMeta(updates: Partial<WorkspaceMeta>): WorkspaceMeta {
+    return getDefaultDb().setWorkspaceMeta(updates);
 }
 
 export function clearAllData(): void {

@@ -10,6 +10,7 @@ import { createAuditRoutes } from './routes/audit.js';
 import { createSecretsRoutes } from './routes/secrets.js';
 import { createEInvoiceRoutes } from './routes/einvoice.js';
 import { createUsersRoutes } from './routes/users.js';
+import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createAiRoutes, type AiRouteDeps } from './routes/ai.js';
 import { getLanAddresses } from './networkInfo.js';
 import { isLoopbackHost } from './security/urlValidation.js';
@@ -85,6 +86,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     const usersRoutes = createUsersRoutes(db);
     const dataRoutes = createDataRoutes(db);
     const auditRoutes = createAuditRoutes(db);
+    const workspaceRoutes = createWorkspaceRoutes(db);
     const secretsRoutes = createSecretsRoutes(db, { store: options.secretStore, resolveDns: options.resolveDns });
     const einvoiceRoutes = createEInvoiceRoutes({
         db,
@@ -225,13 +227,19 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.post('/api/users', auth.authMiddleware, auth.adminMiddleware, usersRoutes.createUserHandler);
     app.patch('/api/users/:id', auth.authMiddleware, auth.adminMiddleware, usersRoutes.updateUserHandler);
 
+    const { workspaceGuard, liveOnly } = workspaceRoutes;
+    app.get('/api/workspace/status', auth.authMiddleware, workspaceRoutes.getWorkspaceStatusHandler);
+    app.post('/api/workspace/provision', auth.authMiddleware, auth.adminMiddleware, workspaceRoutes.provisionWorkspaceHandler);
+    app.post('/api/workspace/mode', auth.authMiddleware, workspaceRoutes.switchWorkspaceModeHandler);
+    app.post('/api/workspace/checklist', auth.authMiddleware, auth.adminMiddleware, workspaceRoutes.updateChecklistStateHandler);
+
     app.get('/api/data', auth.authMiddleware, dataRoutes.getAllDataHandler);
     app.get('/api/data/snapshots', auth.authMiddleware, auth.adminMiddleware, dataRoutes.listSnapshotsHandler);
-    app.post('/api/data/snapshots/:key/restore', auth.authMiddleware, auth.adminMiddleware, restoreRateLimiter, dataRoutes.restoreSnapshotHandler);
+    app.post('/api/data/snapshots/:key/restore', auth.authMiddleware, auth.adminMiddleware, restoreRateLimiter, workspaceGuard, dataRoutes.restoreSnapshotHandler);
     app.get('/api/data/:key', auth.authMiddleware, dataRoutes.getDataHandler);
-    app.put('/api/data/:key', auth.authMiddleware, dataRoutes.putDataHandler);
-    app.post('/api/data/import', auth.authMiddleware, auth.adminMiddleware, dataRoutes.bulkImportHandler);
-    app.post('/api/data/reset', auth.authMiddleware, auth.adminMiddleware, dataRoutes.resetDataHandler);
+    app.put('/api/data/:key', auth.authMiddleware, workspaceGuard, dataRoutes.putDataHandler);
+    app.post('/api/data/import', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, dataRoutes.bulkImportHandler);
+    app.post('/api/data/reset', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, dataRoutes.resetDataHandler);
 
     app.get('/api/audit', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.listAuditHandler);
     app.get('/api/audit/verify', auth.authMiddleware, auth.adminMiddleware, auditReadRateLimiter, auditRoutes.verifyAuditHandler);
@@ -241,10 +249,10 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.get('/api/secrets', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.listSecretsHandler);
     app.put('/api/secrets/:name', auth.authMiddleware, auth.adminMiddleware, secretsRoutes.putSecretHandler);
 
-    app.post('/api/einvoice/generate', auth.authMiddleware, einvoiceRoutes.generateEInvoiceHandler);
-    app.post('/api/einvoice/ewaybill', auth.authMiddleware, einvoiceRoutes.generateEWayBillHandler);
-    app.post('/api/einvoice/cancel', auth.authMiddleware, einvoiceRoutes.cancelEInvoiceHandler);
-    app.post('/api/einvoice/ewaybill/cancel', auth.authMiddleware, einvoiceRoutes.cancelEWayBillHandler);
+    app.post('/api/einvoice/generate', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.generateEInvoiceHandler);
+    app.post('/api/einvoice/ewaybill', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.generateEWayBillHandler);
+    app.post('/api/einvoice/cancel', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.cancelEInvoiceHandler);
+    app.post('/api/einvoice/ewaybill/cancel', auth.authMiddleware, workspaceGuard, liveOnly, einvoiceRoutes.cancelEWayBillHandler);
     app.get('/api/einvoice/status/:transactionId', auth.authMiddleware, einvoiceRoutes.getEInvoiceStatusHandler);
 
     app.post('/api/backup', auth.authMiddleware, auth.adminMiddleware, backupCreateRateLimiter, dataRoutes.createBackupHandler);

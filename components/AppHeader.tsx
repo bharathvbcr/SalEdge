@@ -1,10 +1,13 @@
 import React from 'react';
 import { Page } from '../types.ts';
 import { useTheme } from '../context/ThemeContext.tsx';
+import { useWorkspace } from '../context/WorkspaceContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
 import { NotificationCenter } from './NotificationCenter.tsx';
 import { AiChatPanel } from './AiChatPanel.tsx';
-import { IconMenu, IconSun, IconMoon } from './icons.tsx';
+import { IconMenu, IconSun, IconMoon, IconSparkles } from './icons.tsx';
 import { BrandMark } from './BrandMark.tsx';
 
 const PAGE_TITLES: Record<Page, string> = {
@@ -30,8 +33,28 @@ interface AppHeaderProps {
 
 export const AppHeader: React.FC<AppHeaderProps> = ({ activePage, onMenuClick, onNavigate }) => {
     const { theme, setTheme } = useTheme();
+    const { isDemoMode, isProvisioned, isSwitching, switchMode } = useWorkspace();
+    const { userRole } = useAuth();
+    const { addToast } = useToast();
     const { mode, setMode } = useTerminology();
     const pageTitle = PAGE_TITLES[activePage] ?? activePage;
+
+    const handleToggleWorkspace = async () => {
+        try {
+            if (isDemoMode) {
+                await switchMode('live');
+                addToast(
+                    isProvisioned ? 'Switched back to Live Books.' : 'Exited Demo Sandbox.',
+                    'info'
+                );
+            } else {
+                await switchMode('demo');
+                addToast('Switched to isolated Demo Sandbox.', 'info');
+            }
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to switch workspace mode.', 'error');
+        }
+    };
 
     return (
         <header className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border-color bg-bg-secondary/90 backdrop-blur-md print-hidden sticky top-0 z-20">
@@ -55,6 +78,24 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ activePage, onMenuClick, o
             </div>
 
             <div className="flex items-center gap-1.5 flex-shrink-0">
+                {(userRole === 'admin' || isDemoMode || !isProvisioned) && (
+                    <button
+                        type="button"
+                        onClick={handleToggleWorkspace}
+                        disabled={isSwitching}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                            isDemoMode
+                                ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                                : 'bg-bg-tertiary/70 border-border-color text-text-secondary hover:text-text-primary hover:bg-bg-tertiary'
+                        }`}
+                        title={isDemoMode ? 'Return to Live Books' : 'Explore SalEdge in an isolated Demo Sandbox'}
+                    >
+                        <IconSparkles className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">
+                            {isSwitching ? 'Switching…' : isDemoMode ? 'Exit Demo' : 'Demo Sandbox'}
+                        </span>
+                    </button>
+                )}
                 <div
                     role="group"
                     aria-label="Terminology mode"

@@ -30,7 +30,7 @@ export function stripConfigSecrets(value: unknown): unknown {
     };
 }
 
-/** Removes a config Gemini key from a stored `config` or `_snapshot_*` payload. */
+/** Removes a config Gemini key from a stored config collection or `_snapshot_*` payload. */
 function stripStoredSecrets(key: string, value: unknown): unknown {
     if (!key.startsWith('_snapshot_')) return stripConfigSecrets(value);
     const snapshot = value as { data?: Record<string, unknown> } | null;
@@ -45,7 +45,7 @@ export function purgeSecrets(handle: Database.Database): void {
         handle.prepare(`DELETE FROM app_data WHERE key = '_secrets'`).run();
         const rows = handle.prepare(`
             SELECT key, value FROM app_data
-            WHERE (key = 'config' OR key LIKE '\\_snapshot\\_%' ESCAPE '\\') AND value LIKE '%geminiApiKey%'
+            WHERE (key IN ('config', 'live:config', 'demo:config') OR key LIKE '\\_snapshot\\_%' ESCAPE '\\') AND value LIKE '%geminiApiKey%'
         `).all() as { key: string; value: string }[];
         for (const row of rows) {
             update.run(JSON.stringify(stripStoredSecrets(row.key, JSON.parse(row.value))), row.key);

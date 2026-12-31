@@ -656,7 +656,8 @@ export function createEInvoiceRoutes(deps: EInvoiceRouteDeps) {
             return;
         }
 
-        const row = db.getEInvoiceRecord(transactionId);
+        // The ledger holds live filings only; sandbox ids can coincide with live ones.
+        const row = db.getActiveWorkspace() === 'demo' ? null : db.getEInvoiceRecord(transactionId);
         if (!row) {
             res.json({ found: false, record: null });
             return;
