@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { FormField } from './FormField.tsx';
 import { Modal } from './Modal.tsx';
 import { IconCalendar, IconLock } from './icons.tsx';
@@ -25,8 +26,9 @@ type DailyCloseSectionProps = {
 };
 
 export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter }) => {
-    const { transactions, expenses, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
+    const { transactions, expenses, purchases, paymentVouchers, dailyCloses, saveDailyClose, reopenDailyClose } = useAppData();
     const { defaultFirm } = useConfig();
+    const { t } = useTerminology();
     const currency = defaultFirm?.financials.currencySymbol || '₹';
 
     const todayKey = toDateKey(new Date());
@@ -38,8 +40,8 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
     const [showConfirm, setShowConfirm] = useState(false);
 
     const dayBook = useMemo(
-        () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers),
-        [transactions, expenses, closeDate, firmFilter, paymentVouchers]
+        () => computeDayBook(transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases),
+        [transactions, expenses, closeDate, firmFilter, paymentVouchers, purchases]
     );
 
     const existingClose = useMemo(
@@ -149,7 +151,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
             </div>
 
             <p className="text-xs text-text-muted mb-4">
-                Expected cash = cash received (sales, udhaar receipts) minus cash expenses, adjusted for bank deposits/withdrawals (Contra).
+                {t('dailyCloseFormula')}
             </p>
 
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">

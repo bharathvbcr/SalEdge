@@ -113,7 +113,8 @@ describe('cancelled transactions have zero financial, tax, and customer impact',
         assert.equal(dayBook.upiIn, 0);
 
         const summary = computePeriodSummary(allTxns, []);
-        assert.equal(summary.revenue, 5000);
+        assert.equal(summary.revenue, 3906.25);
+        assert.equal(summary.cashIn, 5000);
         assert.equal(summary.transactionCount, 1);
     });
 

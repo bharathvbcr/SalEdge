@@ -1,5 +1,5 @@
 import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductType } from '../types.ts';
-import { DEFAULT_BATTERY_HSN, calculateGSTSplit } from '../indianGST.ts';
+import { DEFAULT_BATTERY_HSN, calculateGSTSplit, roundPaise } from '../indianGST.ts';
 import { isFinalizedSaleTransaction, isNonSaleTransaction } from './transactionStatus.ts';
 
 export type AgingBucket = {
@@ -206,6 +206,9 @@ export function computeProfitLoss(
     expenses.forEach(e => {
         expenseByCategory[e.category] = (expenseByCategory[e.category] || 0) + e.amount;
     });
+    for (const category of Object.keys(expenseByCategory)) {
+        expenseByCategory[category] = roundPaise(expenseByCategory[category]);
+    }
     const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
     // A credit note must REDUCE revenue — previously `netRevenue` ignored it,
     // so returns inflated profit twice (revenue kept + COGS reversed).
@@ -213,13 +216,13 @@ export function computeProfitLoss(
     const grossProfit = netRevenue - cogs;
 
     return {
-        revenue,
-        returns,
-        netRevenue,
-        cogs,
-        grossProfit,
-        expenses: totalExpenses,
-        netProfit: grossProfit - totalExpenses,
+        revenue: roundPaise(revenue),
+        returns: roundPaise(returns),
+        netRevenue: roundPaise(netRevenue),
+        cogs: roundPaise(cogs),
+        grossProfit: roundPaise(grossProfit),
+        expenses: roundPaise(totalExpenses),
+        netProfit: roundPaise(grossProfit - totalExpenses),
         expenseByCategory,
     };
 }

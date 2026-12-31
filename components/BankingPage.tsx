@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useTerminology } from '../context/TerminologyContext.tsx';
 import { IconBuildingBank, IconWallet, IconPlus, IconTrash } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { PageHeader } from './PageHeader.tsx';
@@ -28,6 +29,7 @@ export const BankingPage: React.FC = () => {
     const { paymentVouchers, deletePaymentVoucher, transactions, expenses, purchases } = useAppData();
     const { defaultFirm } = useConfig();
     const { addPaymentVoucher } = useAppData();
+    const { t, subtitle } = useTerminology();
     
     const [voucherType, setVoucherType] = useState<'Receipt' | 'Payment' | null>(null);
     const [voucherPrefill, setVoucherPrefill] = useState<ReturnType<typeof consumeOpenVoucherFormRequest>>(null);
@@ -91,7 +93,10 @@ export const BankingPage: React.FC = () => {
 
             <div className="card-section">
                 <div className="p-4 border-b border-border-color flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <h3 className="font-bold text-text-primary">Voucher Register (Ledger)</h3>
+                    <div>
+                        <h3 className="font-bold text-text-primary">{t('voucherRegister')}</h3>
+                        <p className="text-xs text-text-muted mt-0.5">{subtitle('voucherRegister')}</p>
+                    </div>
                     <SearchInput
                         value={searchQuery}
                         onChange={setSearchQuery}

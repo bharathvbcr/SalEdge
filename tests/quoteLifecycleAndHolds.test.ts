@@ -321,7 +321,7 @@ describe('downstream reports exclude Quotation, Converted, and Expired records',
     it('excludes all non-sale quotation statuses from period summary, day book, and drawer balances', () => {
         const summary = computePeriodSummary(allTxns, []);
         assert.equal(summary.transactionCount, 1);
-        assert.equal(summary.revenue, 10000);
+        assert.equal(summary.revenue, Math.round((10000 - 1525.42) * 100) / 100);
         assert.equal(summary.cashIn, 10000);
 
         const dayBook = computeDayBook(allTxns, [], todayKey);
