@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Expense, PaymentMethod } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
@@ -32,6 +32,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({ expense, initialData, 
         amount: expense?.amount ?? initialData?.amount ?? '',
         method: (expense?.method || initialData?.method || 'Cash') as PaymentMethod,
     });
+
+    useEffect(() => {
+        setFormData({
+            date: toDateInputValue(expense?.date ?? initialData?.date),
+            category: expense?.category || initialData?.category || 'Other',
+            description: expense?.description || initialData?.description || '',
+            amount: expense?.amount ?? initialData?.amount ?? '',
+            method: (expense?.method || initialData?.method || 'Cash') as PaymentMethod,
+        });
+    }, [expense, initialData?.intentId, initialData?.date, initialData?.category, initialData?.description, initialData?.amount, initialData?.method]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();

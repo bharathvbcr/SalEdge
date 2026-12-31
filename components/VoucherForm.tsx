@@ -22,9 +22,10 @@ export const VoucherForm: React.FC<{
 
     const partyType = initialData?.partyType ?? (type === 'Receipt' ? 'Customer' : 'Supplier');
     const resolvedParty = useMemo(() => {
-        if (!initialData?.partyName) return null;
-        return resolveParty(partyType, initialData.partyName, suppliers, transactions);
-    }, [initialData?.partyName, partyType, suppliers, transactions]);
+        if (!initialData?.partyName && !initialData?.partyId) return null;
+        const result = resolveParty(partyType, initialData.partyName ?? '', suppliers, transactions, initialData.partyId);
+        return result.status === 'matched' ? result.party : null;
+    }, [initialData?.partyId, initialData?.partyName, partyType, suppliers, transactions]);
 
     const [searchTerm, setSearchTerm] = useState(() => {
         if (resolvedParty) return resolvedParty.partyName;
@@ -56,6 +57,24 @@ export const VoucherForm: React.FC<{
         referenceNumber: initialData?.referenceNumber ?? '',
         notes: initialData?.notes ?? '',
     });
+
+    useEffect(() => {
+        if (initialData?.intentId == null) return;
+        setSearchTerm(resolvedParty?.partyName ?? initialData.partyName ?? '');
+        setFormData({
+            date: initialData.date ?? new Date().toISOString().split('T')[0],
+            firmId: config.preferences.defaultFirmId,
+            partyType,
+            partyId: resolvedParty?.partyId ?? '',
+            partyName: resolvedParty?.partyName ?? initialData.partyName ?? '',
+            amount: initialData.amount != null ? String(initialData.amount) : '',
+            method: initialData.method ?? 'Cash',
+            referenceNumber: initialData.referenceNumber ?? '',
+            notes: initialData.notes ?? '',
+        });
+        // Only a new intent may refill the form: background data syncs must not wipe what the user has typed.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [initialData?.intentId]);
 
     const filteredParties = useMemo(() => {
         const query = searchTerm.toLowerCase();

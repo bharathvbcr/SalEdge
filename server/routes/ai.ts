@@ -22,6 +22,7 @@ import {
 } from '../services/ai/purchaseOcrPipeline.js';
 import { checkSemanticLayerHealth } from '../services/ai/semanticLayerClient.js';
 import { getActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
+import { validateChatResponse } from '../services/ai/jsonUtils.js';
 import { getSecret } from './secrets.js';
 
 // Vision extraction is expensive; identical re-scans ("Re-extract", repeat
@@ -474,11 +475,12 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         if (!assertAiEnabled(resolved, res)) return;
 
         const provider = createAiProvider(resolved);
-        const result = await provider.chat(messages, snapshot, actionContext, {
+        const rawResult = await provider.chat(messages, snapshot, actionContext, {
             sessionId: resolveAiSessionId(req, sessionId),
         });
         res.json({
-            ...result,
+            ...validateChatResponse(rawResult, actionContext),
+            ...(rawResult.meta ? { meta: rawResult.meta } : {}),
             period: snapshot.period,
             ...(resolvedPeriodKey ? { periodKey: resolvedPeriodKey } : {}),
             periodStartDate: snapshot.periodStartDate,

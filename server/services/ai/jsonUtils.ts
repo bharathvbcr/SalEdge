@@ -1,4 +1,5 @@
 import type {
+    AiActionContext,
     AiChatAction,
     AiChatResult,
     AiInsightsResult,
@@ -6,6 +7,7 @@ import type {
     Page,
     PaymentMethod,
     PurchaseExtractionResult,
+    RejectedAiAction,
     ReportPeriodPreference,
 } from '../../../types.js';
 
@@ -26,6 +28,21 @@ const REPORT_PERIODS: ReportPeriodPreference[] = [
     'today', 'last7', 'last30', 'this_week', 'prev_week',
     'month', 'prev_month', 'this_year', 'prev_year',
 ];
+
+const SAFE_MALFORMED_REPLY = 'Sorry, I could not format that response cleanly. Please try rephrasing your request.';
+
+function normalizeEnumToken(val: unknown): string {
+    return String(val ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_-]+/g, ' ');
+}
+
+function matchEnum<T extends string>(val: unknown, allowed: readonly T[]): T | undefined {
+    const token = normalizeEnumToken(val);
+    if (!token) return undefined;
+    return allowed.find(item => normalizeEnumToken(item) === token);
+}
 
 function optionalString(val: unknown): string | undefined {
     if (val === undefined || val === null) return undefined;
@@ -60,64 +77,126 @@ function requirePositiveAmount(val: unknown, field: string): number {
 }
 
 function parseExpenseCategory(val: unknown, required = true): ExpenseCategory | undefined {
-    if (val === undefined || val === null || val === '') {
+    if (val === undefined || val === null || String(val).trim() === '') {
         if (required) throw new Error('Invalid expense category.');
         return undefined;
     }
-    const cat = String(val) as ExpenseCategory;
-    if (!EXPENSE_CATEGORIES.includes(cat)) throw new Error('Invalid expense category.');
+    const cat = matchEnum(val, EXPENSE_CATEGORIES);
+    if (!cat) throw new Error(`Invalid expense category: ${String(val).trim()}.`);
     return cat;
 }
 
 function parsePaymentMethod(val: unknown): PaymentMethod | undefined {
-    if (val === undefined || val === null || val === '') return undefined;
-    const m = String(val) as PaymentMethod;
-    if (!PAYMENT_METHODS.includes(m)) throw new Error('Invalid payment method.');
+    if (val === undefined || val === null || String(val).trim() === '') return undefined;
+    const m = matchEnum(val, PAYMENT_METHODS);
+    if (!m) throw new Error(`Invalid payment method: ${String(val).trim()}.`);
     return m;
 }
 
 function parseVoucherMethod(val: unknown): PaymentVoucherMethod | undefined {
-    if (val === undefined || val === null || val === '') return undefined;
-    const m = String(val) as PaymentVoucherMethod;
-    if (!VOUCHER_METHODS.includes(m)) throw new Error('Invalid voucher method.');
+    if (val === undefined || val === null || String(val).trim() === '') return undefined;
+    const m = matchEnum(val, VOUCHER_METHODS);
+    if (!m) throw new Error(`Invalid voucher method: ${String(val).trim()}.`);
     return m;
 }
 
 type PaymentVoucherMethod = 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
 
-function parsePage(val: unknown): Page {
-    const page = String(val) as Page;
-    if (!VALID_PAGES.includes(page)) throw new Error('Invalid page.');
+function parsePage(val: unknown, actionContext?: AiActionContext): Page {
+    const page = matchEnum(val, VALID_PAGES);
+    if (!page) throw new Error(`Invalid page: ${String(val ?? '').trim() || 'empty'}.`);
+    if (actionContext?.allowedPages && !actionContext.allowedPages.includes(page)) {
+        throw new Error(`Page "${page}" is not allowed for your role.`);
+    }
     return page;
 }
 
 function parseReportPeriod(val: unknown): ReportPeriodPreference | undefined {
-    if (val === undefined || val === null || val === '') return undefined;
-    const p = String(val) as ReportPeriodPreference;
-    if (!REPORT_PERIODS.includes(p)) throw new Error('Invalid report period.');
+    if (val === undefined || val === null || String(val).trim() === '') return undefined;
+    const p = matchEnum(val, REPORT_PERIODS);
+    if (!p) throw new Error(`Invalid report period: ${String(val).trim()}.`);
     return p;
 }
 
 function parsePartyType(val: unknown): 'Customer' | 'Supplier' {
-    const t = String(val);
-    if (t !== 'Customer' && t !== 'Supplier') throw new Error('Invalid party type.');
+    const t = matchEnum(val, ['Customer', 'Supplier'] as const);
+    if (!t) throw new Error(`Invalid party type: ${String(val ?? '').trim() || 'empty'}.`);
     return t;
 }
 
 function parseVoucherType(val: unknown): 'Receipt' | 'Payment' {
-    const t = String(val);
-    if (t !== 'Receipt' && t !== 'Payment') throw new Error('Invalid voucher type.');
+    const t = matchEnum(val, ['Receipt', 'Payment'] as const);
+    if (!t) throw new Error(`Invalid voucher type: ${String(val ?? '').trim() || 'empty'}.`);
     return t;
 }
 
-function validateAction(raw: unknown): AiChatAction {
+function namesAgree(contextName: string, claimedName: string | undefined): boolean {
+    const claimed = claimedName?.trim().toLowerCase();
+    if (!claimed) return true;
+    const known = contextName.trim().toLowerCase();
+    return known.includes(claimed) || claimed.includes(known);
+}
+
+function bindPartyFromContext(
+    partyType: 'Customer' | 'Supplier' | undefined,
+    partyName: string | undefined,
+    partyId: string | undefined,
+    actionContext?: AiActionContext,
+): { partyId?: string; partyName?: string } {
+    const parties = actionContext?.parties;
+    if (!parties || parties.length === 0) {
+        return { partyId, partyName };
+    }
+
+    const pool = partyType ? parties.filter(p => p.type === partyType) : parties;
+
+    // 1. Exact local ID match (e.g. supplier id or full "Name|Phone" customer id)
+    if (partyId) {
+        const exactById = pool.find(p => p.id === partyId);
+        // A model that pairs one party's id with another's name is guessing: trust neither, let the name resolve.
+        if (exactById && namesAgree(exactById.name, partyName)) {
+            return { partyId: exactById.id, partyName: exactById.name };
+        }
+
+        // 2. Scrubbed cloud ID fallback (e.g. "Rajesh|" after scrubContactPii stripped the phone).
+        // Only bind when there is a single unambiguous exact match; otherwise leave partyId
+        // undefined so the client inline disambiguation picker handles it safely.
+        if (partyId.endsWith('|')) {
+            const scrubbedName = partyId.slice(0, -1).trim().toLowerCase();
+            if (scrubbedName) {
+                const scrubbedMatches = pool.filter(
+                    p => p.name.trim().toLowerCase() === scrubbedName || p.id.toLowerCase().startsWith(partyId.toLowerCase()),
+                );
+                if (scrubbedMatches.length === 1) {
+                    return { partyId: scrubbedMatches[0].id, partyName: scrubbedMatches[0].name };
+                }
+                return { partyId: undefined, partyName: partyName ?? partyId.slice(0, -1).trim() };
+            }
+        }
+    }
+
+    // 3. Name-only exact match fallback (only bind when unambiguous).
+    // If 0 matches exist, leave partyId undefined and preserve partyName so customers
+    // outside the 50-party context cap still resolve through the local client picker.
+    if (partyName) {
+        const normalized = partyName.trim().toLowerCase();
+        const exactByName = pool.filter(p => p.name.trim().toLowerCase() === normalized);
+        if (exactByName.length === 1) {
+            return { partyId: exactByName[0].id, partyName: exactByName[0].name };
+        }
+    }
+
+    return { partyId: undefined, partyName };
+}
+
+function validateAction(raw: unknown, actionContext?: AiActionContext): AiChatAction {
     if (!raw || typeof raw !== 'object') throw new Error('Invalid action.');
     const obj = raw as Record<string, unknown>;
-    const type = String(obj.type);
+    const type = String(obj.type ?? '').trim().toLowerCase();
 
     switch (type) {
         case 'navigate':
-            return { type: 'navigate', page: parsePage(obj.page) };
+            return { type: 'navigate', page: parsePage(obj.page, actionContext) };
         case 'add_expense':
             return {
                 type: 'add_expense',
@@ -127,18 +206,24 @@ function validateAction(raw: unknown): AiChatAction {
                 amount: requirePositiveAmount(obj.amount, 'amount'),
                 method: parsePaymentMethod(obj.method),
             };
-        case 'add_payment_voucher':
+        case 'add_payment_voucher': {
+            const partyType = parsePartyType(obj.partyType);
+            const rawPartyName = requireString(obj, 'partyName');
+            const rawPartyId = optionalString(obj.partyId);
+            const bound = bindPartyFromContext(partyType, rawPartyName, rawPartyId, actionContext);
             return {
                 type: 'add_payment_voucher',
                 voucherType: parseVoucherType(obj.voucherType),
-                partyType: parsePartyType(obj.partyType),
-                partyName: requireString(obj, 'partyName'),
+                partyType,
+                partyName: bound.partyName ?? rawPartyName,
+                ...(bound.partyId ? { partyId: bound.partyId } : {}),
                 amount: requirePositiveAmount(obj.amount, 'amount'),
                 method: parseVoucherMethod(obj.method),
                 date: optionalString(obj.date),
                 referenceNumber: optionalString(obj.referenceNumber),
                 notes: optionalString(obj.notes),
             };
+        }
         case 'open_expense_form':
             return {
                 type: 'open_expense_form',
@@ -148,18 +233,24 @@ function validateAction(raw: unknown): AiChatAction {
                 amount: optionalNumber(obj.amount),
                 method: parsePaymentMethod(obj.method),
             };
-        case 'open_voucher_form':
+        case 'open_voucher_form': {
+            const partyType = obj.partyType ? parsePartyType(obj.partyType) : undefined;
+            const rawPartyName = optionalString(obj.partyName);
+            const rawPartyId = optionalString(obj.partyId);
+            const bound = bindPartyFromContext(partyType, rawPartyName, rawPartyId, actionContext);
             return {
                 type: 'open_voucher_form',
                 voucherType: parseVoucherType(obj.voucherType),
-                partyType: obj.partyType ? parsePartyType(obj.partyType) : undefined,
-                partyName: optionalString(obj.partyName),
+                partyType,
+                partyName: bound.partyName,
+                ...(bound.partyId ? { partyId: bound.partyId } : {}),
                 amount: optionalNumber(obj.amount),
                 method: parseVoucherMethod(obj.method),
                 date: optionalString(obj.date),
                 referenceNumber: optionalString(obj.referenceNumber),
                 notes: optionalString(obj.notes),
             };
+        }
         case 'open_sale':
             return {
                 type: 'open_sale',
@@ -188,11 +279,19 @@ function validateAction(raw: unknown): AiChatAction {
         case 'view_receipt':
             return { type: 'view_receipt', transactionId: requireString(obj, 'transactionId') };
         default:
-            throw new Error(`Unknown action type: ${type}`);
+            throw new Error(`Unknown action type: ${type || 'empty'}`);
     }
 }
 
-export function validateChatResponse(raw: unknown): AiChatResult {
+function extractRawActionType(raw: unknown): string {
+    if (raw && typeof raw === 'object' && 'type' in raw) {
+        const t = optionalString((raw as Record<string, unknown>).type);
+        if (t) return t;
+    }
+    return 'unknown';
+}
+
+export function validateChatResponse(raw: unknown, actionContext?: AiActionContext): AiChatResult {
     if (!raw || typeof raw !== 'object') {
         throw new Error('Invalid chat response.');
     }
@@ -200,34 +299,58 @@ export function validateChatResponse(raw: unknown): AiChatResult {
     const reply = optionalString(obj.reply);
     if (!reply) throw new Error('Chat response missing reply.');
 
+    const existingRejected: RejectedAiAction[] = Array.isArray(obj.rejectedActions)
+        ? obj.rejectedActions
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+            .map(r => ({
+                type: optionalString(r.type) ?? 'unknown',
+                reason: optionalString(r.reason) ?? 'Invalid action.',
+            }))
+        : [];
+
     const actionsRaw = obj.actions;
     if (actionsRaw === undefined || actionsRaw === null) {
-        return { reply };
+        return existingRejected.length > 0 ? { reply, rejectedActions: existingRejected } : { reply };
     }
     if (!Array.isArray(actionsRaw)) {
         throw new Error('Chat actions must be an array.');
     }
 
     const actions: AiChatAction[] = [];
-    if (Array.isArray(actionsRaw)) {
-        actionsRaw.forEach((a) => {
-            try {
-                actions.push(validateAction(a));
-            } catch {
-                // Skip invalid actions; keep reply usable.
-            }
-        });
-    }
+    const rejectedActions: RejectedAiAction[] = [...existingRejected];
+    actionsRaw.forEach((a) => {
+        try {
+            actions.push(validateAction(a, actionContext));
+        } catch (err) {
+            rejectedActions.push({
+                type: extractRawActionType(a),
+                reason: err instanceof Error ? err.message : 'Invalid action.',
+            });
+        }
+    });
 
-    return actions.length > 0 ? { reply, actions } : { reply };
+    return {
+        reply,
+        ...(actions.length > 0 ? { actions } : {}),
+        ...(rejectedActions.length > 0 ? { rejectedActions } : {}),
+    };
 }
 
-export function parseChatResponseText(text: string): AiChatResult {
+function looksLikeJsonPayload(text: string): boolean {
+    if (/^\s*(?:```|[\[{])/.test(text)) return true;
+    if (text.includes('{') && (text.includes('}') || text.includes('"'))) return true;
+    return false;
+}
+
+export function parseChatResponseText(text: string, actionContext?: AiActionContext): AiChatResult {
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error('Empty response from AI.');
     try {
-        return validateChatResponse(parseJsonFromText(text));
+        return validateChatResponse(parseJsonFromText(trimmed), actionContext);
     } catch {
-        const trimmed = text.trim();
-        if (!trimmed) throw new Error('Empty response from AI.');
+        if (looksLikeJsonPayload(trimmed)) {
+            return { reply: SAFE_MALFORMED_REPLY };
+        }
         return { reply: trimmed };
     }
 }

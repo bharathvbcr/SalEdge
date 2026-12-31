@@ -12,8 +12,17 @@ const REPORTS_FILTER_KEY = 'bsms_reports_filter';
 
 export const PAGE_INTENT_EVENT = 'bsms-page-intent';
 
-function notifyPageIntent() {
-    window.dispatchEvent(new CustomEvent(PAGE_INTENT_EVENT));
+let intentSequence = 0;
+
+function nextIntentId(): number {
+    intentSequence += 1;
+    return intentSequence;
+}
+
+function notifyPageIntent(intentId: number) {
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(PAGE_INTENT_EVENT, { detail: { intentId } }));
+    }
 }
 
 export function subscribePageIntents(listener: () => void): () => void {
@@ -22,6 +31,7 @@ export function subscribePageIntents(listener: () => void): () => void {
 }
 
 export interface SaleCustomerPrefill {
+    intentId?: number;
     customerName: string;
     customerPhone: string;
     vehicleNumber?: string;
@@ -30,11 +40,13 @@ export interface SaleCustomerPrefill {
 }
 
 export interface InventorySearchPrefill {
+    intentId?: number;
     query?: string;
     lowStockOnly?: boolean;
 }
 
 export interface ExpenseFormPrefill {
+    intentId?: number;
     date?: string;
     category?: Expense['category'];
     description?: string;
@@ -43,8 +55,10 @@ export interface ExpenseFormPrefill {
 }
 
 export interface VoucherFormPrefill {
+    intentId?: number;
     voucherType?: 'Receipt' | 'Payment';
     partyType?: 'Customer' | 'Supplier';
+    partyId?: string;
     partyName?: string;
     amount?: number;
     method?: 'Cash' | 'Card' | 'UPI' | 'Bank Transfer';
@@ -54,129 +68,188 @@ export interface VoucherFormPrefill {
 }
 
 export interface ReportsFilterPrefill {
+    intentId?: number;
     period?: ReportPeriod | ReportPeriodPreference;
     firmId?: string;
 }
 
-export function requestOpenServiceJob() {
-    sessionStorage.setItem(OPEN_SERVICE_JOB_KEY, '1');
-    notifyPageIntent();
+export interface OpenServiceJobIntent {
+    intentId: number;
 }
 
-export function consumeOpenServiceJobRequest(): boolean {
-    const v = sessionStorage.getItem(OPEN_SERVICE_JOB_KEY);
-    if (v) {
-        sessionStorage.removeItem(OPEN_SERVICE_JOB_KEY);
-        return true;
+export interface WarrantySearchIntent {
+    intentId: number;
+    query: string;
+}
+
+export interface ViewReceiptIntent {
+    intentId: number;
+    transactionId: string;
+}
+
+export function requestOpenServiceJob(): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(OPEN_SERVICE_JOB_KEY, JSON.stringify({ intentId }));
+    notifyPageIntent(intentId);
+    return intentId;
+}
+
+export function consumeOpenServiceJobRequest(): OpenServiceJobIntent | null {
+    const raw = sessionStorage.getItem(OPEN_SERVICE_JOB_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(OPEN_SERVICE_JOB_KEY);
+    try {
+        const parsed = JSON.parse(raw) as Partial<OpenServiceJobIntent>;
+        if (parsed && typeof parsed === 'object' && typeof parsed.intentId === 'number') {
+            return { intentId: parsed.intentId };
+        }
+    } catch {
+        // Legacy '1' marker fallback
     }
-    return false;
+    return { intentId: nextIntentId() };
 }
 
-export function requestWarrantySearch(query: string) {
-    sessionStorage.setItem(WARRANTY_SEARCH_KEY, query);
-    notifyPageIntent();
+export function requestWarrantySearch(query: string): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(WARRANTY_SEARCH_KEY, JSON.stringify({ intentId, query }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeWarrantySearchRequest(): string | null {
-    const v = sessionStorage.getItem(WARRANTY_SEARCH_KEY);
-    if (v) {
-        sessionStorage.removeItem(WARRANTY_SEARCH_KEY);
-        return v;
+export function consumeWarrantySearchRequest(): WarrantySearchIntent | null {
+    const raw = sessionStorage.getItem(WARRANTY_SEARCH_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(WARRANTY_SEARCH_KEY);
+    try {
+        const parsed = JSON.parse(raw) as Partial<WarrantySearchIntent>;
+        if (parsed && typeof parsed === 'object' && typeof parsed.query === 'string') {
+            return { intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId(), query: parsed.query };
+        }
+    } catch {
+        // Legacy raw string fallback
     }
-    return null;
+    return { intentId: nextIntentId(), query: raw };
 }
 
-export function requestSaleCustomerPrefill(prefill: SaleCustomerPrefill) {
-    sessionStorage.setItem(SALE_CUSTOMER_PREFILL_KEY, JSON.stringify(prefill));
-    notifyPageIntent();
+export function requestSaleCustomerPrefill(prefill: SaleCustomerPrefill): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(SALE_CUSTOMER_PREFILL_KEY, JSON.stringify({ ...prefill, intentId }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeSaleCustomerPrefill(): SaleCustomerPrefill | null {
+export function consumeSaleCustomerPrefill(): (SaleCustomerPrefill & { intentId: number }) | null {
     try {
         const raw = sessionStorage.getItem(SALE_CUSTOMER_PREFILL_KEY);
         if (!raw) return null;
         sessionStorage.removeItem(SALE_CUSTOMER_PREFILL_KEY);
-        return JSON.parse(raw) as SaleCustomerPrefill;
+        const parsed = JSON.parse(raw) as SaleCustomerPrefill;
+        return { ...parsed, intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId() };
     } catch {
         return null;
     }
 }
 
-export function requestInventorySearch(prefill: InventorySearchPrefill) {
-    sessionStorage.setItem(INVENTORY_SEARCH_KEY, JSON.stringify(prefill));
-    notifyPageIntent();
+export function requestInventorySearch(prefill: InventorySearchPrefill): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(INVENTORY_SEARCH_KEY, JSON.stringify({ ...prefill, intentId }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeInventorySearchRequest(): InventorySearchPrefill | null {
+export function consumeInventorySearchRequest(): (InventorySearchPrefill & { intentId: number }) | null {
     try {
         const raw = sessionStorage.getItem(INVENTORY_SEARCH_KEY);
         if (!raw) return null;
         sessionStorage.removeItem(INVENTORY_SEARCH_KEY);
-        return JSON.parse(raw) as InventorySearchPrefill;
+        const parsed = JSON.parse(raw) as InventorySearchPrefill;
+        return { ...parsed, intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId() };
     } catch {
         return null;
     }
 }
 
-export function requestViewReceipt(transactionId: string) {
-    sessionStorage.setItem(VIEW_RECEIPT_KEY, transactionId);
-    notifyPageIntent();
+export function requestViewReceipt(transactionId: string): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(VIEW_RECEIPT_KEY, JSON.stringify({ intentId, transactionId }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeViewReceiptRequest(): string | null {
+export function consumeViewReceiptRequest(): ViewReceiptIntent | null {
     try {
-        const id = sessionStorage.getItem(VIEW_RECEIPT_KEY);
-        if (!id) return null;
+        const raw = sessionStorage.getItem(VIEW_RECEIPT_KEY);
+        if (!raw) return null;
         sessionStorage.removeItem(VIEW_RECEIPT_KEY);
-        return id;
+        try {
+            const parsed = JSON.parse(raw) as Partial<ViewReceiptIntent>;
+            if (parsed && typeof parsed === 'object' && typeof parsed.transactionId === 'string') {
+                return {
+                    intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId(),
+                    transactionId: parsed.transactionId,
+                };
+            }
+        } catch {
+            // Legacy raw string fallback
+        }
+        return { intentId: nextIntentId(), transactionId: raw };
     } catch {
         return null;
     }
 }
 
-export function requestOpenExpenseForm(prefill?: ExpenseFormPrefill) {
-    sessionStorage.setItem(OPEN_EXPENSE_FORM_KEY, JSON.stringify(prefill ?? {}));
-    notifyPageIntent();
+export function requestOpenExpenseForm(prefill?: ExpenseFormPrefill): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(OPEN_EXPENSE_FORM_KEY, JSON.stringify({ ...(prefill ?? {}), intentId }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeOpenExpenseFormRequest(): ExpenseFormPrefill | null {
+export function consumeOpenExpenseFormRequest(): (ExpenseFormPrefill & { intentId: number }) | null {
     try {
         const raw = sessionStorage.getItem(OPEN_EXPENSE_FORM_KEY);
         if (!raw) return null;
         sessionStorage.removeItem(OPEN_EXPENSE_FORM_KEY);
-        return JSON.parse(raw) as ExpenseFormPrefill;
+        const parsed = JSON.parse(raw) as ExpenseFormPrefill;
+        return { ...parsed, intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId() };
     } catch {
         return null;
     }
 }
 
-export function requestOpenVoucherForm(voucherType: 'Receipt' | 'Payment', prefill?: VoucherFormPrefill) {
-    sessionStorage.setItem(OPEN_VOUCHER_FORM_KEY, JSON.stringify({ voucherType, ...prefill }));
-    notifyPageIntent();
+export function requestOpenVoucherForm(voucherType: 'Receipt' | 'Payment', prefill?: VoucherFormPrefill): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(OPEN_VOUCHER_FORM_KEY, JSON.stringify({ voucherType, ...prefill, intentId }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeOpenVoucherFormRequest(): (VoucherFormPrefill & { voucherType: 'Receipt' | 'Payment' }) | null {
+export function consumeOpenVoucherFormRequest(): (VoucherFormPrefill & { voucherType: 'Receipt' | 'Payment'; intentId: number }) | null {
     try {
         const raw = sessionStorage.getItem(OPEN_VOUCHER_FORM_KEY);
         if (!raw) return null;
         sessionStorage.removeItem(OPEN_VOUCHER_FORM_KEY);
-        return JSON.parse(raw) as VoucherFormPrefill & { voucherType: 'Receipt' | 'Payment' };
+        const parsed = JSON.parse(raw) as VoucherFormPrefill & { voucherType: 'Receipt' | 'Payment' };
+        return { ...parsed, intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId() };
     } catch {
         return null;
     }
 }
 
-export function requestReportsFilter(prefill: ReportsFilterPrefill) {
-    sessionStorage.setItem(REPORTS_FILTER_KEY, JSON.stringify(prefill));
-    notifyPageIntent();
+export function requestReportsFilter(prefill: ReportsFilterPrefill): number {
+    const intentId = nextIntentId();
+    sessionStorage.setItem(REPORTS_FILTER_KEY, JSON.stringify({ ...prefill, intentId }));
+    notifyPageIntent(intentId);
+    return intentId;
 }
 
-export function consumeReportsFilterRequest(): ReportsFilterPrefill | null {
+export function consumeReportsFilterRequest(): (ReportsFilterPrefill & { intentId: number }) | null {
     try {
         const raw = sessionStorage.getItem(REPORTS_FILTER_KEY);
         if (!raw) return null;
         sessionStorage.removeItem(REPORTS_FILTER_KEY);
-        return JSON.parse(raw) as ReportsFilterPrefill;
+        const parsed = JSON.parse(raw) as ReportsFilterPrefill;
+        return { ...parsed, intentId: typeof parsed.intentId === 'number' ? parsed.intentId : nextIntentId() };
     } catch {
         return null;
     }

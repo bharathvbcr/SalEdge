@@ -591,11 +591,17 @@ export interface AiInsightsResult {
     meta?: AiResponseMeta;
 }
 
+export interface RejectedAiAction {
+    type: string;
+    reason: string;
+}
+
 export interface AiChatMessage {
     role: 'user' | 'assistant';
     content: string;
     actions?: AiChatAction[];
     resolvedPeriod?: AiResolvedPeriod;
+    rejectedActions?: RejectedAiAction[];
 }
 
 export type ExpenseCategory = Expense['category'];
@@ -615,6 +621,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType: 'Customer' | 'Supplier';
           partyName: string;
+          partyId?: string;
           amount: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -634,6 +641,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType?: 'Customer' | 'Supplier';
           partyName?: string;
+          partyId?: string;
           amount?: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -673,6 +681,7 @@ export interface AiChatResult {
     periodKey?: ReportPeriodPreference;
     periodStartDate?: string;
     periodEndDate?: string;
+    rejectedActions?: RejectedAiAction[];
     meta?: AiResponseMeta;
 }
 

@@ -100,7 +100,7 @@ function readCachedChat(
         };
     }
     try {
-        const value = validateChatResponse(parseJsonFromText(result.response));
+        const value = validateChatResponse(parseJsonFromText(result.response), actionContext);
         // A similarity match is not proof the amounts and parties are the ones just asked for.
         if (value.actions?.some(action => !isReadOnlyAction(action))) return {};
         return { value };
@@ -532,7 +532,7 @@ export function createAiRouter(
                         );
                     }
 
-                    const parsed = parseChatResponseText(result.response);
+                    const parsed = parseChatResponseText(result.response, actionContext);
                     const tpl = isSingleTurn
                         ? extractIntentTemplate(latest, parsed, snapshot, actionContext)
                         : null;

@@ -74,9 +74,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
 
     const getActionWarning = useCallback((action: AiChatAction): string | undefined => {
         if (action.type !== 'add_payment_voucher') return undefined;
-        const party = resolveParty(action.partyType, action.partyName, suppliers, transactions);
-        if (!party) {
-            return `Could not match ${action.partyType.toLowerCase()} "${action.partyName}". Confirm opens Banking to pick the party.`;
+        const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId);
+        if (resolution.status === 'none') {
+            return `Could not match ${action.partyType.toLowerCase()} "${action.partyName}". Use "Edit in Banking" to pick the party.`;
         }
         return undefined;
     }, [suppliers, transactions]);
@@ -112,6 +112,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                 content: result.reply,
                 actions: result.actions,
                 resolvedPeriod,
+                rejectedActions: result.rejectedActions,
             }]);
             requestAnimationFrame(() => {
                 scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -124,9 +125,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
         }
     }, [aiSettings, loading, messages, activePeriod, actionContext]);
 
-    const handleActionStatusChange = useCallback((key: string, status: 'done' | 'dismissed') => {
+    const handleActionStatusChange = useCallback((key: string, status: 'done' | 'dismissed', meta?: { navigated?: boolean }) => {
         setActionStatuses(prev => ({ ...prev, [key]: status }));
-        if (status === 'done') {
+        if (status === 'done' && meta?.navigated) {
             setIsOpen(false);
         }
     }, []);
@@ -146,7 +147,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
             </button>
 
             {isOpen && createPortal(
-                <div className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(70vh,32rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden">
+                <div className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(75vh,34rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden">
                     <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border-color bg-bg-tertiary/60">
                         <div className="min-w-0">
                             <h2 className="font-bold text-text-primary flex items-center gap-2">
@@ -219,6 +220,23 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                                     )}
                                     <div>{msg.content}</div>
                                 </div>
+                                {msg.role === 'assistant' && msg.rejectedActions && msg.rejectedActions.length > 0 && (
+                                    <div
+                                        role="status"
+                                        className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 space-y-1"
+                                    >
+                                        <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                                            Some suggested actions could not be prepared:
+                                        </p>
+                                        <ul className="list-disc pl-4 space-y-0.5 text-xs text-amber-800 dark:text-amber-300">
+                                            {msg.rejectedActions.map((rejected, rejectedIndex) => (
+                                                <li key={`${i}-rejected-${rejectedIndex}`}>
+                                                    <span className="font-medium">{rejected.type}</span>: {rejected.reason}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
                                 {msg.role === 'assistant' && msg.actions?.map((action, actionIndex) => {
                                     const actionKey = `${i}-${actionIndex}-${action.type}`;
                                     const status = actionStatuses[actionKey] ?? 'pending';

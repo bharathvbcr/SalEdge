@@ -213,7 +213,7 @@ export function createOllamaProvider(settings: ResolvedAiSettings): AiProvider {
                 numPredict: OLLAMA_DEFAULT_NUM_PREDICT,
                 timeoutMs: remainingMs,
             });
-            const parsed = parseChatResponseText(text);
+            const parsed = parseChatResponseText(text, actionContext);
             return {
                 ...parsed,
                 meta: {

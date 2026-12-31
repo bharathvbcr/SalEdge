@@ -254,6 +254,38 @@ describe('Tier 2 templates never carry figures or claims that hydration cannot r
     });
 });
 
+describe('cached actions pass the same server validation as fresh ones', () => {
+    it('rejects a template whose page the current role may not open', () => {
+        const template: IntentTemplate = {
+            version: 1,
+            kind: 'navigation',
+            replyTemplate: 'Opening Reports.',
+            actionsTemplate: [{ type: 'navigate', page: 'Reports' }],
+            requiredSlots: [],
+            guards: [],
+            domains: ['actions'],
+        };
+        assert.equal(hydrateTemplate(template, makeSnapshot(), makeActionContext()).ok, true);
+        for (const allowedPages of [['Sales'], []] as AiActionContext['allowedPages'][]) {
+            const denied = hydrateTemplate(template, makeSnapshot(), makeActionContext({ allowedPages }));
+            assert.equal(denied.ok, false);
+            if (denied.ok === false) assert.equal(denied.reason, 'unsafe_action');
+        }
+    });
+
+    it('never templates a reply whose action was rejected', () => {
+        assert.equal(
+            extractIntentTemplate(
+                'Total revenue',
+                { reply: 'Total revenue is ₹1,25,000.', rejectedActions: [{ type: 'navigate', reason: 'not allowed' }] },
+                makeSnapshot(),
+                makeActionContext(),
+            ),
+            null,
+        );
+    });
+});
+
 describe('server/routes/data.ts write invalidation hooks', () => {
     let tmpDir: string;
     const calls: SemanticInvalidateRequest[] = [];
@@ -593,5 +625,37 @@ describe('AI router integration with semantic layer (clean queries, Tier 2 hydra
         await provider.chat(ask, makeSnapshot({ periodStartDate: '2026-11-30', periodEndDate: '2026-12-30' }), makeActionContext());
         assert.notEqual(queryPayloads[0]?.cache_scope, queryPayloads[2]?.cache_scope);
         assert.equal(storedTemplates.length, 0);
+    });
+
+    it('applies the current role to a Tier 1 hit', async () => {
+        const provider = createAiRouter({
+            enabled: true,
+            provider: 'ollama',
+            geminiModel: 'gemini-2.0-flash',
+            ollamaBaseUrl: ollamaUrl,
+            ollamaVisionModel: 'llama3.2-vision',
+            ollamaTextModel: 'llama3.2:3b',
+            semanticLayerEnabled: true,
+            semanticLayerUrl: semanticUrl,
+            allowCloudFallback: false,
+        }, { breakers: new CircuitBreakerRegistry() });
+        nextQueryHandler = () => ({
+            response: JSON.stringify({ reply: 'Opening Reports.', actions: [{ type: 'navigate', page: 'Reports' }] }),
+            cache_hit: true,
+            cache_tier: 'exact',
+            entry_id: 'exact-2',
+            model_id: 'cache',
+            complexity_score: 0,
+            semantic_latency_ms: 1,
+            total_latency_ms: 1,
+            diagnostics: {},
+        });
+        const result = await provider.chat(
+            [{ role: 'user', content: 'Open reports page' }],
+            makeSnapshot(),
+            makeActionContext({ allowedPages: ['Sales'] }),
+        );
+        assert.equal(result.actions, undefined);
+        assert.equal(result.rejectedActions?.[0]?.type, 'navigate');
     });
 });

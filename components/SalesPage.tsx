@@ -20,6 +20,7 @@ import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
+import { useToast } from '../context/ToastContext.tsx';
 
 type ActiveTab = 'sales' | 'quotations' | 'returns';
 type QuotationFilter = 'all' | EffectiveQuotationStatus;
@@ -34,6 +35,7 @@ export const SalesPage: React.FC = () => {
     const { productTypes } = useMasterData();
     const { userRole } = useAuth();
     const { config, defaultFirm } = useConfig();
+    const { addToast } = useToast();
     const saleCategories = config.preferences.saleCategories ?? [];
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
     const [isFormOpen, setFormOpen] = useState(false);
@@ -179,15 +181,20 @@ export const SalesPage: React.FC = () => {
             setActiveTab('sales');
             openNewSaleForm();
         }
-        const receiptId = consumeViewReceiptRequest();
-        if (receiptId) {
-            const tx = transactions.find(t => t.id === receiptId);
+        const receiptRequest = consumeViewReceiptRequest();
+        if (receiptRequest) {
+            const needle = receiptRequest.transactionId.trim().toLowerCase();
+            const tx = transactions.find(
+                t => t.id.toLowerCase() === needle || (t.invoiceNumber?.trim().toLowerCase() === needle),
+            );
             if (tx) {
                 setActiveTab('sales');
                 openReceiptForTransaction(tx);
+            } else {
+                addToast(`Receipt "${receiptRequest.transactionId}" not found.`, 'error');
             }
         }
-    }, [openNewSaleForm, transactions, openReceiptForTransaction]);
+    }, [openNewSaleForm, transactions, openReceiptForTransaction, addToast]);
 
     usePageIntent(applySalesPageIntent);
 

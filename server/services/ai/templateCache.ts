@@ -282,7 +282,10 @@ export function hydrateTemplate(
         const validated = validateChatResponse({
             reply: hydratedReply,
             actions: rawTemplate.actionsTemplate,
-        });
+        }, actionContext);
+        if (validated.rejectedActions) {
+            return { ok: false, reason: 'unsafe_action', detail: validated.rejectedActions[0]?.reason };
+        }
         return { ok: true, result: validated };
     } catch (err) {
         return {
@@ -427,6 +430,9 @@ export function extractIntentTemplate(
 ): IntentTemplate | null {
     const trimmedQuery = query.trim();
     if (!trimmedQuery || !result.reply?.trim()) return null;
+
+    // A reply that promises an action the server refused must not be replayed.
+    if (result.rejectedActions?.length) return null;
 
     const actions = result.actions ?? [];
     // Never template mutating/transactional actions or party-specific workflows.
