@@ -1,8 +1,97 @@
-import { Firm, ProductType, Transaction, Purchase } from '../types.ts';
-import { getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.ts';
-import { resolveTransactionTaxLines } from './gstBackfill.ts';
-import { computeHsnSummary, HsnSummaryRow } from './reports.ts';
-import { isFinalizedSaleTransaction } from './transactionStatus.ts';
+import { Firm, ProductType, Transaction, Purchase, Supplier } from '../types.js';
+import { getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.js';
+import { resolveTransactionTaxLines } from './gstBackfill.js';
+import { computeHsnSummary, HsnSummaryRow } from './reports.js';
+import { resolvePurchaseSupply } from './gstCompliance.js';
+import { isFinalizedSaleTransaction } from './transactionStatus.js';
+import { toCsv } from './exportEscaping.js';
+
+type FirmLookupEntry = Pick<Firm, 'shopDetails'> & Partial<Pick<Firm, 'financials'>>;
+
+export type Gstr3bLookupContext = {
+    /** Supplier GSTINs, used to derive IGST for legacy bills without stored splits. */
+    suppliersById?: Map<string, Pick<Supplier, 'gstin'>> | Record<string, Pick<Supplier, 'gstin'>>;
+    /** Firm GSTINs and regimes; Composition firms are excluded from outward supplies and ITC. */
+    firmsById?: Map<string, FirmLookupEntry> | Record<string, FirmLookupEntry>;
+};
+
+export function buildGstLookup(firms: Firm[], suppliers: Supplier[] = []): Gstr3bLookupContext {
+    return {
+        firmsById: new Map(firms.map(f => [f.id, f])),
+        suppliersById: new Map(suppliers.map(s => [s.id, s])),
+    };
+}
+
+function getFromLookup<T>(source: Map<string, T> | Record<string, T> | undefined, id: string): T | undefined {
+    if (!source) return undefined;
+    if (source instanceof Map) return source.get(id);
+    return source[id];
+}
+
+export function isCompositionFirmId(firmId: string, lookup?: Gstr3bLookupContext): boolean {
+    return getFromLookup(lookup?.firmsById, firmId)?.financials?.taxRegime === 'Composition';
+}
+
+/**
+ * Input tax on a purchase bill by head. Prefers the bill-level split captured at
+ * entry/import, then item-level splits, then derives it from the supplier and firm
+ * states for legacy bills. The one source for GSTR-3B ITC and accounting exports.
+ */
+export function resolvePurchaseTaxSplit(
+    p: Purchase,
+    lookup?: Gstr3bLookupContext
+): { cgst: number; sgst: number; igst: number; total: number } {
+    let cgst = 0;
+    let sgst = 0;
+    let igst = 0;
+    if (p.totalCgst != null || p.totalSgst != null || p.totalIgst != null) {
+        cgst = p.totalCgst ?? 0;
+        sgst = p.totalSgst ?? 0;
+        igst = p.totalIgst ?? 0;
+    } else if (p.items.length > 0 && p.items.every(
+        item => item.cgstAmount != null || item.sgstAmount != null || item.igstAmount != null
+    )) {
+        p.items.forEach(item => {
+            cgst += item.cgstAmount ?? 0;
+            sgst += item.sgstAmount ?? 0;
+            igst += item.igstAmount ?? 0;
+        });
+    } else {
+        const { isInterstate } = resolvePurchaseSupply({
+            isInterstate: p.isInterstate,
+            placeOfSupply: p.placeOfSupply,
+            supplierGstin: getFromLookup(lookup?.suppliersById, p.supplierId)?.gstin,
+            firmGstin: getFromLookup(lookup?.firmsById, p.firmId)?.shopDetails?.gstin,
+        });
+        // Use the per-item tax captured at purchase entry (each item carries
+        // its own HSN rate) instead of back-calculating every bill at one
+        // global rate.
+        p.items.forEach(item => {
+            const split = splitTaxAmount(item.taxAmount ?? 0, isInterstate);
+            cgst += split.cgst;
+            sgst += split.sgst;
+            igst += split.igst;
+        });
+    }
+    cgst = roundPaise(cgst);
+    sgst = roundPaise(sgst);
+    igst = roundPaise(igst);
+    return { cgst, sgst, igst, total: roundPaise(cgst + sgst + igst) };
+}
+
+/**
+ * Output tax on a sale or credit note by head (positive magnitudes). Prefers the
+ * reconciled splits stored on the transaction at save time and falls back to a
+ * paise-exact derivation for legacy records.
+ */
+export function resolveOutwardTaxSplit(t: Transaction): { cgst: number; sgst: number; igst: number } {
+    if (t.isInterstate) return { cgst: 0, sgst: 0, igst: t.totalIgst ?? t.taxAmount };
+    if (t.totalCgst != null && t.totalSgst != null) {
+        return { cgst: t.totalCgst, sgst: t.totalSgst, igst: 0 };
+    }
+    const { cgst, sgst } = splitTaxAmount(t.taxAmount || 0, false);
+    return { cgst, sgst, igst: 0 };
+}
 
 export type Gstr3bSummary = {
     outwardTaxable: number;
@@ -19,14 +108,35 @@ export type Gstr3bSummary = {
     nilRatedSupplies: number;
 };
 
+export type Cmp08Summary = {
+    firmId: string;
+    firmName: string;
+    gstin: string;
+    compositionRate: number;
+    grossOutwardTurnover: number;
+    salesReturns: number;
+    netOutwardTurnover: number;
+    taxPayable: number;
+    cgstPayable: number;
+    sgstPayable: number;
+    inputTaxCredit: number;
+    invoiceCount: number;
+    returnCount: number;
+};
+
 export function computeGstr3b(
     transactions: Transaction[],
-    purchases: Purchase[]
+    purchases: Purchase[],
+    lookup?: Gstr3bLookupContext
 ): Gstr3bSummary {
     // Quotations never become supplies; Returns (credit notes) NET against
     // outward taxable supplies instead of being dropped entirely — dropping
     // them overstates the filed liability by the credit-note amount.
-    const billable = transactions.filter(t => isFinalizedSaleTransaction(t));
+    // Under Section 10(4) of the CGST Act, Composition supplies are excluded
+    // from GSTR-3B and reported via CMP-08 instead.
+    const billable = transactions.filter(
+        t => isFinalizedSaleTransaction(t) && t.taxRegime !== 'Composition' && !isCompositionFirmId(t.firmId, lookup)
+    );
 
     let outwardTaxable = 0;
     let outwardTax = 0;
@@ -39,37 +149,28 @@ export function computeGstr3b(
         const taxable = t.total - t.taxAmount;
         outwardTaxable += direction * taxable;
         outwardTax += direction * t.taxAmount;
-        // Prefer the reconciled splits stored on the transaction at save time;
-        // fall back to paise-exact derivation for legacy records.
-        if (t.isInterstate) {
-            outwardIgst += direction * (t.totalIgst ?? t.taxAmount);
-        } else if (t.totalCgst != null && t.totalSgst != null) {
-            outwardCgst += direction * t.totalCgst;
-            outwardSgst += direction * t.totalSgst;
-        } else {
-            const split = splitTaxAmount(direction * t.taxAmount, false);
-            outwardCgst += split.cgst;
-            outwardSgst += split.sgst;
-        }
+        const split = resolveOutwardTaxSplit(t);
+        outwardCgst += direction * split.cgst;
+        outwardSgst += direction * split.sgst;
+        outwardIgst += direction * split.igst;
     });
 
-    const receivedPurchases = purchases.filter(p => p.status === 'Received');
+    // Purchases belonging to Composition firms are ineligible for ITC under
+    // Section 10(4) of the CGST Act.
+    const receivedPurchases = purchases.filter(
+        p => p.status === 'Received' && !isCompositionFirmId(p.firmId, lookup)
+    );
     let inputTaxCredit = 0;
     let itcCgst = 0;
     let itcSgst = 0;
     let itcIgst = 0;
 
     receivedPurchases.forEach(p => {
-        // Use the per-item tax captured at purchase entry (each item carries
-        // its own HSN rate) instead of back-calculating every bill at one
-        // global rate.
-        p.items.forEach(item => {
-            const tax = item.taxAmount ?? 0;
-            inputTaxCredit += tax;
-            const split = splitTaxAmount(tax, false);
-            itcCgst += split.cgst;
-            itcSgst += split.sgst;
-        });
+        const split = resolvePurchaseTaxSplit(p, lookup);
+        itcCgst += split.cgst;
+        itcSgst += split.sgst;
+        itcIgst += split.igst;
+        inputTaxCredit += split.total;
     });
 
     // True net position: negative means excess ITC carried forward, which
@@ -92,19 +193,74 @@ export function computeGstr3b(
     };
 }
 
+export function computeCmp08(
+    transactions: Transaction[],
+    firm: Firm
+): Cmp08Summary {
+    const rate = firm.financials?.gstRate ?? 1;
+    if (firm.financials?.taxRegime !== 'Composition') {
+        return {
+            firmId: firm.id,
+            firmName: firm.shopDetails.name,
+            gstin: firm.shopDetails.gstin || '',
+            compositionRate: rate,
+            grossOutwardTurnover: 0,
+            salesReturns: 0,
+            netOutwardTurnover: 0,
+            taxPayable: 0,
+            cgstPayable: 0,
+            sgstPayable: 0,
+            inputTaxCredit: 0,
+            invoiceCount: 0,
+            returnCount: 0,
+        };
+    }
+
+    const billable = transactions.filter(
+        t => t.firmId === firm.id && isFinalizedSaleTransaction(t)
+    );
+
+    let grossOutwardTurnover = 0;
+    let salesReturns = 0;
+    let invoiceCount = 0;
+    let returnCount = 0;
+
+    billable.forEach(t => {
+        const turnover = t.total - t.taxAmount;
+        if (t.type === 'Return') {
+            salesReturns += turnover;
+            returnCount++;
+        } else {
+            grossOutwardTurnover += turnover;
+            invoiceCount++;
+        }
+    });
+
+    const netOutwardTurnover = roundPaise(grossOutwardTurnover - salesReturns);
+    const taxableTurnover = Math.max(0, netOutwardTurnover);
+    const taxPayable = roundPaise(taxableTurnover * (rate / 100));
+    const split = splitTaxAmount(taxPayable, false);
+
+    return {
+        firmId: firm.id,
+        firmName: firm.shopDetails.name,
+        gstin: firm.shopDetails.gstin || '',
+        compositionRate: rate,
+        grossOutwardTurnover: roundPaise(grossOutwardTurnover),
+        salesReturns: roundPaise(salesReturns),
+        netOutwardTurnover,
+        taxPayable,
+        cgstPayable: split.cgst,
+        sgstPayable: split.sgst,
+        inputTaxCredit: 0,
+        invoiceCount,
+        returnCount,
+    };
+}
+
 export function downloadCSV(data: Record<string, unknown>[], filename: string): void {
     if (data.length === 0) return;
-    const header = Object.keys(data[0]).join(',');
-    const csvRows = data.map(row =>
-        Object.values(row).map(value => {
-            const strValue = String(value);
-            if (strValue.includes(',') || strValue.includes('"') || strValue.includes('\n')) {
-                return `"${strValue.replace(/"/g, '""')}"`;
-            }
-            return strValue;
-        }).join(',')
-    );
-    const blob = new Blob([[header, ...csvRows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([toCsv(data)], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = filename;
@@ -138,28 +294,8 @@ export function exportProfitLossCsv(
     downloadCSV(rows, `P&L_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
 }
 
-export function exportAgingCsv(
-    label: string,
-    aging: {
-        current: { count: number; amount: number };
-        days31_60: { count: number; amount: number };
-        days61_90: { count: number; amount: number };
-        over90: { count: number; amount: number };
-        total: { count: number; amount: number };
-    },
-    periodLabel: string
-): void {
-    downloadCSV([
-        { Bucket: '0-30 Days', Count: aging.current.count, Amount: aging.current.amount },
-        { Bucket: '31-60 Days', Count: aging.days31_60.count, Amount: aging.days31_60.amount },
-        { Bucket: '61-90 Days', Count: aging.days61_90.count, Amount: aging.days61_90.amount },
-        { Bucket: '90+ Days', Count: aging.over90.count, Amount: aging.over90.amount },
-        { Bucket: 'Total', Count: aging.total.count, Amount: aging.total.amount },
-    ], `${label}_Aging_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
-}
-
-export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): void {
-    downloadCSV([
+export function buildGstr3bCsvRows(summary: Gstr3bSummary): Array<{ Section: string; TaxableValue: string; Tax: string }> {
+    return [
         { Section: '3.1 Outward taxable supplies', TaxableValue: summary.outwardTaxable.toFixed(2), Tax: summary.outwardTax.toFixed(2) },
         { Section: 'CGST on outward', TaxableValue: '', Tax: summary.outwardCgst.toFixed(2) },
         { Section: 'SGST on outward', TaxableValue: '', Tax: summary.outwardSgst.toFixed(2) },
@@ -167,8 +303,33 @@ export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): vo
         { Section: '4 Input Tax Credit', TaxableValue: '', Tax: summary.inputTaxCredit.toFixed(2) },
         { Section: 'ITC CGST', TaxableValue: '', Tax: summary.itcCgst.toFixed(2) },
         { Section: 'ITC SGST', TaxableValue: '', Tax: summary.itcSgst.toFixed(2) },
+        { Section: 'ITC IGST', TaxableValue: '', Tax: summary.itcIgst.toFixed(2) },
         { Section: '6.1 Net tax payable', TaxableValue: '', Tax: summary.netTaxPayable.toFixed(2) },
-    ], `GSTR3B_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
+    ];
+}
+
+export function exportGstr3bCsv(summary: Gstr3bSummary, periodLabel: string): void {
+    downloadCSV(
+        buildGstr3bCsvRows(summary),
+        `GSTR3B_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`,
+    );
+}
+
+export function exportCmp08Csv(summary: Cmp08Summary, periodLabel: string): void {
+    const halfRate = (summary.compositionRate / 2).toFixed(2);
+    downloadCSV([
+        { Field: 'Firm', Value: summary.firmName, Amount: '' },
+        { Field: 'GSTIN', Value: summary.gstin || 'N/A', Amount: '' },
+        { Field: 'Tax Regime', Value: `Composition (${summary.compositionRate}%)`, Amount: '' },
+        { Field: 'Outward Supplies (Gross Turnover)', Value: `${summary.invoiceCount} invoices`, Amount: summary.grossOutwardTurnover.toFixed(2) },
+        { Field: 'Less: Sales Returns', Value: `${summary.returnCount} returns`, Amount: (-summary.salesReturns).toFixed(2) },
+        { Field: 'Net Outward Turnover', Value: 'Table 3.1', Amount: summary.netOutwardTurnover.toFixed(2) },
+        { Field: `Composition Tax Payable (@ ${summary.compositionRate}%)`, Value: 'CGST + SGST', Amount: summary.taxPayable.toFixed(2) },
+        { Field: `CGST Payable (@ ${halfRate}%)`, Value: 'Central Tax', Amount: summary.cgstPayable.toFixed(2) },
+        { Field: `SGST Payable (@ ${halfRate}%)`, Value: 'State/UT Tax', Amount: summary.sgstPayable.toFixed(2) },
+        { Field: 'Input Tax Credit (ITC)', Value: 'Ineligible u/s 10(4) CGST Act', Amount: '0.00' },
+        { Field: 'Net Tax Payable (Cash)', Value: 'Table 3.3', Amount: summary.taxPayable.toFixed(2) },
+    ], `CMP08_${periodLabel}_${new Date().toISOString().split('T')[0]}.csv`);
 }
 
 // ---------------------------------------------------------------------------
@@ -383,7 +544,7 @@ export function getEligibleGstr1Transactions(transactions: Transaction[], firm: 
     }
     return transactions.filter(t =>
         t.firmId === firm.id &&
-        (t.status === 'Paid' || t.status === 'Due') &&
+        isFinalizedSaleTransaction(t) &&
         t.taxRegime !== 'Composition'
     );
 }

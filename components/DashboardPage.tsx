@@ -11,7 +11,7 @@ import { IconDownload, IconAlertTriangle, IconTrendingUp, IconTrendingDown, Icon
 import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
 import { requestOpenServiceJob, requestWarrantySearch, requestInventorySearch, requestViewReceipt } from '../utils/pageActions.ts';
 import { Transaction, Expense, Purchase, Page } from '../types.ts';
-import { isNonSaleTransaction } from '../utils/transactionStatus.ts';
+import { isExcludedFromTotals } from '../utils/transactionStatus.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { getUpcomingDues } from '../utils/reports.ts';
@@ -126,7 +126,7 @@ const RecentSalesWidget: React.FC<{
 
     const recentSales = useMemo(() =>
         transactions
-            .filter(t => t.type === 'Sale' && !isNonSaleTransaction(t))
+            .filter(t => t.type === 'Sale' && !isExcludedFromTotals(t))
             .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
             .slice(0, 5),
         [transactions]

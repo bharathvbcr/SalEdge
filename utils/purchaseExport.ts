@@ -1,11 +1,6 @@
 import { ProductType, Purchase, Supplier } from '../types.ts';
 import { LEGACY_CSV_HEADERS } from './purchaseImport.ts';
-
-function escapeCsv(value: string | number | undefined): string {
-    const str = value === undefined ? '' : String(value);
-    if (/[",\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-    return str;
-}
+import { escapeCsvCell } from './exportEscaping.ts';
 
 export function exportPurchasesCsv(
     purchases: Purchase[],
@@ -38,7 +33,9 @@ export function exportPurchasesCsv(
                 purchase.paymentMethod ?? '',
                 purchase.notes ?? '',
                 (item.serialNumbers ?? []).join('|'),
-            ].map(escapeCsv).join(','));
+                purchase.isInterstate !== undefined ? String(purchase.isInterstate) : '',
+                purchase.placeOfSupply ?? '',
+            ].map(escapeCsvCell).join(','));
         }
     }
 
@@ -64,6 +61,11 @@ export function exportPurchasesJson(
             paymentMethod: purchase.paymentMethod,
             paymentDueDate: purchase.paymentDueDate?.split('T')[0],
             notes: purchase.notes,
+            isInterstate: purchase.isInterstate,
+            placeOfSupply: purchase.placeOfSupply,
+            totalCgst: purchase.totalCgst,
+            totalSgst: purchase.totalSgst,
+            totalIgst: purchase.totalIgst,
             hasInvoiceImage: !!purchase.invoiceImage,
             items: purchase.items.map(item => {
                 const product = productTypes.find(p => p.id === item.productTypeId);
@@ -75,6 +77,10 @@ export function exportPurchasesJson(
                     unitPrice: item.unitPrice,
                     mrp: item.mrp,
                     taxRate: item.taxRate,
+                    hsnCode: item.hsnCode,
+                    cgstAmount: item.cgstAmount,
+                    sgstAmount: item.sgstAmount,
+                    igstAmount: item.igstAmount,
                     batchNumber: item.batchNumber,
                     serialNumbers: item.serialNumbers,
                 };

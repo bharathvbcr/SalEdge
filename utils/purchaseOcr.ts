@@ -5,10 +5,11 @@ import {
     PurchaseItem,
     Supplier,
 } from '../types.ts';
-import { getGstRateForHsn, roundPaise } from '../indianGST.ts';
 import { aiExtractPurchaseInvoice } from './api.ts';
 import { findProduct, findSupplier } from './purchaseMatching.ts';
 import { serialsForQuantity } from './serialNumbers.ts';
+import { getGstRateForHsn, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.ts';
+import { extractStateCode } from './gstCompliance.ts';
 
 export function stripDataUrlPrefix(image: string): string {
     const comma = image.indexOf(',');
@@ -18,6 +19,7 @@ export function stripDataUrlPrefix(image: string): string {
 export interface PurchaseOcrCatalog {
     suppliers: Supplier[];
     productTypes: ProductType[];
+    firmGstin?: string;
 }
 
 export interface UnmatchedOcrItem {
@@ -64,6 +66,8 @@ export interface PurchaseOcrPrefill {
     supplierId?: string;
     supplierInvoiceNumber?: string;
     date?: string;
+    isInterstate?: boolean;
+    placeOfSupply?: string;
     items: PurchaseItem[];
     stagedRows: StagedOcrRow[];
     warnings: string[];
@@ -95,19 +99,21 @@ function resolveRowTaxRate(row: ExtractionRow, product?: ProductType): { taxRate
 }
 
 function buildPurchaseItemFromExtraction(
-    productTypeId: string,
+    product: ProductType,
     row: PurchaseExtractionResult['items'][0],
-    product?: ProductType,
+    isInterstate: boolean,
 ): PurchaseItem {
     const quantity = row.quantity;
     const unitPrice = roundPaise(row.unitPrice);
+    const hsnCode = row.hsnCode || product.hsnCode;
     const { taxRate } = resolveRowTaxRate(row, product);
     const mrp = Number.isFinite(row.mrp) ? roundPaise(row.mrp as number) : Math.round(unitPrice * 1.3);
     const totalExclTax = roundPaise(unitPrice * quantity);
     const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
+    const split = splitTaxAmount(taxAmount, isInterstate);
 
     return {
-        productTypeId,
+        productTypeId: product.id,
         type: 'New',
         quantity,
         unitPrice,
@@ -117,6 +123,10 @@ function buildPurchaseItemFromExtraction(
         total: roundPaise(totalExclTax + taxAmount),
         batchNumber: row.batchNumber,
         serialNumbers: [],
+        hsnCode,
+        cgstAmount: split.cgst,
+        sgstAmount: split.sgst,
+        igstAmount: split.igst,
     };
 }
 
@@ -228,6 +238,7 @@ export function stagedRowToPurchaseItem(
         taxAmount,
         total: roundPaise(totalExclTax + taxAmount),
         batchNumber: row.batchNumber?.trim() || undefined,
+        hsnCode: row.hsnCode?.trim() || undefined,
         serialNumbers: status === 'Received'
             ? serialsForQuantity(quantity, cleanedSerials)
             : cleanedSerials.filter(Boolean),
@@ -269,6 +280,7 @@ export function mapExtractionToPrefill(
     const unmatchedItems: UnmatchedOcrItem[] = [];
 
     let supplierId: string | undefined;
+    let matchedSupplier: Supplier | undefined;
     let unmatchedSupplier: PurchaseOcrPrefill['unmatchedSupplier'];
 
     if (extraction.matchedSupplierId || extraction.supplierName || extraction.supplierGstin) {
@@ -280,6 +292,7 @@ export function mapExtractionToPrefill(
 
         if (supplier) {
             supplierId = supplier.id;
+            matchedSupplier = supplier;
             if (
                 extraction.supplierName &&
                 supplier.name.toLowerCase() !== extraction.supplierName.trim().toLowerCase()
@@ -298,6 +311,12 @@ export function mapExtractionToPrefill(
     }
 
     const stagedRows = buildStagedOcrRows(extraction, catalog);
+    const supplierState = extractStateCode(matchedSupplier?.gstin) ?? extractStateCode(extraction.supplierGstin);
+    const firmState = extractStateCode(catalog.firmGstin);
+    const placeOfSupply = supplierState || firmState || undefined;
+    const isInterstate = supplierState && firmState
+        ? isInterstateTransaction(supplierState, firmState)
+        : undefined;
 
     extraction.items.forEach((row, idx) => {
         const product = matchExtractionProduct(row, catalog.productTypes);
@@ -306,7 +325,7 @@ export function mapExtractionToPrefill(
             warnings.push(`Product not matched: "${row.description}". Create product or select manually in staging.`);
             return;
         }
-        items.push(buildPurchaseItemFromExtraction(product.id, row, product));
+        items.push(buildPurchaseItemFromExtraction(product, row, !!isInterstate));
         const itemIdx = items.length - 1;
         if (!`${product.brandName} ${product.name}`.toLowerCase().includes(row.description.toLowerCase().slice(0, 8))) {
             itemWarnings[itemIdx] = `Matched "${product.brandName} ${product.name}"`;
@@ -342,6 +361,8 @@ export function mapExtractionToPrefill(
         supplierId,
         supplierInvoiceNumber: extraction.supplierInvoiceNumber,
         date: extraction.date,
+        isInterstate,
+        placeOfSupply,
         items,
         stagedRows,
         warnings,

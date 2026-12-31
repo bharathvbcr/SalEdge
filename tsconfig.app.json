@@ -59,7 +59,11 @@
     "utils/aiBusinessSnapshot.ts",
     "utils/gstCompliance.ts",
     "utils/purchaseMatching.ts",
-    "utils/transactionStatus.ts"
+    "utils/transactionStatus.ts",
+    "utils/gstReports.ts",
+    "utils/exportEscaping.ts",
+    "utils/partyLedger.ts",
+    "utils/accountingExports.ts"
   ],
   "references": [
     { "path": "./tsconfig.shared.json" }

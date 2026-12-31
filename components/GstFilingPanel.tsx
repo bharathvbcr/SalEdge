@@ -1,9 +1,6 @@
 import React, { useMemo } from 'react';
-import { Firm, ProductType, Purchase, Transaction } from '../types.ts';
+import { Firm } from '../types.ts';
 import {
-    buildGstr1Report,
-    computeGstr3b,
-    getEligibleGstr1Transactions,
     Gstr1Report,
     Gstr3bSummary,
     reconcileGstr1And3b,
@@ -14,14 +11,14 @@ interface GstFilingPanelProps {
     firms: Firm[];
     selectedFirmId: string;
     onSelectFirmId: (firmId: string) => void;
-    periodTransactions: Transaction[];
-    periodPurchases: Purchase[];
-    productTypes: ProductType[];
+    /** The page's canonical GSTR-1 report and GSTR-3B summary for the selected firm. */
+    gstr1: Gstr1Report | null;
+    gstr3b: Gstr3bSummary | null;
     periodLabel: string;
     currencySymbol: string;
     onExportGstr1Csv: (report: Gstr1Report) => void;
     onExportGstr1Json: (report: Gstr1Report) => void;
-    onExportGstr3bCsv: (summary: Gstr3bSummary) => void;
+    onExportGstr3bCsv: () => void;
 }
 
 const fmt = (currencySymbol: string, n: number): string =>
@@ -34,9 +31,8 @@ export const GstFilingPanel: React.FC<GstFilingPanelProps> = ({
     firms,
     selectedFirmId,
     onSelectFirmId,
-    periodTransactions,
-    periodPurchases,
-    productTypes,
+    gstr1,
+    gstr3b,
     periodLabel,
     currencySymbol,
     onExportGstr1Csv,
@@ -58,17 +54,10 @@ export const GstFilingPanel: React.FC<GstFilingPanelProps> = ({
     const gstin = (selectedFirm?.shopDetails.gstin || '').trim();
     const hasValidRegularGstin = Boolean(isRegularSelected && gstin.length > 0);
 
-    const { gstr1, gstr3b, reconciliation } = useMemo(() => {
-        if (!selectedFirm || !isRegularSelected) {
-            return { gstr1: null, gstr3b: null, reconciliation: null };
-        }
-        const report = buildGstr1Report(periodTransactions, selectedFirm, productTypes);
-        const eligible = getEligibleGstr1Transactions(periodTransactions, selectedFirm);
-        const firmPurchases = periodPurchases.filter(p => p.firmId === selectedFirm.id);
-        const summary3b = computeGstr3b(eligible, firmPurchases);
-        const recon = reconcileGstr1And3b(report, summary3b);
-        return { gstr1: report, gstr3b: summary3b, reconciliation: recon };
-    }, [selectedFirm, isRegularSelected, periodTransactions, periodPurchases, productTypes]);
+    const reconciliation = useMemo(
+        () => (gstr1 && gstr3b ? reconcileGstr1And3b(gstr1, gstr3b) : null),
+        [gstr1, gstr3b]
+    );
 
     const exportDisabled = !hasValidRegularGstin || !gstr1 || gstr1.eligibleTransactionCount === 0;
 
@@ -270,7 +259,7 @@ export const GstFilingPanel: React.FC<GstFilingPanelProps> = ({
                     <button
                         type="button"
                         disabled={!hasValidRegularGstin || !gstr3b}
-                        onClick={() => gstr3b && onExportGstr3bCsv(gstr3b)}
+                        onClick={() => onExportGstr3bCsv()}
                         className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                         <IconDownload className="h-4 w-4" /> Export GSTR-3B CSV

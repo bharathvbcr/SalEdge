@@ -7,7 +7,7 @@
     "emitDeclarationOnly": true,
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "DOM"],
     "rootDir": ".",
     "outDir": "./.tsbuild/shared",
     "tsBuildInfoFile": "./.tsbuild/shared.tsbuildinfo"
@@ -25,6 +25,10 @@
     "utils/aiBusinessSnapshot.ts",
     "utils/transactionStatus.ts",
     "utils/gstCompliance.ts",
-    "utils/purchaseMatching.ts"
+    "utils/purchaseMatching.ts",
+    "utils/gstReports.ts",
+    "utils/exportEscaping.ts",
+    "utils/partyLedger.ts",
+    "utils/accountingExports.ts"
   ]
 }

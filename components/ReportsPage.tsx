@@ -14,7 +14,6 @@ import { useTerminology } from '../context/TerminologyContext.tsx';
 import {
     computeReceivablesAging,
     computePayablesAging,
-    computeHsnSummary,
     computeProfitLoss,
     computeInventoryTurnover,
     computeSlowMovingStock,
@@ -28,16 +27,21 @@ import { PeriodFilterBar } from './PeriodFilterBar.tsx';
 import { DailyCloseSection } from './DailyCloseSection.tsx';
 import { WeeklySummarySection, AnnualSummarySection, MonthlyYearlyCloseSection } from './MonthlyYearlyCloseSection.tsx';
 import {
+    buildGstLookup,
     buildGstr1Report,
+    computeCmp08,
     computeGstr3b,
-    exportAgingCsv,
+    downloadCSV as saveCsv,
+    exportCmp08Csv,
     exportGstr1CsvBundle,
     exportGstr1Json,
     exportGstr3bCsv,
     exportProfitLossCsv,
     Gstr1Report,
-    Gstr3bSummary,
 } from '../utils/gstReports.ts';
+import { computeStockValuation } from '../utils/accountingExports.ts';
+import { isExcludedFromTotals } from '../utils/transactionStatus.ts';
+import { api } from '../utils/api.ts';
 import { findLegacyRegimeMismatches } from '../utils/gstCompliance.ts';
 import {
     computeMonthlySales,
@@ -66,6 +70,7 @@ export const ReportsPage: React.FC = () => {
     const { t, subtitle, isSimpleMode } = useTerminology();
     const [filter, setFilter] = useState<FilterPeriod>('last7');
     const [firmFilter, setFirmFilter] = useState<string>('all');
+    const [exportingAction, setExportingAction] = useState<string | null>(null);
     const [showLegacyMismatchList, setShowLegacyMismatchList] = useState(false);
 
     const applyReportsFilterIntent = useCallback(() => {
@@ -80,7 +85,7 @@ export const ReportsPage: React.FC = () => {
 
     usePageIntent(applyReportsFilterIntent);
 
-    const { filteredTransactions, periodTransactions, periodPurchases, filteredExpenses, periodDays } = useMemo(() => {
+    const { filteredTransactions, periodTransactions, filteredPurchases, filteredExpenses, periodDays } = useMemo(() => {
         const range = getReportDateRange(filter);
         const inRangeTransactions = filterByDateRange(transactions, range);
         const inRangePurchases = filterByDateRange(purchases, range);
@@ -89,66 +94,55 @@ export const ReportsPage: React.FC = () => {
         return {
             filteredTransactions: firmFiltered,
             periodTransactions: inRangeTransactions,
-            periodPurchases: inRangePurchases,
+            filteredPurchases: inRangePurchases.filter(p => firmFilter === 'all' || p.firmId === firmFilter),
             filteredExpenses: filterByDateRange(expenses, range),
             periodDays: range.periodDays,
         };
     }, [transactions, purchases, expenses, filter, firmFilter]);
 
+    const countedTransactions = useMemo(
+        () => filteredTransactions.filter(t => !isExcludedFromTotals(t)),
+        [filteredTransactions]
+    );
+
     const salesReport = useMemo(() => {
-        const totalRevenue = filteredTransactions.reduce((sum, t) => sum + t.total, 0);
-        const totalDiscount = filteredTransactions.reduce((sum, t) => {
-            const preDiscountTotal = t.subtotal;
-            const postDiscountTotal = t.total - t.taxAmount;
-            return sum + (preDiscountTotal - postDiscountTotal);
-        }, 0);
-
-        const totalTax = filteredTransactions.reduce((sum, t) => sum + t.taxAmount, 0);
-        const numTransactions = filteredTransactions.length;
-
-        return { totalRevenue, totalDiscount, totalTax, numTransactions };
-    }, [filteredTransactions]);
-
-    const profitReport = useMemo(() => {
         let totalRevenue = 0;
-        let totalCOGS = 0;
+        let totalDiscount = 0;
+        let totalTax = 0;
+        countedTransactions.forEach(t => {
+            // Credit notes are stored as positive magnitudes and reduce every total.
+            const direction = t.type === 'Return' ? -1 : 1;
+            totalRevenue += direction * t.total;
+            totalDiscount += direction * (t.subtotal - (t.total - t.taxAmount));
+            totalTax += direction * t.taxAmount;
+        });
+        return { totalRevenue, totalDiscount, totalTax, numTransactions: countedTransactions.length };
+    }, [countedTransactions]);
+
+    const topProfitableItems = useMemo(() => {
         const profitByItem: { [key: string]: { name: string; profit: number; count: number } } = {};
 
-        filteredTransactions.forEach(t => {
-            if (t.type === 'Return') return; // Exclude returns from simple profit calc for now or handle them
-
+        countedTransactions.forEach(t => {
+            const direction = t.type === 'Return' ? -1 : 1;
             t.items.forEach(item => {
-                if (!item.isBuyback) {
-                    const itemTotal = item.price * item.quantity;
-                    const itemDiscountAmount = item.discount ? (item.discount.type === 'percentage' ? itemTotal * (item.discount.value / 100) : item.discount.value * item.quantity) : 0;
-                    const itemRevenue = itemTotal - itemDiscountAmount;
-                    totalRevenue += itemRevenue;
+                if (item.isBuyback || !item.purchasePrice) return;
+                const itemTotal = item.price * item.quantity;
+                const itemDiscountAmount = item.discount ? (item.discount.type === 'percentage' ? itemTotal * (item.discount.value / 100) : item.discount.value * item.quantity) : 0;
+                const itemProfit = itemTotal - itemDiscountAmount - item.purchasePrice * item.quantity;
 
-                    if (item.purchasePrice) {
-                        const itemCOGS = item.purchasePrice * item.quantity;
-                        const itemProfit = itemRevenue - itemCOGS;
-                        totalCOGS += itemCOGS;
-
-                        if (!profitByItem[item.id]) {
-                            profitByItem[item.id] = { name: item.name, profit: 0, count: 0 };
-                        }
-                        profitByItem[item.id].profit += itemProfit;
-                        profitByItem[item.id].count += item.quantity;
-                    }
+                if (!profitByItem[item.id]) {
+                    profitByItem[item.id] = { name: item.name, profit: 0, count: 0 };
                 }
+                profitByItem[item.id].profit += direction * itemProfit;
+                profitByItem[item.id].count += direction * item.quantity;
             });
         });
 
-        const totalExpenses = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
-        const grossProfit = totalRevenue - totalCOGS;
-        const netProfit = grossProfit - totalExpenses;
-
-        const topProfitableItems = Object.values(profitByItem)
+        return Object.values(profitByItem)
+            .filter(item => item.count > 0)
             .sort((a, b) => b.profit - a.profit)
             .slice(0, 5);
-
-        return { totalRevenue, totalCOGS, grossProfit, totalExpenses, netProfit, topProfitableItems };
-    }, [filteredTransactions, filteredExpenses]);
+    }, [countedTransactions]);
 
     const dayBook = useMemo(() => {
         const todayStr = toDateKey(new Date());
@@ -165,13 +159,13 @@ export const ReportsPage: React.FC = () => {
     const customerReport = useMemo(() => {
         const spendingByCustomer: { [key: string]: { name: string; phone: string; spent: number } } = {};
 
-        filteredTransactions.forEach(t => {
+        countedTransactions.forEach(t => {
             if (t.customerName && t.customerName !== 'Walk-in') {
                 const key = `${t.customerName}|${t.customerPhone}`;
                 if (!spendingByCustomer[key]) {
                     spendingByCustomer[key] = { name: t.customerName, phone: t.customerPhone || '', spent: 0 };
                 }
-                spendingByCustomer[key].spent += t.total;
+                spendingByCustomer[key].spent += (t.type === 'Return' ? -1 : 1) * t.total;
             }
         });
 
@@ -180,38 +174,58 @@ export const ReportsPage: React.FC = () => {
             .slice(0, 5);
 
         return { topCustomers };
-    }, [filteredTransactions]);
+    }, [countedTransactions]);
 
     const shopInventory = useMemo(() => inventory, [inventory]);
 
-    const inventoryValuationReport = useMemo(() => {
-        const totalDealerValue = shopInventory.reduce((sum, item) => sum + (item.purchasePrice * item.stock), 0);
-        const totalMrpValue = shopInventory.reduce((sum, item) => sum + (item.mrp * item.stock), 0);
-        return { totalDealerValue, totalMrpValue };
-    }, [shopInventory]);
+    const stockValuation = useMemo(
+        () => computeStockValuation(shopInventory, productTypes),
+        [shopInventory, productTypes]
+    );
+
+    const inventoryValuationReport = useMemo(() => ({
+        totalDealerValue: stockValuation.totalDealerValue,
+        totalMrpValue: stockValuation.totalMrpValue,
+    }), [stockValuation]);
 
     const firmPurchases = useMemo(() => {
         if (firmFilter === 'all') return purchases;
         return purchases.filter(p => p.firmId === firmFilter);
     }, [purchases, firmFilter]);
 
+    const gstLookup = useMemo(
+        () => buildGstLookup(config.firms, suppliers),
+        [config.firms, suppliers]
+    );
+
     const allFirmTransactions = useMemo(() => {
         if (firmFilter === 'all') return transactions;
         return transactions.filter(t => t.firmId === firmFilter);
     }, [transactions, firmFilter]);
 
-    const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
-    const gstRate = defaultFirm?.financials.gstRate || 18;
+    const selectedFirm = useMemo(
+        () => (firmFilter === 'all' ? undefined : config.firms.find(f => f.id === firmFilter)),
+        [config.firms, firmFilter]
+    );
+    const isConsolidated = !selectedFirm;
+    const needsSingleFirmForTally = isConsolidated && config.firms.length > 1;
+    const isCompositionFirm = selectedFirm?.financials.taxRegime === 'Composition';
+    const isRegularFirm = selectedFirm?.financials.taxRegime === 'Regular';
+
+    const currencySymbol = selectedFirm?.financials.currencySymbol || defaultFirm?.financials.currencySymbol || '₹';
 
     const profitLoss = useMemo(
         () => computeProfitLoss(filteredTransactions, filteredExpenses),
         [filteredTransactions, filteredExpenses]
     );
 
-    const hsnSummary = useMemo(
-        () => computeHsnSummary(filteredTransactions, productTypes, gstRate),
-        [filteredTransactions, productTypes, gstRate]
+    // Canonical per-GSTIN ledger report; the on-screen HSN table and every
+    // GSTR-1 export read from this one object.
+    const gstr1Report = useMemo(
+        () => (isRegularFirm && selectedFirm ? buildGstr1Report(periodTransactions, selectedFirm, productTypes) : null),
+        [isRegularFirm, selectedFirm, periodTransactions, productTypes]
     );
+    const hsnSummary = gstr1Report?.hsn ?? [];
 
     const inventoryTurnover = useMemo(
         () => computeInventoryTurnover(filteredTransactions, shopInventory, productTypes, periodDays),
@@ -247,8 +261,13 @@ export const ReportsPage: React.FC = () => {
     );
 
     const gstr3b = useMemo(
-        () => computeGstr3b(filteredTransactions, firmPurchases),
-        [filteredTransactions, firmPurchases]
+        () => (isRegularFirm ? computeGstr3b(filteredTransactions, filteredPurchases, gstLookup) : null),
+        [isRegularFirm, filteredTransactions, filteredPurchases, gstLookup]
+    );
+
+    const cmp08 = useMemo(
+        () => (isCompositionFirm && selectedFirm ? computeCmp08(filteredTransactions, selectedFirm) : null),
+        [isCompositionFirm, selectedFirm, filteredTransactions]
     );
 
     const legacyRegimeMismatches = useMemo(
@@ -264,33 +283,14 @@ export const ReportsPage: React.FC = () => {
             addToast('No data to export for the selected period.', 'warning');
             return;
         }
-        const header = Object.keys(data[0]).join(',');
-        const csvRows = data.map(row =>
-            Object.values(row).map(value => {
-                const strValue = String(value);
-                if (strValue.includes(',') || strValue.includes('"') || strValue.includes('\n')) {
-                    return `"${strValue.replace(/"/g, '""')}"`;
-                }
-                return strValue;
-            }).join(',')
-        );
-
-        const csvContent = [header, ...csvRows].join('\n');
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement('a');
-        const url = URL.createObjectURL(blob);
-        link.setAttribute('href', url);
-        link.setAttribute('download', filename);
-        link.style.visibility = 'hidden';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        saveCsv(data, filename);
     };
 
     const handleExport = () => {
-        const flattenedData = filteredTransactions.flatMap(t =>
+        const flattenedData = countedTransactions.flatMap(t =>
             t.items.map(item => ({
                 transaction_id: t.invoiceNumber || t.id,
+                transaction_type: t.type,
                 date: new Date(t.date).toLocaleDateString('en-IN'),
                 customer_name: t.customerName,
                 sale_category: t.saleCategory || '',
@@ -320,14 +320,9 @@ export const ReportsPage: React.FC = () => {
         downloadCSV(data, `sales-by-category-${filter}-${new Date().toISOString().split('T')[0]}.csv`);
     };
 
-    const selectedFirm = useMemo(
-        () => config.firms.find(f => f.id === firmFilter),
-        [config.firms, firmFilter]
-    );
     const canExportGstr1 = Boolean(
-        selectedFirm &&
-        selectedFirm.financials.taxRegime === 'Regular' &&
-        selectedFirm.shopDetails.gstin?.trim()
+        isRegularFirm &&
+        selectedFirm?.shopDetails.gstin?.trim()
     );
 
     const handleExportGstr1CsvReport = (report: Gstr1Report) => {
@@ -356,32 +351,100 @@ export const ReportsPage: React.FC = () => {
             addToast('Select a single Regular-regime firm with a GSTIN before exporting GSTR-1.', 'warning');
             return;
         }
-        if (selectedFirm.financials.taxRegime !== 'Regular') {
-            addToast('Composition-regime firms are excluded from GSTR-1 exports.', 'warning');
+        if (isCompositionFirm || !gstr1Report) {
+            addToast('GSTR-1 is not applicable to Composition firms under Section 10(4) of the CGST Act. Export CMP-08 instead.', 'warning');
             return;
         }
         if (!selectedFirm.shopDetails.gstin?.trim()) {
             addToast('Configure a GSTIN for this firm in Settings before exporting GSTR-1.', 'warning');
             return;
         }
-        const report = buildGstr1Report(periodTransactions, selectedFirm, productTypes);
-        handleExportGstr1CsvReport(report);
+        handleExportGstr1CsvReport(gstr1Report);
     };
 
-    const handleGSTR3BExport = (summaryOverride?: Gstr3bSummary) => {
-        exportGstr3bCsv(summaryOverride ?? gstr3b, filter);
+    const handleGSTR3BExport = () => {
+        if (!selectedFirm) {
+            addToast('Select a single firm before exporting GSTR-3B.', 'warning');
+            return;
+        }
+        if (isCompositionFirm || !gstr3b) {
+            addToast('GSTR-3B is not applicable to Composition firms under Section 10(4) of the CGST Act. Export CMP-08 instead.', 'warning');
+            return;
+        }
+        exportGstr3bCsv(gstr3b, filter);
+    };
+
+    const handleCmp08Export = () => {
+        if (!selectedFirm) {
+            addToast('Select a single firm before exporting CMP-08.', 'warning');
+            return;
+        }
+        if (!cmp08) {
+            addToast('CMP-08 applies only to Composition scheme firms.', 'warning');
+            return;
+        }
+        exportCmp08Csv(cmp08, filter);
     };
 
     const handlePnLExport = () => {
         exportProfitLossCsv(profitLoss, currencySymbol, filter);
     };
 
-    const handleReceivablesExport = () => {
-        exportAgingCsv('Receivables', receivablesAging.aging, filter);
+    const handleReceivablesExport = async () => {
+        setExportingAction('receivables');
+        try {
+            await api.downloadAgingCsv('receivables', firmFilter);
+            addToast('Party-wise receivables aging CSV downloaded.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to export receivables aging.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
     };
 
-    const handlePayablesExport = () => {
-        exportAgingCsv('Payables', payablesAging.aging, filter);
+    const handlePayablesExport = async () => {
+        setExportingAction('payables');
+        try {
+            await api.downloadAgingCsv('payables', firmFilter);
+            addToast('Party-wise payables aging CSV downloaded.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to export payables aging.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
+    };
+
+    const handleStockValuationExport = async () => {
+        setExportingAction('stock');
+        try {
+            await api.downloadStockValuationCsv();
+            addToast('Item-wise stock valuation CSV downloaded.', 'success');
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to export stock valuation.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
+    };
+
+    const handleCaPackExport = async (format: 'xlsx' | 'tally-xml') => {
+        setExportingAction(format);
+        try {
+            await api.downloadCaPack({
+                format,
+                period: filter,
+                firmId: firmFilter,
+            });
+            addToast(
+                format === 'xlsx'
+                    ? 'Multi-sheet CA Excel workbook downloaded.'
+                    : 'TallyPrime XML voucher pack downloaded.',
+                'success'
+            );
+        } catch (err) {
+            addToast(err instanceof Error ? err.message : 'Failed to generate CA accounting export.', 'error');
+        } finally {
+            setExportingAction(null);
+        }
     };
 
     return (
@@ -398,21 +461,54 @@ export const ReportsPage: React.FC = () => {
                             <option key={f.id} value={f.id}>{f.shopDetails.name}</option>
                         ))}
                     </select>
-                    <div className="page-toolbar-actions">
+                    <div className="page-toolbar-actions flex-wrap">
                         <div className="btn-group">
                             <button
                                 type="button"
-                                onClick={handleGSTR1Export}
-                                disabled={!canExportGstr1}
-                                title={canExportGstr1 ? subtitle('gstr1Button') : 'Select a single Regular-regime firm with a GSTIN'}
-                                className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                                onClick={() => void handleCaPackExport('xlsx')}
+                                disabled={exportingAction !== null}
+                                className="btn-primary text-sm"
                             >
-                                <IconDownload className="h-4 w-4" /> {t('gstr1Button')}
+                                <IconDownload className="h-4 w-4" />
+                                {exportingAction === 'xlsx' ? 'Building Workbook...' : 'Export CA Workbook'}
                             </button>
-                            <button type="button" onClick={() => handleGSTR3BExport()} className="btn-secondary text-sm" title={subtitle('gstr3bButton')}>
-                                <IconDownload className="h-4 w-4" /> {t('gstr3bButton')}
+                            <button
+                                type="button"
+                                onClick={() => void handleCaPackExport('tally-xml')}
+                                disabled={exportingAction !== null || needsSingleFirmForTally}
+                                title={needsSingleFirmForTally ? 'Select a single firm: each GSTIN is a separate Tally company' : undefined}
+                                className="btn-secondary text-sm"
+                            >
+                                <IconDownload className="h-4 w-4" />
+                                {exportingAction === 'tally-xml' ? 'Generating XML...' : 'Export Tally XML'}
                             </button>
                         </div>
+                        {isCompositionFirm ? (
+                            <button type="button" onClick={handleCmp08Export} className="btn-secondary text-sm">
+                                <IconDownload className="h-4 w-4" /> CMP-08
+                            </button>
+                        ) : (
+                            <div className="btn-group">
+                                <button
+                                    type="button"
+                                    onClick={handleGSTR1Export}
+                                    disabled={!canExportGstr1}
+                                    title={canExportGstr1 ? subtitle('gstr1Button') : 'Select a single Regular-regime firm with a GSTIN'}
+                                    className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    <IconDownload className="h-4 w-4" /> {t('gstr1Button')}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleGSTR3BExport}
+                                    disabled={isConsolidated}
+                                    title={isConsolidated ? 'Select a single firm to export statutory GST returns' : subtitle('gstr3bButton')}
+                                    className="btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    <IconDownload className="h-4 w-4" /> {t('gstr3bButton')}
+                                </button>
+                            </div>
+                        )}
                         <button type="button" onClick={handleExport} className="btn-secondary text-sm">
                             <IconDownload className="h-4 w-4" /> Export
                         </button>
@@ -540,18 +636,18 @@ export const ReportsPage: React.FC = () => {
             <div className="card-section-padded">
                 <h3 className="text-lg font-bold text-text-primary mb-4">Profit & Loss Summary</h3>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.grossProfit.toLocaleString('en-IN')}`} subvalue={t('grossProfitSubvalue')} colorClass="text-yellow-500" />
-                    <ReportMetric label="Total Expenses" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.totalExpenses.toLocaleString('en-IN')}`} colorClass="text-red-500" />
-                    <ReportMetric label="Net Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitReport.netProfit.toLocaleString('en-IN')}`} colorClass="text-green-500" />
+                    <ReportMetric label="Gross Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitLoss.grossProfit.toLocaleString('en-IN')}`} subvalue={t('grossProfitSubvalue')} colorClass="text-yellow-500" />
+                    <ReportMetric label="Total Expenses" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitLoss.expenses.toLocaleString('en-IN')}`} colorClass="text-red-500" />
+                    <ReportMetric label="Net Profit" value={`${defaultFirm?.financials.currencySymbol || '₹'}${profitLoss.netProfit.toLocaleString('en-IN')}`} colorClass="text-green-500" />
                 </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="card-section-padded">
                     <h3 className="text-lg font-bold text-text-primary mb-4">Top 5 Profitable Items</h3>
-                    {profitReport.topProfitableItems.length > 0 ? (
+                    {topProfitableItems.length > 0 ? (
                         <ul className="space-y-2">
-                            {profitReport.topProfitableItems.map(item => (
+                            {topProfitableItems.map(item => (
                                 <li key={item.name} className="flex justify-between items-center bg-bg-tertiary p-2 rounded-md text-sm">
                                     <div>
                                         <p className="font-medium text-text-primary">{item.name}</p>
@@ -587,9 +683,22 @@ export const ReportsPage: React.FC = () => {
             </div>
 
             <div className="card-section-padded">
-                <h3 className="text-lg font-bold text-text-primary mb-1">Current Inventory Valuation</h3>
-                <p className="text-sm text-text-muted mb-4">Shop-wide stock — same total regardless of firm filter above.</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="flex flex-wrap justify-between items-start gap-2 mb-4">
+                    <div>
+                        <h3 className="text-lg font-bold text-text-primary mb-1">Current Inventory Valuation</h3>
+                        <p className="text-sm text-text-muted">Shop-wide stock — same total regardless of firm filter above.</p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => void handleStockValuationExport()}
+                        disabled={exportingAction !== null}
+                        className="btn-secondary btn-sm text-sm"
+                    >
+                        <IconDownload className="h-4 w-4" />
+                        {exportingAction === 'stock' ? 'Exporting...' : 'Export CSV'}
+                    </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
                     <ReportMetric
                         label="Total Value (Dealer Price)"
                         value={`${defaultFirm?.financials.currencySymbol || '₹'}${inventoryValuationReport.totalDealerValue.toLocaleString('en-IN')}`}
@@ -603,6 +712,52 @@ export const ReportsPage: React.FC = () => {
                         colorClass="text-green-500"
                     />
                 </div>
+                {stockValuation.items.length > 0 ? (
+                    <div className="table-wrap rounded-lg border border-border-color overflow-hidden max-h-96 overflow-y-auto">
+                        <table className="data-table">
+                            <thead className="sticky top-0 z-10">
+                                <tr>
+                                    <th scope="col">Product</th>
+                                    <th scope="col">Category</th>
+                                    <th scope="col">HSN</th>
+                                    <th scope="col" className="text-right">Qty</th>
+                                    <th scope="col" className="text-right">Avg Dealer</th>
+                                    <th scope="col" className="text-right">Avg MRP</th>
+                                    <th scope="col" className="text-right">Dealer Value</th>
+                                    <th scope="col" className="text-right">MRP Value</th>
+                                    <th scope="col" className="text-right">Margin</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {stockValuation.items.map(item => (
+                                    <tr key={item.productTypeId}>
+                                        <td className="font-medium">{item.displayName}</td>
+                                        <td className="text-text-muted">{item.category}</td>
+                                        <td className="font-mono text-xs">{item.hsnCode}</td>
+                                        <td className="text-right font-mono">{item.stockQty}</td>
+                                        <td className="text-right font-mono">{currencySymbol}{item.avgDealerPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono">{currencySymbol}{item.avgMrp.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono font-semibold text-yellow-600">{currencySymbol}{item.dealerValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono font-semibold text-green-600">{currencySymbol}{item.mrpValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="text-right font-mono">{currencySymbol}{item.potentialMargin.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                            <tfoot className="bg-bg-tertiary font-bold">
+                                <tr>
+                                    <td colSpan={3}>Total</td>
+                                    <td className="text-right font-mono">{stockValuation.totalStockQty}</td>
+                                    <td colSpan={2} />
+                                    <td className="text-right font-mono text-yellow-600">{currencySymbol}{stockValuation.totalDealerValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                    <td className="text-right font-mono text-green-600">{currencySymbol}{stockValuation.totalMrpValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                    <td className="text-right font-mono">{currencySymbol}{stockValuation.totalPotentialMargin.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                ) : (
+                    <EmptyState compact icon={<IconCalendar />} title="No Stock in Inventory" message="Add inventory batches to see item-wise stock valuation." />
+                )}
             </div>
 
             {/* Profit & Loss Statement */}
@@ -643,95 +798,203 @@ export const ReportsPage: React.FC = () => {
                 </div>
             </div>
 
-            {/* Dedicated Per-GSTIN GSTR-1 Reconciliation & Filing Panel */}
-            <GstFilingPanel
-                firms={config.firms}
-                selectedFirmId={firmFilter}
-                onSelectFirmId={setFirmFilter}
-                periodTransactions={periodTransactions}
-                periodPurchases={periodPurchases}
-                productTypes={productTypes}
-                periodLabel={filter}
-                currencySymbol={currencySymbol}
-                onExportGstr1Csv={handleExportGstr1CsvReport}
-                onExportGstr1Json={handleExportGstr1JsonReport}
-                onExportGstr3bCsv={handleGSTR3BExport}
-            />
+            {/* Statutory GST Reporting Section — Single-GSTIN Scoped */}
+            {isConsolidated ? (
+                <div className="card-section-padded">
+                    <div className="flex items-start gap-3 mb-4">
+                        <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 shrink-0 mt-0.5">
+                            <IconAlertTriangle className="h-5 w-5" />
+                        </div>
+                        <div>
+                            <h3 className="text-lg font-bold text-text-primary">Statutory GST Returns (Single Firm Required)</h3>
+                            <p className="text-sm text-text-muted mt-1">
+                                GSTR-1, GSTR-3B, and CMP-08 returns are filed per GSTIN and cannot combine separate legal entities or mix Regular and Composition tax regimes. Select one firm below to view and export its statutory GST return:
+                            </p>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {config.firms.map(firm => {
+                            const isComp = firm.financials.taxRegime === 'Composition';
+                            return (
+                                <button
+                                    key={firm.id}
+                                    type="button"
+                                    onClick={() => setFirmFilter(firm.id)}
+                                    className="flex flex-col items-start gap-1 p-3.5 rounded-lg border border-border-color bg-bg-tertiary hover:border-brand-red/50 hover:bg-bg-secondary transition text-left"
+                                >
+                                    <div className="w-full flex items-center justify-between gap-2">
+                                        <span className="font-semibold text-text-primary text-sm truncate">{firm.shopDetails.name}</span>
+                                        <span className={`badge ${isComp ? 'badge-yellow' : 'badge-blue'} shrink-0`}>
+                                            {isComp ? `Composition (${firm.financials.gstRate}%)` : `Regular (${firm.financials.gstRate}%)`}
+                                        </span>
+                                    </div>
+                                    <span className="text-xs text-text-muted font-mono">
+                                        GSTIN: {firm.shopDetails.gstin || 'Not configured'}
+                                    </span>
+                                    <span className="text-xs text-blue-600 font-medium mt-1">
+                                        {isComp ? 'Open CMP-08 Summary →' : 'Open GSTR-3B & GSTR-1 →'}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            ) : isCompositionFirm && cmp08 ? (
+                <div className="card-section-padded">
+                    <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
+                        <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-lg font-bold text-text-primary">CMP-08 Composition Summary</h3>
+                                <span className="badge badge-yellow">Composition ({cmp08.compositionRate}%)</span>
+                            </div>
+                            <p className="text-xs text-text-muted mt-1">
+                                {cmp08.firmName} {cmp08.gstin ? `• GSTIN: ${cmp08.gstin}` : ''}
+                            </p>
+                        </div>
+                        <button type="button" onClick={handleCmp08Export} className="text-sm text-indigo-600 hover:underline font-medium flex items-center gap-1">
+                            <IconDownload className="h-4 w-4" /> Export CMP-08 CSV →
+                        </button>
+                    </div>
 
-            {/* GSTR-3B Summary */}
-            <div className="card-section-padded">
-                <div className="flex justify-between items-start gap-2 mb-4">
-                    <div>
-                        <h3 className="text-lg font-bold text-text-primary">{t('gstr3bHeading')}</h3>
-                        <p className="text-xs text-text-muted mt-0.5">{subtitle('gstr3bHeading')}</p>
+                    <div className="mb-4 p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-text-primary flex items-start gap-2.5">
+                        <IconAlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                        <p>
+                            <strong>Section 10(4) of the CGST Act:</strong> Composition scheme taxpayers cannot collect GST from customers, cannot claim Input Tax Credit (ITC is always {currencySymbol}0.00), and file quarterly <strong>CMP-08</strong> (and annual GSTR-4) instead of GSTR-1 and GSTR-3B.
+                        </p>
                     </div>
-                    <button onClick={() => handleGSTR3BExport()} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
-                </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                    <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
-                    <ReportMetric label="Outward Tax" value={`${currencySymbol}${gstr3b.outwardTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-blue-600" />
-                    <ReportMetric label={t('inputTaxCredit')} value={`${currencySymbol}${gstr3b.inputTaxCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subvalue={isSimpleMode ? subtitle('inputTaxCredit') : undefined} colorClass="text-green-600" />
-                    <ReportMetric label="Net Tax Payable" value={`${currencySymbol}${gstr3b.netTaxPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-red-600" />
-                </div>
-                <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-text-muted">
-                    <span>CGST out: {currencySymbol}{gstr3b.outwardCgst.toFixed(2)}</span>
-                    <span>SGST out: {currencySymbol}{gstr3b.outwardSgst.toFixed(2)}</span>
-                    <span>IGST out: {currencySymbol}{gstr3b.outwardIgst.toFixed(2)}</span>
-                </div>
-            </div>
 
-            {/* GSTR-1 HSN Summary (on-screen) */}
-            <div className="card-section-padded">
-                <div className="flex justify-between items-start gap-2 mb-4">
-                    <div>
-                        <h3 className="text-lg font-bold text-text-primary">{t('gstr1HsnHeading')}</h3>
-                        <p className="text-xs text-text-muted mt-0.5">{subtitle('gstr1HsnHeading')}</p>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                        <ReportMetric
+                            label="Net Outward Turnover"
+                            value={`${currencySymbol}${cmp08.netOutwardTurnover.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+                            subvalue={cmp08.salesReturns > 0
+                                ? `Gross ${currencySymbol}${cmp08.grossOutwardTurnover.toLocaleString('en-IN')} − Returns ${currencySymbol}${cmp08.salesReturns.toLocaleString('en-IN')}`
+                                : `${cmp08.invoiceCount} bill${cmp08.invoiceCount === 1 ? '' : 's'} of supply`}
+                        />
+                        <ReportMetric
+                            label={`Composition Tax (@ ${cmp08.compositionRate}%)`}
+                            value={`${currencySymbol}${cmp08.taxPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+                            subvalue="Self-assessed on turnover"
+                            colorClass="text-blue-600"
+                        />
+                        <ReportMetric
+                            label="Input Tax Credit (ITC)"
+                            value={`${currencySymbol}0.00`}
+                            subvalue="Ineligible u/s 10(4) CGST Act"
+                            colorClass="text-text-muted"
+                        />
+                        <ReportMetric
+                            label="Net Tax Payable"
+                            value={`${currencySymbol}${cmp08.taxPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+                            subvalue="Payable in cash via CMP-08"
+                            colorClass="text-red-600"
+                        />
                     </div>
-                    <button
-                        onClick={handleGSTR1Export}
-                        disabled={!canExportGstr1}
-                        className="text-sm text-blue-600 hover:underline font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                        Export CSV →
-                    </button>
+                    <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-text-muted">
+                        <span>CGST ({(cmp08.compositionRate / 2).toFixed(2)}%): {currencySymbol}{cmp08.cgstPayable.toFixed(2)}</span>
+                        <span>SGST ({(cmp08.compositionRate / 2).toFixed(2)}%): {currencySymbol}{cmp08.sgstPayable.toFixed(2)}</span>
+                        <span>Bills: {cmp08.invoiceCount}{cmp08.returnCount > 0 ? ` • Returns: ${cmp08.returnCount}` : ''}</span>
+                    </div>
                 </div>
-                {hsnSummary.length > 0 ? (
-                    <div className="table-wrap rounded-lg border border-border-color overflow-hidden">
-                        <table className="data-table">
-                            <thead>
-                                <tr>
-                                    <th scope="col">{t('hsnColumn')}</th>
-                                    <th scope="col">Description</th>
-                                    <th scope="col" className="text-right">Rate</th>
-                                    <th scope="col" className="text-right">Qty</th>
-                                    <th scope="col" className="text-right">Taxable Value</th>
-                                    <th scope="col" className="text-right">CGST</th>
-                                    <th scope="col" className="text-right">SGST</th>
-                                    <th scope="col" className="text-right">IGST</th>
-                                    <th scope="col" className="text-right">Total</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {hsnSummary.map(row => (
-                                    <tr key={`${row.hsn}-${row.rate ?? 0}`}>
-                                        <td className="font-mono">{row.hsn}</td>
-                                        <td>{row.description}</td>
-                                        <td className="text-right">{row.rate ?? 0}%</td>
-                                        <td className="text-right">{row.qty}</td>
-                                        <td className="text-right">{currencySymbol}{row.taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-                                        <td className="text-right">{currencySymbol}{row.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-                                        <td className="text-right">{currencySymbol}{row.sgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-                                        <td className="text-right">{currencySymbol}{row.igst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-                                        <td className="text-right font-semibold">{currencySymbol}{row.totalValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
+            ) : gstr3b ? (
+                <>
+                    {/* Dedicated Per-GSTIN GSTR-1 Reconciliation & Filing Panel */}
+                    <GstFilingPanel
+                        firms={config.firms}
+                        selectedFirmId={firmFilter}
+                        onSelectFirmId={setFirmFilter}
+                        gstr1={gstr1Report}
+                        gstr3b={gstr3b}
+                        periodLabel={filter}
+                        currencySymbol={currencySymbol}
+                        onExportGstr1Csv={handleExportGstr1CsvReport}
+                        onExportGstr1Json={handleExportGstr1JsonReport}
+                        onExportGstr3bCsv={handleGSTR3BExport}
+                    />
+
+                    {/* GSTR-3B Summary */}
+                    <div className="card-section-padded">
+                        <div className="flex flex-wrap justify-between items-start gap-2 mb-4">
+                            <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <h3 className="text-lg font-bold text-text-primary">{t('gstr3bHeading')}</h3>
+                                    <span className="badge badge-blue">Regular</span>
+                                </div>
+                                <p className="text-xs text-text-muted mt-1">
+                                    {selectedFirm?.shopDetails.name}{selectedFirm?.shopDetails.gstin ? ` • GSTIN: ${selectedFirm.shopDetails.gstin}` : ''}
+                                    {subtitle('gstr3bHeading') ? ` • ${subtitle('gstr3bHeading')}` : ''}
+                                </p>
+                            </div>
+                            <button type="button" onClick={handleGSTR3BExport} className="text-sm text-indigo-600 hover:underline font-medium">Export CSV →</button>
+                        </div>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                            <ReportMetric label="Outward Taxable" value={`${currencySymbol}${gstr3b.outwardTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
+                            <ReportMetric label="Outward Tax" value={`${currencySymbol}${gstr3b.outwardTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-blue-600" />
+                            <ReportMetric label={t('inputTaxCredit')} value={`${currencySymbol}${gstr3b.inputTaxCredit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subvalue={isSimpleMode ? subtitle('inputTaxCredit') : undefined} colorClass="text-green-600" />
+                            <ReportMetric label="Net Tax Payable" value={`${currencySymbol}${gstr3b.netTaxPayable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} colorClass="text-red-600" />
+                        </div>
+                        <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-text-muted">
+                            <span>CGST out: {currencySymbol}{gstr3b.outwardCgst.toFixed(2)}</span>
+                            <span>SGST out: {currencySymbol}{gstr3b.outwardSgst.toFixed(2)}</span>
+                            <span>IGST out: {currencySymbol}{gstr3b.outwardIgst.toFixed(2)}</span>
+                        </div>
+                        <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-text-muted">
+                            <span>ITC CGST: {currencySymbol}{gstr3b.itcCgst.toFixed(2)}</span>
+                            <span>ITC SGST: {currencySymbol}{gstr3b.itcSgst.toFixed(2)}</span>
+                            <span>ITC IGST: {currencySymbol}{gstr3b.itcIgst.toFixed(2)}</span>
+                        </div>
                     </div>
-                ) : (
-                    <EmptyState compact icon={<IconCalendar />} title="No taxable sales" message="No taxable sales in this period." />
-                )}
-            </div>
+
+                    {/* GSTR-1 HSN Summary (on-screen) */}
+                    <div className="card-section-padded">
+                        <div className="flex justify-between items-center mb-4">
+                            <div>
+                                <h3 className="text-lg font-bold text-text-primary">{t('gstr1HsnHeading')}</h3>
+                                <p className="text-xs text-text-muted mt-0.5">
+                                    {selectedFirm?.shopDetails.name} — Regular taxable supplies only{subtitle('gstr1HsnHeading') ? ` • ${subtitle('gstr1HsnHeading')}` : ''}
+                                </p>
+                            </div>
+                            <button type="button" onClick={handleGSTR1Export} disabled={!canExportGstr1} className="text-sm text-blue-600 hover:underline font-medium disabled:opacity-50 disabled:cursor-not-allowed">Export CSV →</button>
+                        </div>
+                        {hsnSummary.length > 0 ? (
+                            <div className="table-wrap rounded-lg border border-border-color overflow-hidden">
+                                <table className="data-table">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">{t('hsnColumn')}</th>
+                                            <th scope="col">Description</th>
+                                            <th scope="col" className="text-right">Rate</th>
+                                            <th scope="col" className="text-right">Qty</th>
+                                            <th scope="col" className="text-right">Taxable Value</th>
+                                            <th scope="col" className="text-right">CGST</th>
+                                            <th scope="col" className="text-right">SGST</th>
+                                            <th scope="col" className="text-right">IGST</th>
+                                            <th scope="col" className="text-right">Total</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {hsnSummary.map(row => (
+                                            <tr key={`${row.hsn}-${row.rate ?? 0}`}>
+                                                <td className="font-mono">{row.hsn}</td>
+                                                <td>{row.description}</td>
+                                                <td className="text-right">{row.rate ?? 0}%</td>
+                                                <td className="text-right">{row.qty}</td>
+                                                <td className="text-right">{currencySymbol}{row.taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                                <td className="text-right">{currencySymbol}{row.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                                <td className="text-right">{currencySymbol}{row.sgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                                <td className="text-right">{currencySymbol}{row.igst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                                <td className="text-right font-semibold">{currencySymbol}{row.totalValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ) : (
+                            <EmptyState compact icon={<IconCalendar />} title="No taxable sales" message="No taxable sales in this period." />
+                        )}
+                    </div>
+                </>
+            ) : null}
 
             {/* Payables Aging */}
             <div className="card-section-padded">

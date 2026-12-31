@@ -66,8 +66,9 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
             suppliers,
             productTypes,
             defaultFirmId,
+            firms: config.firms,
         }),
-        [suppliers, productTypes, defaultFirmId],
+        [suppliers, productTypes, defaultFirmId, config.firms],
     );
 
     const validation = useMemo(

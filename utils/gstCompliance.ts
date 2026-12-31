@@ -1,5 +1,5 @@
 import type { Firm, Transaction } from '../types.js';
-import { isNonSaleStatus } from './transactionStatus.js';
+import { isExcludedFromTotals, isNonSaleStatus } from './transactionStatus.js';
 
 export const COMPOSITION_RULE_49_DECLARATION =
     'composition taxable person, not eligible to collect tax on supplies';
@@ -60,6 +60,29 @@ export function resolveSupplyStateCodes(params: {
 }
 
 /**
+ * Resolves the supplier state ("place of supply" on a purchase bill) and whether
+ * input tax on it is IGST. An explicit flag on the bill always wins; otherwise the
+ * supplier's GSTIN (or recorded state) is compared with the firm's GSTIN. Placeholder
+ * GSTINs never count as a state.
+ */
+export function resolvePurchaseSupply(params: {
+    isInterstate?: boolean;
+    placeOfSupply?: string | null;
+    supplierGstin?: string | null;
+    firmGstin?: string | null;
+}): { placeOfSupply?: string; isInterstate: boolean } {
+    const recordedState = extractStateCode(params.placeOfSupply);
+    const supplierState = extractStateCode(params.supplierGstin) ?? recordedState;
+    const firmState = extractStateCode(params.firmGstin);
+    return {
+        placeOfSupply: recordedState ?? supplierState ?? firmState ?? undefined,
+        isInterstate: typeof params.isInterstate === 'boolean'
+            ? params.isInterstate
+            : Boolean(supplierState && firmState && supplierState !== firmState),
+    };
+}
+
+/**
  * Returns true if the supply violates CGST Act Section 10(2)(c), which
  * prohibits Composition taxpayers from making interstate outward supplies.
  */
@@ -108,7 +131,7 @@ export function isEInvoiceEligible(
     return (
         transaction.taxRegime !== 'Composition' &&
         transaction.type === 'Sale' &&
-        !isNonSaleStatus(transaction.status)
+        !isExcludedFromTotals(transaction)
     );
 }
 

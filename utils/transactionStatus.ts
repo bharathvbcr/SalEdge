@@ -22,6 +22,18 @@ export function isNonSaleTransaction(t: Pick<Transaction, 'status'>): boolean {
     return isNonSaleStatus(t.status);
 }
 
+/**
+ * Statuses that never count toward any total: revenue, GST, dues, cash, stock
+ * movement or accounting exports. This set is the single place to add another
+ * non-counting status; every report and export filters through
+ * `isExcludedFromTotals`.
+ */
+const EXCLUDED_FROM_TOTALS: ReadonlySet<string> = new Set([...NON_SALE_STATUSES, 'Cancelled']);
+
+export function isExcludedFromTotals(t: Pick<Transaction, 'status'>): boolean {
+    return EXCLUDED_FROM_TOTALS.has(t.status);
+}
+
 /** Returns true only for finalized billable transactions (Paid or Due). */
 export function isFinalizedSaleStatus(status: TransactionStatus): boolean {
     return status === 'Paid' || status === 'Due';
