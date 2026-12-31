@@ -14,7 +14,6 @@
       {
         "label": "main",
         "title": "SalEdge",
-        "url": "http://127.0.0.1:13001",
         "visible": false,
         "width": 1280,
         "height": 800,
