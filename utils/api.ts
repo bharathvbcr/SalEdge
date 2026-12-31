@@ -63,7 +63,6 @@ export class ApiError extends Error {
 export type CommandVersions = Record<string, number | undefined>;
 
 export interface CommandResult {
-    ok: boolean;
     collections: Record<string, unknown>;
     versions: Record<string, number>;
     auditEntry?: AuditLogEntry;
@@ -270,6 +269,19 @@ export const api = {
         });
     },
 
+    /** Record or edit a bill: the only way sales, returns and quotations are saved. */
+    checkout(payload: {
+        transactionId?: string;
+        transaction: Omit<Transaction, 'id'>;
+        existingTransactionId?: string;
+        convertFromQuotationId?: string;
+    }): Promise<CheckoutResponse> {
+        return request<CheckoutResponse>('/api/checkout', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    },
+
     importData(data: Record<string, unknown>): Promise<void> {
         return request('/api/data/import', {
             method: 'POST',
@@ -377,40 +389,6 @@ export const api = {
             });
         },
 
-        addTransaction(payload: {
-            transaction: Omit<Transaction, 'id'>;
-            id?: string;
-            versions?: CommandVersions;
-        }): Promise<CommandResult & { transaction: Transaction }> {
-            return request('/api/commands/transactions/add', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-            });
-        },
-
-        convertQuotation(payload: {
-            quotationId: string;
-            sale: Omit<Transaction, 'id'>;
-            id?: string;
-            versions?: CommandVersions;
-        }): Promise<CommandResult & { transaction: Transaction }> {
-            return request('/api/commands/transactions/convert-quotation', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-            });
-        },
-
-        updateTransaction(payload: {
-            originalTransactionId: string;
-            updatedTransaction: Omit<Transaction, 'id'>;
-            versions?: CommandVersions;
-        }): Promise<CommandResult & { transaction: Transaction }> {
-            return request('/api/commands/transactions/update', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-            });
-        },
-
         deleteTransaction(payload: {
             transactionId: string;
             confirmed?: boolean;
@@ -475,6 +453,10 @@ export const api = {
         },
     },
 };
+
+export interface CheckoutResponse extends CommandResult {
+    transaction: Transaction;
+}
 
 export interface AuditLogEntry {
     id: string;

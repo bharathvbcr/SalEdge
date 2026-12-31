@@ -1,6 +1,6 @@
 /**
  * Tests for server-side entity patch endpoints (PATCH /api/data/:key) and
- * atomic multi-key transaction commits (POST /api/transactions/commit).
+ * atomic multi-key transaction commits (POST /api/checkout).
  *
  * Covers both direct DB-layer transactional atomicity (including SQLite
  * rollback verification via trigger fault injection) and live HTTP server
@@ -24,11 +24,18 @@ const {
     setData,
     getData,
     patchDataCollection,
-    commitTransactionAtomic,
     closeDb,
 } = await import('../server/db.ts');
+const { executeCheckout } = await import('../server/services/checkout.ts');
 
 initDb();
+
+const ACTOR = { userId: 1, username: 'admin', role: 'admin' };
+
+/** Record `tx` under the id the test chose for it. */
+function checkoutPayload({ id, ...transaction }: Transaction) {
+    return { transactionId: id, transaction };
+}
 
 function makeInventoryItem(overrides: Partial<InventoryItem> & { id: string }): InventoryItem {
     return {
@@ -130,7 +137,7 @@ describe('DB-layer patchDataCollection', () => {
     });
 });
 
-describe('DB-layer commitTransactionAtomic & SQLite rollback', () => {
+describe('DB-layer executeCheckout & SQLite rollback', () => {
     before(() => {
         setData('transactions', []);
         setData('inventory', [
@@ -170,23 +177,16 @@ describe('DB-layer commitTransactionAtomic & SQLite rollback', () => {
             ],
         });
 
-        const res = commitTransactionAtomic({
-            mode: 'create',
-            transaction: tx,
-            productNames: { 'PT-1': 'Exide 150Ah' },
-        });
+        const { collections } = executeCheckout(checkoutPayload(tx), ACTOR);
 
-        assert.equal(res.ok, true);
-        if (!res.ok) return;
-
-        assert.equal(res.collections.transactions.data.length, 1);
-        assert.equal(res.collections.inventory.data.find(i => i.id === 'INV-R1')?.stock, 0);
-        assert.equal(res.collections.inventoryLogs.data.length, 1);
-        assert.equal(res.collections.warrantyLogs.data.length, 1);
+        assert.equal(collections.transactions!.length, 1);
+        assert.equal(collections.inventory!.find(i => i.id === 'INV-R1')?.stock, 0);
+        assert.equal(collections.inventoryLogs!.length, 1);
+        assert.equal(collections.warrantyLogs!.length, 1);
         // Jan 31 + 1 month clamped to Feb 28 (non-leap year 2026) via shared computeWarrantyEnds
-        assert.ok(res.collections.warrantyLogs.data[0].guaranteeEndDate.startsWith('2026-02-28'));
-        assert.equal(res.collections.scrapInventory.data.length, 1);
-        assert.equal(res.collections.scrapInventory.data[0].sourceTransactionId, 'TRN-ATOMIC-1');
+        assert.ok(collections.warrantyLogs![0].guaranteeEndDate.startsWith('2026-02-28'));
+        assert.equal(collections.scrapInventory!.length, 1);
+        assert.equal(collections.scrapInventory![0].sourceTransactionId, 'TRN-ATOMIC-1');
     });
 
     it('rolls back all 5 collections together if any collection write fails mid-commit', () => {
@@ -234,7 +234,7 @@ describe('DB-layer commitTransactionAtomic & SQLite rollback', () => {
             });
 
             assert.throws(
-                () => commitTransactionAtomic({ mode: 'create', transaction: tx }),
+                () => executeCheckout(checkoutPayload(tx), ACTOR),
                 /simulated scrapInventory failure/
             );
         } finally {
@@ -268,11 +268,9 @@ describe('DB-layer commitTransactionAtomic & SQLite rollback', () => {
             ],
         });
 
-        const res = commitTransactionAtomic({ mode: 'create', transaction: ret });
-        assert.equal(res.ok, true);
-        if (!res.ok) return;
-        assert.equal(res.collections.inventory.data.find(i => i.id === 'INV-R1')?.stock, 1);
-        assert.equal(res.collections.warrantyLogs.data.length, 0);
+        const { collections } = executeCheckout(checkoutPayload(ret), ACTOR);
+        assert.equal(collections.inventory!.find(i => i.id === 'INV-R1')?.stock, 1);
+        assert.equal(collections.warrantyLogs!.length, 0);
     });
 });
 
@@ -367,7 +365,7 @@ describe('Live HTTP server: concurrent commits, entity patches & compatibility',
         try { fs.rmSync(TMP_ROOT, { recursive: true, force: true }); } catch { /* ignore */ }
     });
 
-    it('two concurrent POST /api/transactions/commit for different items both return 200', async () => {
+    it('two concurrent POST /api/checkout for different items both return 201', async () => {
         const tx1 = makeSaleTransaction({
             id: 'TRN-CONC-1',
             items: [{
@@ -384,12 +382,12 @@ describe('Live HTTP server: concurrent commits, entity patches & compatibility',
         });
 
         const [res1, res2] = await Promise.all([
-            apiReq('/api/transactions/commit', { method: 'POST', body: JSON.stringify({ mode: 'create', transaction: tx1 }) }),
-            apiReq('/api/transactions/commit', { method: 'POST', body: JSON.stringify({ mode: 'create', transaction: tx2 }) }),
+            apiReq('/api/checkout', { method: 'POST', body: JSON.stringify(checkoutPayload(tx1)) }),
+            apiReq('/api/checkout', { method: 'POST', body: JSON.stringify(checkoutPayload(tx2)) }),
         ]);
 
-        assert.equal(res1.status, 200);
-        assert.equal(res2.status, 200);
+        assert.equal(res1.status, 201);
+        assert.equal(res2.status, 201);
 
         const boot = await apiReq('/api/data');
         assert.equal(boot.status, 200);
@@ -402,7 +400,7 @@ describe('Live HTTP server: concurrent commits, entity patches & compatibility',
         assert.ok(all.__versions.inventory >= 3);
     });
 
-    it('two concurrent POST /api/transactions/commit for last unit of same serial commit exactly one and 409 the other', async () => {
+    it('two concurrent POST /api/checkout for last unit of same serial commit exactly one and 409 the other', async () => {
         const txA = makeSaleTransaction({
             id: 'TRN-RACE-A',
             items: [{
@@ -419,30 +417,25 @@ describe('Live HTTP server: concurrent commits, entity patches & compatibility',
         });
 
         const [resA, resB] = await Promise.all([
-            apiReq('/api/transactions/commit', { method: 'POST', body: JSON.stringify({ mode: 'create', transaction: txA }) }),
-            apiReq('/api/transactions/commit', { method: 'POST', body: JSON.stringify({ mode: 'create', transaction: txB }) }),
+            apiReq('/api/checkout', { method: 'POST', body: JSON.stringify(checkoutPayload(txA)) }),
+            apiReq('/api/checkout', { method: 'POST', body: JSON.stringify(checkoutPayload(txB)) }),
         ]);
 
         const statuses = [resA.status, resB.status].sort((a, b) => a - b);
-        assert.deepEqual(statuses, [200, 409]);
+        assert.deepEqual(statuses, [201, 409]);
 
         const loserRes = resA.status === 409 ? resA : resB;
-        const conflictBody = (await loserRes.json()) as {
-            ok: boolean;
-            code: string;
-            conflicts: { entityId: string; serverRecord: InventoryItem }[];
-            collections: { inventory: { data: InventoryItem[]; version: number } };
-        };
-        assert.equal(conflictBody.ok, false);
-        assert.equal(conflictBody.code, 'INSUFFICIENT_STOCK');
-        assert.equal(conflictBody.conflicts[0].entityId, 'LAST-1');
-        assert.equal(conflictBody.conflicts[0].serverRecord.stock, 0);
-        assert.equal(conflictBody.collections.inventory.data.find(i => i.id === 'LAST-1')?.stock, 0);
+        const conflictBody = (await loserRes.json()) as { error: string; code: string };
+        assert.equal(conflictBody.code, 'insufficient_stock');
+        assert.match(conflictBody.error, /SN-LAST-1/);
 
         // Verify stock is 0 (never negative) and only one of the two transactions persisted
         const invRes = await apiReq('/api/data/inventory');
         const invBody = (await invRes.json()) as { data: InventoryItem[] };
         assert.equal(invBody.data.find(i => i.id === 'LAST-1')?.stock, 0);
+        const txRes = await apiReq('/api/data/transactions');
+        const txBody = (await txRes.json()) as { data: Transaction[] };
+        assert.equal(txBody.data.filter(t => t.id === 'TRN-RACE-A' || t.id === 'TRN-RACE-B').length, 1);
     });
 
     it('rapid concurrent PATCH /api/data/inventory edits to different batches all succeed with zero 409s', async () => {

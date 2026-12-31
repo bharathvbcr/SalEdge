@@ -47,9 +47,13 @@ function command(name: string, token: string, body: unknown): Promise<Response> 
     return apiReq(`/api/commands/${name}`, token, { method: 'POST', body: JSON.stringify(body) });
 }
 
-const recordSale = (token: string, transaction: unknown) => command('transactions/add', token, { transaction });
-const SALE_OK = 200;
-const SALE_REJECTED = 400;
+function checkout(token: string, body: unknown): Promise<Response> {
+    return apiReq('/api/checkout', token, { method: 'POST', body: JSON.stringify(body) });
+}
+
+const recordSale = (token: string, transaction: unknown) => checkout(token, { transaction });
+const SALE_OK = 201;
+const SALE_REJECTED = 409;
 
 async function waitForHealth(timeoutMs = 20_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -290,7 +294,7 @@ describe('transactional checkout endpoints', () => {
         const txId = created.transaction.id;
 
         // Convert quotation -> Paid sale by editing it
-        const editRes = await command('transactions/update', staffToken, { originalTransactionId: txId, updatedTransaction: { ...buildSalePayload('INV-EDIT', 'SN-EDIT', 'Quote Buyer'), status: 'Paid' } });
+        const editRes = await checkout(staffToken, { existingTransactionId: txId, transaction: { ...buildSalePayload('INV-EDIT', 'SN-EDIT', 'Quote Buyer'), status: 'Paid' } });
         assert.equal(editRes.status, 200);
         const edited = await editRes.json() as { collections: { inventory: { id: string; stock: number }[]; warrantyLogs: { transactionId: string }[] } };
         assert.equal(edited.collections.inventory.find(i => i.id === 'INV-EDIT')?.stock, 0);
@@ -363,7 +367,7 @@ describe('transactional purchase endpoints & RBAC', () => {
 
     it('creates, updates, and deletes purchases atomically with stock validation and audit log', async () => {
         const createRes = await command('purchases/add', adminToken, { purchase: purchasePayload });
-        assert.equal(createRes.status, SALE_OK);
+        assert.equal(createRes.status, 200);
         const created = await createRes.json() as {
             purchase: { id: string };
             collections: { inventory: { serialNumber: string; stock: number }[] };

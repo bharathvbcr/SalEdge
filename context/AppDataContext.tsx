@@ -1,6 +1,6 @@
 
 
-import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, ReactNode, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import useApiStorage, { ApiStorageHandle, reportStorageConflict } from '../hooks/useApiStorage.tsx';
 import { api, ApiError, AuditLogEntry, CommandResult } from '../utils/api.ts';
 import type { EntityPatchOp } from '../utils/dataPatchTypes.ts';
@@ -14,16 +14,12 @@ import { useConfig } from './ConfigContext.tsx';
 import { useAuth } from './AuthContext.tsx';
 import { isSerialInInventory, normalizeSerial } from '../utils/serialNumbers.ts';
 import { SHARED_INVENTORY_FIRM_ID, normalizeInventoryFirmIds } from '../utils/sharedInventory.ts';
-import { isNonSaleStatus } from '../utils/transactionStatus.ts';
+import { isFinalizedSaleStatus, isNonSaleStatus } from '../utils/transactionStatus.ts';
 import { checkTransactionDeleteReversal, validatePurchaseRevert } from '../utils/domainCommands.ts';
 import { HELD_BILL_TTL_MS, isHeldBillExpired, loadLocalHeldBills, pruneExpiredHeldBills, saveLocalHeldBills } from '../utils/saleDraft.ts';
 
 // Rolling display cap for server-hydrated audit entries.
 const MAX_AUDIT_LOGS_DISPLAYED = 200;
-
-function newTransactionId(): string {
-    return `TRN${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
 
 interface AppDataContextType {
     isLoading: boolean;
@@ -45,7 +41,7 @@ interface AppDataContextType {
     transactions: Transaction[];
     addTransaction: (newTransaction: Omit<Transaction, 'id'>) => Promise<Transaction | null>;
     convertQuotationToSale: (quotation: Transaction, saleData: Omit<Transaction, 'id'>) => Promise<Transaction | null>;
-    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => Promise<boolean>;
+    updateTransaction: (originalTransaction: Transaction, updatedTransaction: Omit<Transaction, 'id'>) => Promise<Transaction | null>;
     deleteTransaction: (transactionId: string, userRole: UserRole, skipConfirm?: boolean) => Promise<boolean>;
     getTransactionDeleteWarnings: (transactionId: string) => { ok: boolean; warnings: string[] } | null;
     updateTransactionCompliance: (transactionId: string, updates: Partial<Transaction>) => void;
@@ -379,50 +375,62 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         addToast(`Job ${updatedJob.id} updated!`, 'info');
     }, [setServiceJobs, addToast]);
 
-    // The id is generated here so that retrying after a lost response cannot
-    // record the same bill twice.
-    const addTransaction = useCallback(async (newTransactionData: Omit<Transaction, 'id'>): Promise<Transaction | null> => {
-        const id = newTransactionId();
-        const send = () => api.commands.addTransaction({ transaction: newTransactionData, id });
-        const isReturn = newTransactionData.type === 'Return';
-        const result = await runCommand(send, isReturn ? 'Could Not Process Return' : 'Could Not Save Transaction');
+    // A response can be lost after the server already recorded the bill, so the
+    // same bill submitted again must reuse the id of the unanswered attempt.
+    const unansweredCheckout = useRef<{ id: string; fingerprint: string } | null>(null);
+
+    const recordNewDocument = useCallback(async (
+        transaction: Omit<Transaction, 'id'>,
+        errorTitle: string,
+        convertFromQuotationId?: string,
+    ): Promise<Transaction | null> => {
+        const fingerprint = JSON.stringify([convertFromQuotationId, { ...transaction, date: undefined }]);
+        const id = unansweredCheckout.current?.fingerprint === fingerprint
+            ? unansweredCheckout.current.id
+            : `TRN${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        unansweredCheckout.current = { id, fingerprint };
+        const result = await runCommand(
+            () => api.checkout({ transactionId: id, transaction, convertFromQuotationId }),
+            errorTitle,
+        );
         if (!result) return null;
-        if (isNonSaleStatus(result.transaction.status)) {
-            addToast('Quotation saved successfully!', 'success');
-        } else {
-            addToast(isReturn ? 'Return processed successfully!' : 'Sale recorded successfully!', 'success');
-        }
+        unansweredCheckout.current = null;
         return result.transaction;
-    }, [runCommand, addToast]);
+    }, [runCommand]);
+
+    const addTransaction = useCallback(async (newTransactionData: Omit<Transaction, 'id'>): Promise<Transaction | null> => {
+        const isReturn = newTransactionData.type === 'Return';
+        const committed = await recordNewDocument(newTransactionData, isReturn ? 'Could Not Process Return' : 'Could Not Save Transaction');
+        if (!committed) return null;
+        const label = isNonSaleStatus(committed.status) ? 'Quotation' : isReturn ? 'Credit Note' : 'Invoice';
+        addToast(`${label} ${committed.invoiceNumber || committed.id} recorded successfully!`, 'success');
+        return committed;
+    }, [recordNewDocument, addToast]);
 
     const convertQuotationToSale = useCallback(async (
         quotation: Transaction,
         saleData: Omit<Transaction, 'id'>
     ): Promise<Transaction | null> => {
-        const id = newTransactionId();
-        const result = await runCommand(
-            () => api.commands.convertQuotation({ quotationId: quotation.id, sale: saleData, id }),
-            'Could Not Convert Quotation',
-        );
-        if (!result) return null;
-        addToast(`Quotation ${quotation.invoiceNumber || quotation.id} converted to invoice ${result.transaction.invoiceNumber || result.transaction.id}!`, 'success');
-        return result.transaction;
-    }, [runCommand, addToast]);
+        const committed = await recordNewDocument(saleData, 'Could Not Convert Quotation', quotation.id);
+        if (!committed) return null;
+        addToast(`Quotation ${quotation.invoiceNumber || quotation.id} converted to Invoice ${committed.invoiceNumber || committed.id}!`, 'success');
+        return committed;
+    }, [recordNewDocument, addToast]);
 
     const updateTransaction = useCallback(async (
         originalTransaction: Transaction,
         updatedTransactionData: Omit<Transaction, 'id'>
-    ): Promise<boolean> => {
+    ): Promise<Transaction | null> => {
         const result = await runCommand(
-            () => api.commands.updateTransaction({
-                originalTransactionId: originalTransaction.id,
-                updatedTransaction: updatedTransactionData,
-            }),
+            () => api.checkout({ existingTransactionId: originalTransaction.id, transaction: updatedTransactionData }),
             'Could Not Update Transaction',
         );
-        if (!result) return false;
-        addToast(`Transaction ${originalTransaction.id} updated!`, 'success');
-        return true;
+        if (!result) return null;
+        const committed = result.transaction;
+        const label = committed.invoiceNumber || committed.id;
+        const converted = isNonSaleStatus(originalTransaction.status) && isFinalizedSaleStatus(committed.status);
+        addToast(converted ? `Quotation converted to Invoice ${label}!` : `Transaction ${label} updated!`, 'success');
+        return committed;
     }, [runCommand, addToast]);
 
     const getTransactionDeleteWarnings = useCallback((transactionId: string): { ok: boolean; warnings: string[] } | null => {

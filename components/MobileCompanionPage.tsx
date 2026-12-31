@@ -776,7 +776,7 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
         setSaleQueue([]);
         setLastSaleScan(null);
         feedbackSuccess();
-        addToast(`Sold ${items.length} battery(ies) for ${currencySymbol}${total.toLocaleString()}.`, 'success');
+        addToast(`Sold ${items.length} battery(ies) (${created.invoiceNumber || created.id}) for ${currencySymbol}${total.toLocaleString()}.`, 'success');
     }, [inventory, productTypes, firmId, activeFirm, addTransaction, addToast, currencySymbol, feedbackSuccess]);
 
     const handleQuickSale = useCallback(() => {

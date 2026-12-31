@@ -206,9 +206,9 @@ export const SalesPage: React.FC = () => {
         setQuotationToRevise(null);
         setHeldBillToResume(null);
         refreshQueueCount();
-        if (isNonSaleTransaction(saleData)) {
+        if (isNonSaleTransaction(created)) {
             setActiveTab('quotations');
-        } else if (saleData.type === 'Return') {
+        } else if (created.type === 'Return') {
             setActiveTab('returns');
         } else {
             setActiveTab('sales');
@@ -229,15 +229,21 @@ export const SalesPage: React.FC = () => {
     };
 
     const handleUpdateSale = async (originalTransaction: Transaction, updatedSaleData: Omit<Transaction, 'id'>): Promise<boolean> => {
-        const ok = await updateTransaction(originalTransaction, updatedSaleData);
-        if (!ok) return false;
+        const updated = await updateTransaction(originalTransaction, updatedSaleData);
+        if (!updated) return false;
+        const wasQuotationConversion = isNonSaleTransaction(originalTransaction) && !isNonSaleTransaction(updated);
         setTransactionToEdit(null);
         setFormOpen(false);
         setIsViewMode(false);
-        if (isNonSaleTransaction(updatedSaleData)) {
+        if (isNonSaleTransaction(updated)) {
             setActiveTab('quotations');
+        } else if (updated.type === 'Return') {
+            setActiveTab('returns');
         } else {
             setActiveTab('sales');
+            if (wasQuotationConversion) {
+                openReceiptForTransaction(updated);
+            }
         }
         return true;
     };

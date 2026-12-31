@@ -277,13 +277,20 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                                 {firm.shopDetails.gstin && <p className="font-semibold mt-1">GSTIN: {firm.shopDetails.gstin}</p>}
                             </div>
                             <div className="text-right w-1/2">
-                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">{receiptTitle}</h4>
-                                {isCompositionBill && (
+                                <h4 className="text-xl font-bold uppercase tracking-wide text-gray-500">
+                                    {tx.type === 'Return' && !isQuotation ? 'Credit Note' : receiptTitle}
+                                </h4>
+                                {isCompositionBill && tx.type !== 'Return' && (
                                     <p className="text-[11px] italic text-gray-600 mt-1">
                                         {COMPOSITION_RULE_49_DECLARATION}
                                     </p>
                                 )}
                                 <p className="font-mono font-bold text-black mt-1">#{tx.invoiceNumber || tx.id}</p>
+                                {tx.type === 'Return' && (tx.originalInvoiceNumber || tx.originalTransactionId) && (
+                                    <p className="text-xs text-gray-600">
+                                        Orig. Invoice: <span className="font-mono font-semibold">{tx.originalInvoiceNumber || transactions.find(orig => orig.id === tx.originalTransactionId)?.invoiceNumber || tx.originalTransactionId}</span>
+                                    </p>
+                                )}
                                 <p className="text-gray-600">{new Date(tx.date).toLocaleString()}</p>
                                 {isQuotation && (
                                     <div className="mt-1 space-y-0.5 text-xs">

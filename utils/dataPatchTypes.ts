@@ -70,36 +70,3 @@ export interface PatchDataConflictResponse<T = unknown[]> {
     version: number;
     data: T;
 }
-
-export interface TransactionCollections {
-    transactions: CollectionSnapshot<Transaction[]>;
-    inventory: CollectionSnapshot<InventoryItem[]>;
-    inventoryLogs: CollectionSnapshot<InventoryLog[]>;
-    warrantyLogs: CollectionSnapshot<WarrantyLog[]>;
-    scrapInventory: CollectionSnapshot<ScrapItem[]>;
-}
-
-export interface CommitTransactionRequest {
-    mode: 'create' | 'update';
-    transaction: Transaction;
-    /** Optional product display names keyed by productTypeId for inventory log entries. */
-    productNames?: Record<string, string>;
-    /** Optional per-item expected stock preconditions keyed by inventoryItemId. */
-    expectedStock?: Record<string, number>;
-    /** Optional quotation ID to atomically mark as Converted when creating a sale from a quotation. */
-    convertedFromQuotationId?: string;
-}
-
-export interface CommitTransactionResponse {
-    ok: true;
-    transaction: Transaction;
-    collections: TransactionCollections;
-}
-
-export interface CommitTransactionConflictResponse {
-    ok: false;
-    error: string;
-    code: 'INSUFFICIENT_STOCK' | 'DUPLICATE_SERIAL' | 'DUPLICATE_TRANSACTION' | 'ENTITY_NOT_FOUND' | 'PRECONDITION_FAILED';
-    conflicts: ConflictItem[];
-    collections: TransactionCollections;
-}

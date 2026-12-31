@@ -520,8 +520,8 @@ describe('commands: sales lifecycle (commit, rollback on validation & 409, delet
         };
     });
 
-    it('addTransaction rolls back on insufficient stock (400)', async () => {
-        const res = await postCmd('/api/commands/transactions/add', {
+    it('checkout rolls back on insufficient stock (409)', async () => {
+        const res = await postCmd('/api/checkout', {
             transaction: {
                 firmId: 'F1',
                 type: 'Sale',
@@ -545,52 +545,14 @@ describe('commands: sales lifecycle (commit, rollback on validation & 409, delet
             },
             versions,
         });
-        assert.equal(res.status, 400);
-        assert.match(res.json.error, /insufficient stock/i);
-        assert.equal(await getKey('transactions'), null);
-    });
-
-    it('addTransaction rolls back all collections on 409 conflict', async () => {
-        const res = await postCmd('/api/commands/transactions/add', {
-            transaction: {
-                firmId: 'F1',
-                type: 'Sale',
-                date: '2026-08-10T10:00:00Z',
-                customerName: 'Asha',
-                customerPhone: '9999999999',
-                items: [{
-                    id: saleItemId,
-                    name: 'Exide InvaMaster 150Ah',
-                    quantity: 1,
-                    price: 14000,
-                    serialNumbers: 'PUR-SN-3',
-                    guaranteePeriodMonths: 24,
-                    warrantyPeriodMonths: 12,
-                    discount: { type: 'fixed', value: 0 },
-                }],
-                subtotal: 14000,
-                discount: { type: 'fixed', value: 0 },
-                taxRegime: 'Regular',
-                taxAmount: 3062.5,
-                total: 14000,
-                payments: [{ method: 'Cash', amount: 14000 }],
-                status: 'Paid',
-            },
-            versions: {
-                inventory: versions.inventory,
-                inventoryLogs: 999, // stale!
-            },
-        });
         assert.equal(res.status, 409);
+        assert.equal(res.json.code, 'insufficient_stock');
         assert.equal(await getKey('transactions'), null);
-        assert.equal(await getKey('warrantyLogs'), null);
-        const inv = await getKey('inventory');
-        assert.equal(inv!.data.find((i: any) => i.id === saleItemId).stock, 1);
     });
 
-    it('addTransaction commits transactions, inventory, inventoryLogs, warrantyLogs, and scrapInventory atomically', async () => {
-        const { status, json } = await postCmd('/api/commands/transactions/add', {
-            id: 'TRN-TEST-1',
+    it('checkout commits transactions, inventory, inventoryLogs, warrantyLogs, and scrapInventory atomically', async () => {
+        const { status, json } = await postCmd('/api/checkout', {
+            transactionId: 'TRN-TEST-1',
             transaction: {
                 firmId: 'F1',
                 type: 'Sale',
@@ -630,7 +592,7 @@ describe('commands: sales lifecycle (commit, rollback on validation & 409, delet
             },
             versions,
         });
-        assert.equal(status, 200);
+        assert.equal(status, 201);
         txId = json.transaction.id;
         assert.equal(txId, 'TRN-TEST-1');
         assert.equal(json.collections.transactions.length, 1);
@@ -638,6 +600,19 @@ describe('commands: sales lifecycle (commit, rollback on validation & 409, delet
         assert.equal(json.collections.warrantyLogs.length, 1);
         assert.equal(json.collections.scrapInventory.length, 1);
         versions = { ...versions, ...json.versions };
+    });
+
+    it('deleteTransaction rolls back all collections on 409 conflict', async () => {
+        const res = await postCmd('/api/commands/transactions/delete', {
+            transactionId: txId,
+            confirmed: true,
+            versions: { ...versions, inventoryLogs: 999 }, // stale!
+        });
+        assert.equal(res.status, 409);
+        assert.equal((await getKey('transactions'))!.data.length, 1);
+        assert.equal((await getKey('warrantyLogs'))!.data.length, 1);
+        const inv = await getKey('inventory');
+        assert.equal(inv!.data.find((i: any) => i.id === saleItemId).stock, 0);
     });
 
     it('deleteTransaction atomically reverses stock, clears warrantyLogs, removes transaction, and writes audit_log', async () => {
@@ -689,7 +664,7 @@ describe('commands: reminder sync (commit + 409 rollback)', () => {
         const logsKey = await getKey('inventoryLogs');
         const wtyKey = await getKey('warrantyLogs');
         const scrapKey = await getKey('scrapInventory');
-        const addSale = await postCmd('/api/commands/transactions/add', {
+        const addSale = await postCmd('/api/checkout', {
             transaction: {
                 firmId: 'F1',
                 type: 'Sale',
@@ -721,7 +696,7 @@ describe('commands: reminder sync (commit + 409 rollback)', () => {
                 scrapInventory: scrapKey?.version,
             },
         });
-        assert.equal(addSale.status, 200);
+        assert.equal(addSale.status, 201);
 
         const conflict = await postCmd('/api/commands/notifications/sync-due-reminders', {
             versions: {

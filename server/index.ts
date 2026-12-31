@@ -21,7 +21,6 @@ import {
     getDataHandler,
     putDataHandler,
     patchDataHandler,
-    commitTransactionHandler,
     bulkImportHandler,
     resetDataHandler,
     createBackupHandler,
@@ -33,9 +32,6 @@ import {
     updateStockQuantityCommandHandler,
     adjustStockCommandHandler,
     performStockTakeCommandHandler,
-    addTransactionCommandHandler,
-    convertQuotationCommandHandler,
-    updateTransactionCommandHandler,
     deleteTransactionCommandHandler,
     addPurchaseCommandHandler,
     importPurchasesCommandHandler,
@@ -46,6 +42,7 @@ import {
 import { createAuditHandler, listAuditHandler } from './routes/audit.js';
 import { putSecretHandler, listSecretsHandler } from './routes/secrets.js';
 import { generateEInvoiceHandler, generateEWayBillHandler } from './routes/einvoice.js';
+import { checkoutHandler } from './routes/checkout.js';
 import { listUsersHandler, createUserHandler, updateUserHandler } from './routes/users.js';
 import {
     extractPurchaseInvoiceHandler,
@@ -180,7 +177,6 @@ app.put('/api/data/:key', authMiddleware, putDataHandler);
 app.patch('/api/data/:key', authMiddleware, patchDataHandler);
 app.post('/api/data/import', authMiddleware, adminMiddleware, bulkImportHandler);
 app.post('/api/data/reset', authMiddleware, adminMiddleware, resetDataHandler);
-app.post('/api/transactions/commit', authMiddleware, commitTransactionHandler);
 
 
 // Transactional domain command endpoints (single SQLite transaction per workflow)
@@ -188,15 +184,14 @@ app.post('/api/commands/stock/add', authMiddleware, addStockCommandHandler);
 app.post('/api/commands/stock/update-quantity', authMiddleware, updateStockQuantityCommandHandler);
 app.post('/api/commands/stock/adjust', authMiddleware, adjustStockCommandHandler);
 app.post('/api/commands/stock/stock-take', authMiddleware, performStockTakeCommandHandler);
-app.post('/api/commands/transactions/add', authMiddleware, addTransactionCommandHandler);
-app.post('/api/commands/transactions/convert-quotation', authMiddleware, convertQuotationCommandHandler);
-app.post('/api/commands/transactions/update', authMiddleware, updateTransactionCommandHandler);
 app.post('/api/commands/transactions/delete', authMiddleware, adminMiddleware, deleteTransactionCommandHandler);
 app.post('/api/commands/purchases/add', authMiddleware, adminMiddleware, addPurchaseCommandHandler);
 app.post('/api/commands/purchases/import', authMiddleware, adminMiddleware, importPurchasesCommandHandler);
 app.post('/api/commands/purchases/update', authMiddleware, adminMiddleware, updatePurchaseCommandHandler);
 app.post('/api/commands/purchases/delete', authMiddleware, adminMiddleware, deletePurchaseCommandHandler);
 app.post('/api/commands/notifications/sync-due-reminders', authMiddleware, syncDueRemindersCommandHandler);
+
+app.post('/api/checkout', authMiddleware, checkoutHandler);
 
 app.get('/api/audit', authMiddleware, adminMiddleware, listAuditHandler);
 app.post('/api/audit', authMiddleware, createAuditHandler);

@@ -52,6 +52,7 @@
     "utils/dataPatchTypes.ts",
     "utils/gstCompliance.ts",
     "utils/transactionStatus.ts",
+    "utils/invoiceNumbering.ts",
     "utils/serialNumbers.ts",
     "utils/sharedInventory.ts",
     "utils/warrantyDates.ts",

@@ -449,7 +449,9 @@ export function buildGstr1Report(
                     reverseCharge: 'N',
                     noteSupplyType: 'Regular',
                     noteValue: roundPaise(t.total),
-                    originalInvoiceNumber: t.originalTransactionId || '',
+                    originalInvoiceNumber: t.originalInvoiceNumber
+                        || transactions.find(o => o.id === t.originalTransactionId)?.invoiceNumber
+                        || t.originalTransactionId || '',
                     isInterstate,
                     rate: bucket.rate,
                     taxableValue: roundPaise(bucket.taxableValue),

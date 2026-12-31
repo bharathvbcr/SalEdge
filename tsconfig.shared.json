@@ -16,6 +16,7 @@
     "types.ts",
     "utils/dataPatchTypes.ts",
     "utils/gstCompliance.ts",
+    "utils/invoiceNumbering.ts",
     "utils/serialNumbers.ts",
     "utils/sharedInventory.ts",
     "utils/transactionStatus.ts",

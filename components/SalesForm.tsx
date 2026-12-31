@@ -10,6 +10,7 @@ import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, woul
 import { getSaleQueue, clearSaleQueue } from '../utils/mobileSaleQueue.ts';
 import { lookupByBarcode } from '../utils/inventoryLookup.ts';
 import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
+import { validateInvoiceNumber } from '../utils/invoiceNumbering.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
 import { clearSaleDraft, findHeldBillSerialConflicts, isValidHeldBill } from '../utils/saleDraft.ts';
 import { defaultValidUntilDate, isNonSaleTransaction } from '../utils/transactionStatus.ts';
@@ -85,7 +86,6 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const useWizard = isNewSale && !viewMode;
 
     const [wizardStep, setWizardStep] = useState<WizardStep>(initialWizardStep);
-    const [isSaving, setIsSaving] = useState(false);
     const [validUntil, setValidUntil] = useState<string>(() => defaultValidUntilDate());
     const [activeHeldBillId, setActiveHeldBillId] = useState<string | undefined>(heldBillToResume?.id);
 
@@ -124,6 +124,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     }, [customerName, customerPhone, getCustomerProfile]);
     const [phoneError, setPhoneError] = useState('');
     const [showValidation, setShowValidation] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
     const taxRegime: 'Regular' | 'Composition' = activeFirm?.financials.taxRegime ?? 'Regular';
     const [overallDiscount, setOverallDiscount] = useState({ type: 'percentage' as 'percentage' | 'fixed', value: 0 });
     const [finalPriceOverride, setFinalPriceOverride] = useState<number | null>(null);
@@ -714,6 +715,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     };
 
     const handleSave = (saveAs: 'sale' | 'quotation') => {
+        if (isSaving) return;
         setShowValidation(true);
         if (customerPhone && !/^\d{10}$/.test(customerPhone)) { setPhoneError('Phone number must be 10 digits.'); return; }
         setPhoneError('');
@@ -721,6 +723,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         if (!gstCompliance.valid) {
             addToast(gstCompliance.error || 'Transaction violates GST compliance rules.', 'error');
             return;
+        }
+
+        const trimmedInvoiceNo = invoiceNumber.trim();
+        const isQuotationConversion = transactionToEdit?.status === 'Quotation' && saveAs !== 'quotation';
+        if (trimmedInvoiceNo && !(isQuotationConversion && trimmedInvoiceNo === transactionToEdit?.invoiceNumber)) {
+            const invErr = validateInvoiceNumber(trimmedInvoiceNo);
+            if (invErr) {
+                addToast(invErr, 'warning');
+                return;
+            }
         }
 
         if (saveAs !== 'quotation' && !isReturnMode) {
@@ -754,17 +766,26 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     const executeSave = async (saveAs: 'sale' | 'quotation', finalPayments: { method: string; amount: number }[], finalDue: number) => {
         if (isSaving) return;
-        setIsSaving(true);
         const finalStatus: 'Paid' | 'Due' | 'Quotation' = saveAs === 'quotation' ? 'Quotation' : (finalDue <= 0.01 ? 'Paid' : 'Due');
         const isReturn = isReturnMode || transactionToEdit?.type === 'Return';
         const flipReturnSign = isReturn && total < 0;
         const chargeBreakdown = totals.additionalChargeBreakdown
             ? normalizeBreakdownForReturn(totals.additionalChargeBreakdown, flipReturnSign)
             : undefined;
+        const isQuotationConversion = Boolean(quotationToConvert) || (transactionToEdit?.status === 'Quotation' && finalStatus !== 'Quotation');
+        const trimmedManual = invoiceNumber.trim();
+        const conversionSourceInvoice = quotationToConvert?.invoiceNumber ?? transactionToEdit?.invoiceNumber;
+        const effectiveInvoiceNumber =
+            isQuotationConversion && trimmedManual === conversionSourceInvoice
+                ? undefined
+                : (trimmedManual || undefined);
+
         const saleData = {
-            firmId: selectedFirmId, invoiceNumber: invoiceNumber.trim() || undefined,
+            firmId: selectedFirmId,
+            invoiceNumber: effectiveInvoiceNumber,
             type: isReturn ? 'Return' as const : 'Sale' as const,
             originalTransactionId: transactionToReturn?.id,
+            originalInvoiceNumber: transactionToReturn?.invoiceNumber,
             customerName, customerPhone, customerGst, billingAddress, vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {
@@ -825,6 +846,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             taxBuckets: totals.taxBuckets ? normalizeTaxBucketsForReturn(totals.taxBuckets, flipReturnSign) : undefined,
             priceIncludesTax: true, clubBuybackDiscount: clubBuybackWithDiscount,
         };
+        setIsSaving(true);
         try {
             const ok = (quotationToConvert && onConvertQuotation)
                 ? await onConvertQuotation(quotationToConvert, saleData as Omit<Transaction, 'id'>)
@@ -1073,7 +1095,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                         </div>
                     ) : (
                         <div className="flex gap-3">
-                            {!isReturnMode && !isConvertMode && (
+                            {!isReturnMode && !isConvertMode && !(transactionToEdit && !isNonSaleTransaction(transactionToEdit)) && (
                                 <button
                                     type="button"
                                     onClick={() => handleSave('quotation')}
