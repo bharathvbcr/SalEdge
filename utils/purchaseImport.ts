@@ -1,4 +1,4 @@
-import { PaymentMethod, ProductType, Purchase, PurchaseItem, Supplier } from '../types.ts';
+import { InventoryItem, PaymentMethod, ProductType, Purchase, PurchaseItem, Supplier } from '../types.ts';
 import { findProduct, findSupplier } from './purchaseMatching.ts';
 import { validateBatterySerials } from './serialNumbers.ts';
 import { roundPaise } from '../indianGST.ts';
@@ -17,7 +17,206 @@ export interface PurchaseImportResult {
     warnings: string[];
 }
 
-const CSV_HEADERS = [
+export type SerialDelimiterOption = 'auto' | '|' | ';';
+
+export type PurchaseImportFieldKey =
+    | 'supplierInvoiceNumber'
+    | 'supplierName'
+    | 'date'
+    | 'productName'
+    | 'quantity'
+    | 'unitPrice'
+    | 'mrp'
+    | 'taxRate'
+    | 'batchNumber'
+    | 'type'
+    | 'status'
+    | 'paymentStatus'
+    | 'firmId'
+    | 'paidAmount'
+    | 'paymentMethod'
+    | 'notes'
+    | 'serialNumbers';
+
+export interface PurchaseImportFieldDefinition {
+    key: PurchaseImportFieldKey;
+    label: string;
+    plainHeader: string;
+    legacyHeader: string;
+    required: boolean;
+    hint: string;
+    aliases: string[];
+}
+
+export const PURCHASE_IMPORT_FIELDS: readonly PurchaseImportFieldDefinition[] = [
+    {
+        key: 'supplierInvoiceNumber',
+        label: 'Invoice / Bill Number',
+        plainHeader: 'Invoice Number',
+        legacyHeader: 'supplierInvoiceNumber',
+        required: true,
+        hint: 'Rows with the same invoice number are grouped into one bill.',
+        aliases: [
+            'supplierinvoicenumber', 'invoicenumber', 'invoiceno', 'invoice', 'invno', 'invnumber',
+            'billno', 'billnumber', 'bill', 'voucherno', 'vouchernumber', 'docno', 'refno',
+        ],
+    },
+    {
+        key: 'supplierName',
+        label: 'Supplier / Vendor Name',
+        plainHeader: 'Supplier Name',
+        legacyHeader: 'supplierName',
+        required: true,
+        hint: 'Matched against your saved suppliers; missing suppliers can be created in Step 2.',
+        aliases: [
+            'suppliername', 'supplier', 'vendorname', 'vendor', 'partyname', 'party',
+            'distributor', 'distributorname', 'companyname', 'seller',
+        ],
+    },
+    {
+        key: 'date',
+        label: 'Invoice Date',
+        plainHeader: 'Invoice Date',
+        legacyHeader: 'date',
+        required: false,
+        hint: 'YYYY-MM-DD format. Defaults to today if left blank.',
+        aliases: ['date', 'invoicedate', 'billdate', 'purchasedate', 'docdate', 'entrydate'],
+    },
+    {
+        key: 'productName',
+        label: 'Product / Item Name',
+        plainHeader: 'Product Name',
+        legacyHeader: 'productName',
+        required: true,
+        hint: 'Matched against your product catalog; missing items can be created in Step 2.',
+        aliases: [
+            'productname', 'product', 'itemname', 'item', 'description', 'itemdescription',
+            'particulars', 'model', 'modelname', 'sku', 'battery', 'partname',
+        ],
+    },
+    {
+        key: 'quantity',
+        label: 'Quantity',
+        plainHeader: 'Quantity',
+        legacyHeader: 'quantity',
+        required: true,
+        hint: 'Whole number of units (1 or more).',
+        aliases: ['quantity', 'qty', 'units', 'pcs', 'count', 'nos', 'noofunits'],
+    },
+    {
+        key: 'unitPrice',
+        label: 'Unit Price (Excl. Tax)',
+        plainHeader: 'Unit Price',
+        legacyHeader: 'unitPrice',
+        required: true,
+        hint: 'Purchase cost per unit before GST.',
+        aliases: [
+            'unitprice', 'rate', 'price', 'cost', 'purchaseprice', 'dealerprice',
+            'baseprice', 'unitrate', 'basicrate', 'costprice', 'netrate', 'buyingprice',
+        ],
+    },
+    {
+        key: 'mrp',
+        label: 'MRP',
+        plainHeader: 'MRP',
+        legacyHeader: 'mrp',
+        required: true,
+        hint: 'Maximum Retail Price per unit.',
+        aliases: ['mrp', 'maxretailprice', 'retailprice', 'listprice'],
+    },
+    {
+        key: 'taxRate',
+        label: 'GST Rate (%)',
+        plainHeader: 'GST Rate (%)',
+        legacyHeader: 'taxRate',
+        required: false,
+        hint: 'Between 0 and 28%. Defaults to 18% if omitted.',
+        aliases: ['taxrate', 'gstrate', 'gst', 'tax', 'gstpercent', 'taxpercent', 'gstpercentage', 'taxpercentage'],
+    },
+    {
+        key: 'serialNumbers',
+        label: 'Serial Numbers',
+        plainHeader: 'Serial Numbers',
+        legacyHeader: 'serialNumbers',
+        required: false,
+        hint: 'Required for Received orders (one per unit), separated by | or ;.',
+        aliases: ['serialnumbers', 'serialnumber', 'serials', 'serialno', 'serial', 'slno', 'barcodes', 'imei'],
+    },
+    {
+        key: 'batchNumber',
+        label: 'Batch / Model Year',
+        plainHeader: 'Batch Number',
+        legacyHeader: 'batchNumber',
+        required: false,
+        hint: 'Optional batch code or manufacturing year.',
+        aliases: ['batchnumber', 'batchno', 'batch', 'lotno', 'lotnumber', 'lot', 'modelyear'],
+    },
+    {
+        key: 'type',
+        label: 'Condition',
+        plainHeader: 'Condition',
+        legacyHeader: 'type',
+        required: false,
+        hint: 'New or Refurbished (defaults to New).',
+        aliases: ['type', 'condition', 'itemtype', 'grade'],
+    },
+    {
+        key: 'status',
+        label: 'Order Status',
+        plainHeader: 'Order Status',
+        legacyHeader: 'status',
+        required: false,
+        hint: 'Received or Ordered (defaults to Received).',
+        aliases: ['status', 'orderstatus', 'deliverystatus', 'receiptstatus'],
+    },
+    {
+        key: 'paymentStatus',
+        label: 'Payment Status',
+        plainHeader: 'Payment Status',
+        legacyHeader: 'paymentStatus',
+        required: false,
+        hint: 'Due, Paid, or Partial (defaults to Due).',
+        aliases: ['paymentstatus', 'paystatus'],
+    },
+    {
+        key: 'firmId',
+        label: 'Billing Firm',
+        plainHeader: 'Billing Firm',
+        legacyHeader: 'firmId',
+        required: false,
+        hint: 'Optional firm ID. Defaults to your active billing firm.',
+        aliases: ['firmid', 'billingfirm', 'firm', 'branch'],
+    },
+    {
+        key: 'paidAmount',
+        label: 'Paid Amount',
+        plainHeader: 'Paid Amount',
+        legacyHeader: 'paidAmount',
+        required: false,
+        hint: 'Amount already paid (auto-calculated if Payment Status is Paid).',
+        aliases: ['paidamount', 'amountpaid', 'paid'],
+    },
+    {
+        key: 'paymentMethod',
+        label: 'Payment Method',
+        plainHeader: 'Payment Method',
+        legacyHeader: 'paymentMethod',
+        required: false,
+        hint: 'Bank Transfer, UPI, Cash, or Card.',
+        aliases: ['paymentmethod', 'paymethod', 'paymentmode', 'mode'],
+    },
+    {
+        key: 'notes',
+        label: 'Notes',
+        plainHeader: 'Notes',
+        legacyHeader: 'notes',
+        required: false,
+        hint: 'Optional remarks for this bill.',
+        aliases: ['notes', 'remarks', 'memo', 'comment', 'comments'],
+    },
+] as const;
+
+export const LEGACY_CSV_HEADERS = [
     'supplierInvoiceNumber',
     'supplierName',
     'date',
@@ -34,13 +233,34 @@ const CSV_HEADERS = [
     'paidAmount',
     'paymentMethod',
     'notes',
+    'serialNumbers',
 ] as const;
 
-function normalizeHeader(value: string): string {
-    return value.trim().toLowerCase().replace(/\s+/g, '');
+export const PLAIN_CSV_HEADERS = [
+    'Invoice Number',
+    'Supplier Name',
+    'Invoice Date',
+    'Product Name',
+    'Quantity',
+    'Unit Price',
+    'MRP',
+    'GST Rate (%)',
+    'Batch Number',
+    'Condition',
+    'Order Status',
+    'Payment Status',
+    'Billing Firm',
+    'Paid Amount',
+    'Payment Method',
+    'Notes',
+    'Serial Numbers',
+] as const;
+
+export function normalizeHeader(value: string): string {
+    return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
-function parseCsvLine(line: string): string[] {
+export function parseCsvLine(line: string): string[] {
     const cells: string[] = [];
     let current = '';
     let inQuotes = false;
@@ -65,6 +285,549 @@ function parseCsvLine(line: string): string[] {
     }
     cells.push(current.trim());
     return cells;
+}
+
+export function parseRawCsvTable(text: string): { headers: string[]; rows: string[][] } {
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    if (lines.length === 0) return { headers: [], rows: [] };
+    const headers = parseCsvLine(lines[0]).map(h => h.trim());
+    const rows: string[][] = [];
+    for (let i = 1; i < lines.length; i++) {
+        const cells = parseCsvLine(lines[i]);
+        if (cells.every(c => !c.trim())) continue;
+        rows.push(cells);
+    }
+    return { headers, rows };
+}
+
+export function autoMapCsvHeaders(rawHeaders: string[]): Record<PurchaseImportFieldKey, string> {
+    const mapping = {} as Record<PurchaseImportFieldKey, string>;
+    for (const field of PURCHASE_IMPORT_FIELDS) {
+        mapping[field.key] = '';
+    }
+
+    const normalizedHeaders = rawHeaders.map((raw, index) => ({
+        raw,
+        index,
+        norm: normalizeHeader(raw),
+    }));
+    const claimedIndices = new Set<number>();
+
+    // Pass 1: exact alias match in priority order of aliases
+    for (const field of PURCHASE_IMPORT_FIELDS) {
+        for (const alias of field.aliases) {
+            const match = normalizedHeaders.find(h => !claimedIndices.has(h.index) && h.norm === alias);
+            if (match) {
+                mapping[field.key] = match.raw;
+                claimedIndices.add(match.index);
+                break;
+            }
+        }
+    }
+
+    // Pass 2: substring fallback for unmapped fields with distinctive aliases (length >= 4)
+    for (const field of PURCHASE_IMPORT_FIELDS) {
+        if (mapping[field.key]) continue;
+        const match = normalizedHeaders.find(h =>
+            !claimedIndices.has(h.index) &&
+            h.norm.length >= 4 &&
+            field.aliases.some(alias => alias.length >= 4 && (h.norm.includes(alias) || alias.includes(h.norm)))
+        );
+        if (match) {
+            mapping[field.key] = match.raw;
+            claimedIndices.add(match.index);
+        }
+    }
+
+    return mapping;
+}
+
+export function parseSerialsWithDelimiter(raw: string, delimiter: SerialDelimiterOption = 'auto'): string[] {
+    if (!raw.trim()) return [];
+    const pattern = delimiter === '|' ? /\|/ : delimiter === ';' ? /;/ : /[|;]/;
+    return raw.split(pattern).map(s => s.trim()).filter(Boolean);
+}
+
+export interface StagingPurchaseRow {
+    rowId: string;
+    sourceRowNumber: number;
+    supplierInvoiceNumber: string;
+    supplierId: string;
+    rawSupplierName: string;
+    date: string;
+    productTypeId: string;
+    rawProductName: string;
+    quantity: string;
+    unitPrice: string;
+    mrp: string;
+    taxRate: string;
+    batchNumber: string;
+    type: 'New' | 'Refurbished';
+    status: 'Received' | 'Ordered';
+    paymentStatus: 'Due' | 'Paid' | 'Partial';
+    firmId: string;
+    paidAmount: string;
+    paymentMethod: PaymentMethod;
+    notes: string;
+    serialNumbersRaw: string;
+}
+
+export type StagingFieldErrorKey =
+    | 'supplierInvoiceNumber'
+    | 'supplierId'
+    | 'productTypeId'
+    | 'quantity'
+    | 'unitPrice'
+    | 'mrp'
+    | 'taxRate'
+    | 'serialNumbersRaw';
+
+export interface StagingRowValidation {
+    valid: boolean;
+    fieldErrors: Partial<Record<StagingFieldErrorKey, string>>;
+    errors: string[];
+    computedTotal: number | null;
+    parsedSerials: string[];
+}
+
+export interface StagingValidationSummary {
+    rowResults: Map<string, StagingRowValidation>;
+    validRowIds: Set<string>;
+    invalidRowIds: Set<string>;
+    validDrafts: ParsedPurchaseDraft[];
+    validCount: number;
+    invalidCount: number;
+}
+
+function normalizePaymentMethod(raw: string): PaymentMethod {
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'cash') return 'Cash';
+    if (lower === 'card') return 'Card';
+    if (lower === 'upi') return 'UPI';
+    return 'Bank Transfer';
+}
+
+function normalizePaymentStatus(raw: string): Purchase['paymentStatus'] {
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'paid') return 'Paid';
+    if (lower === 'partial') return 'Partial';
+    return 'Due';
+}
+
+function normalizeOrderStatus(raw: string): Purchase['status'] {
+    return raw.trim().toLowerCase() === 'ordered' ? 'Ordered' : 'Received';
+}
+
+function normalizeItemType(raw: string): 'New' | 'Refurbished' {
+    return raw.trim().toLowerCase() === 'refurbished' ? 'Refurbished' : 'New';
+}
+
+export function buildStagingRowsFromCsv(
+    rawRows: string[][],
+    rawHeaders: string[],
+    mapping: Partial<Record<PurchaseImportFieldKey, string>>,
+    ctx: PurchaseImportContext,
+): StagingPurchaseRow[] {
+    const headerIndexMap = new Map<string, number>();
+    rawHeaders.forEach((h, idx) => {
+        if (!headerIndexMap.has(h)) headerIndexMap.set(h, idx);
+    });
+
+    const getCell = (cells: string[], key: PurchaseImportFieldKey): string => {
+        const mappedHeader = mapping[key];
+        if (!mappedHeader) return '';
+        const idx = headerIndexMap.get(mappedHeader);
+        if (idx === undefined) return '';
+        return (cells[idx] ?? '').trim();
+    };
+
+    const today = new Date().toISOString().split('T')[0];
+
+    return rawRows.map((cells, i) => {
+        const rawSupplierName = getCell(cells, 'supplierName');
+        const rawProductName = getCell(cells, 'productName');
+        const matchedSupplier = rawSupplierName ? findSupplier(ctx.suppliers, rawSupplierName) : undefined;
+        const matchedProduct = rawProductName ? findProduct(ctx.productTypes, rawProductName) : undefined;
+
+        const invoiceNo = getCell(cells, 'supplierInvoiceNumber') || `ROW-${i + 1}`;
+        const taxRateRaw = getCell(cells, 'taxRate');
+
+        return {
+            rowId: `csv-row-${i + 1}`,
+            sourceRowNumber: i + 2,
+            supplierInvoiceNumber: invoiceNo,
+            supplierId: matchedSupplier?.id ?? '',
+            rawSupplierName,
+            date: getCell(cells, 'date') || today,
+            productTypeId: matchedProduct?.id ?? '',
+            rawProductName,
+            quantity: getCell(cells, 'quantity') || '1',
+            unitPrice: getCell(cells, 'unitPrice'),
+            mrp: getCell(cells, 'mrp'),
+            taxRate: taxRateRaw !== '' ? taxRateRaw : '18',
+            batchNumber: getCell(cells, 'batchNumber'),
+            type: normalizeItemType(getCell(cells, 'type')),
+            status: normalizeOrderStatus(getCell(cells, 'status')),
+            paymentStatus: normalizePaymentStatus(getCell(cells, 'paymentStatus')),
+            firmId: getCell(cells, 'firmId') || ctx.defaultFirmId,
+            paidAmount: getCell(cells, 'paidAmount'),
+            paymentMethod: normalizePaymentMethod(getCell(cells, 'paymentMethod')),
+            notes: getCell(cells, 'notes'),
+            serialNumbersRaw: getCell(cells, 'serialNumbers'),
+        };
+    });
+}
+
+export function buildStagingRowsFromJson(
+    text: string,
+    ctx: PurchaseImportContext,
+): { rows: StagingPurchaseRow[]; fatalError?: string } {
+    let payload: unknown;
+    try {
+        payload = JSON.parse(text);
+    } catch {
+        return { rows: [], fatalError: 'This file is not valid JSON. Please check the file or download the template.' };
+    }
+
+    const list = Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === 'object' && Array.isArray((payload as { purchases?: unknown }).purchases)
+            ? (payload as { purchases: unknown[] }).purchases
+            : null;
+
+    if (!list) {
+        return {
+            rows: [],
+            fatalError: 'Could not find a list of purchases in this JSON file. Download the JSON template to see the expected format.',
+        };
+    }
+
+    const today = new Date().toISOString().split('T')[0];
+    const rows: StagingPurchaseRow[] = [];
+    let counter = 0;
+
+    list.forEach((entry, billIdx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const raw = entry as Record<string, unknown>;
+        const rawSupplierName = String(raw.supplierName ?? raw.supplier ?? '').trim();
+        const supplierIdRaw = String(raw.supplierId ?? '').trim();
+        const matchedSupplier = supplierIdRaw
+            ? ctx.suppliers.find(s => s.id === supplierIdRaw)
+            : findSupplier(ctx.suppliers, rawSupplierName);
+
+        const invoiceNo = String(raw.supplierInvoiceNumber ?? raw.invoiceNumber ?? '').trim() || `IMPORT-${billIdx + 1}`;
+        const itemsRaw = Array.isArray(raw.items) ? raw.items : [];
+        if (itemsRaw.length === 0) {
+            counter++;
+            rows.push({
+                rowId: `json-row-${counter}`,
+                sourceRowNumber: billIdx + 1,
+                supplierInvoiceNumber: invoiceNo,
+                supplierId: matchedSupplier?.id ?? '',
+                rawSupplierName: rawSupplierName || supplierIdRaw,
+                date: String(raw.date ?? today),
+                productTypeId: '',
+                rawProductName: '',
+                quantity: '1',
+                unitPrice: '',
+                mrp: '',
+                taxRate: '18',
+                batchNumber: '',
+                type: 'New',
+                status: normalizeOrderStatus(String(raw.status ?? 'Received')),
+                paymentStatus: normalizePaymentStatus(String(raw.paymentStatus ?? 'Due')),
+                firmId: String(raw.firmId ?? ctx.defaultFirmId) || ctx.defaultFirmId,
+                paidAmount: raw.paidAmount !== undefined ? String(raw.paidAmount) : '',
+                paymentMethod: normalizePaymentMethod(String(raw.paymentMethod ?? 'Bank Transfer')),
+                notes: raw.notes ? String(raw.notes) : '',
+                serialNumbersRaw: '',
+            });
+            return;
+        }
+
+        itemsRaw.forEach((itemEntry) => {
+            counter++;
+            const item = (itemEntry && typeof itemEntry === 'object' ? itemEntry : {}) as Record<string, unknown>;
+            const rawProductName = String(item.productName ?? item.product ?? '').trim();
+            const productTypeIdRaw = String(item.productTypeId ?? '').trim();
+            const matchedProduct = productTypeIdRaw
+                ? ctx.productTypes.find(p => p.id === productTypeIdRaw)
+                : findProduct(ctx.productTypes, rawProductName);
+
+            const serialsArr = Array.isArray(item.serialNumbers)
+                ? item.serialNumbers.map(s => String(s ?? '').trim()).filter(Boolean)
+                : typeof item.serialNumbers === 'string'
+                    ? parseSerialsWithDelimiter(item.serialNumbers, 'auto')
+                    : [];
+
+            rows.push({
+                rowId: `json-row-${counter}`,
+                sourceRowNumber: billIdx + 1,
+                supplierInvoiceNumber: invoiceNo,
+                supplierId: matchedSupplier?.id ?? '',
+                rawSupplierName: rawSupplierName || supplierIdRaw,
+                date: String(raw.date ?? today),
+                productTypeId: matchedProduct?.id ?? '',
+                rawProductName: rawProductName || productTypeIdRaw,
+                quantity: item.quantity !== undefined ? String(item.quantity) : '1',
+                unitPrice: item.unitPrice !== undefined ? String(item.unitPrice) : '',
+                mrp: item.mrp !== undefined ? String(item.mrp) : '',
+                taxRate: item.taxRate !== undefined ? String(item.taxRate) : '18',
+                batchNumber: item.batchNumber ? String(item.batchNumber) : '',
+                type: normalizeItemType(String(item.type ?? 'New')),
+                status: normalizeOrderStatus(String(raw.status ?? 'Received')),
+                paymentStatus: normalizePaymentStatus(String(raw.paymentStatus ?? 'Due')),
+                firmId: String(raw.firmId ?? ctx.defaultFirmId) || ctx.defaultFirmId,
+                paidAmount: raw.paidAmount !== undefined ? String(raw.paidAmount) : '',
+                paymentMethod: normalizePaymentMethod(String(raw.paymentMethod ?? 'Bank Transfer')),
+                notes: raw.notes ? String(raw.notes) : '',
+                serialNumbersRaw: serialsArr.join('|'),
+            });
+        });
+    });
+
+    if (rows.length === 0) {
+        return { rows: [], fatalError: 'No purchase rows were found in this file.' };
+    }
+
+    return { rows };
+}
+
+export function validateStagingRows(
+    rows: StagingPurchaseRow[],
+    ctx: PurchaseImportContext,
+    existingInventory: InventoryItem[] = [],
+    delimiter: SerialDelimiterOption = 'auto',
+): StagingValidationSummary {
+    const supplierIds = new Set(ctx.suppliers.map(s => s.id));
+    const productIds = new Set(ctx.productTypes.map(p => p.id));
+
+    // O(I) lookup set for in-stock serial numbers so 500-row validation stays instant
+    const inStockSerials = new Set<string>();
+    for (const inv of existingInventory) {
+        if (inv.stock > 0 && inv.serialNumber?.trim()) {
+            inStockSerials.add(inv.serialNumber.trim().toLowerCase());
+        }
+    }
+
+    // Track serial occurrences across all Received rows in this staging batch
+    const batchSerialCounts = new Map<string, number>();
+    const parsedSerialsByRow = new Map<string, string[]>();
+    for (const row of rows) {
+        const serials = parseSerialsWithDelimiter(row.serialNumbersRaw, delimiter);
+        parsedSerialsByRow.set(row.rowId, serials);
+        if (row.status === 'Received') {
+            for (const s of serials) {
+                const key = s.toLowerCase();
+                batchSerialCounts.set(key, (batchSerialCounts.get(key) ?? 0) + 1);
+            }
+        }
+    }
+
+    const rowResults = new Map<string, StagingRowValidation>();
+    const validRowIds = new Set<string>();
+    const invalidRowIds = new Set<string>();
+    const groups = new Map<string, { meta: StagingPurchaseRow; items: PurchaseItem[] }>();
+
+    for (const row of rows) {
+        const fieldErrors: Partial<Record<StagingFieldErrorKey, string>> = {};
+        const parsedSerials = parsedSerialsByRow.get(row.rowId) ?? [];
+
+        const invoiceNo = row.supplierInvoiceNumber.trim();
+        if (!invoiceNo) {
+            fieldErrors.supplierInvoiceNumber = 'Invoice number is required.';
+        }
+
+        if (!row.supplierId || !supplierIds.has(row.supplierId)) {
+            fieldErrors.supplierId = row.rawSupplierName
+                ? `Supplier "${row.rawSupplierName}" not matched — pick or create.`
+                : 'Select or create a supplier.';
+        }
+
+        if (!row.productTypeId || !productIds.has(row.productTypeId)) {
+            fieldErrors.productTypeId = row.rawProductName
+                ? `Product "${row.rawProductName}" not matched — pick or create.`
+                : 'Select or create a product.';
+        }
+
+        const quantity = Number(row.quantity);
+        if (!row.quantity.trim() || !Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity < 1) {
+            fieldErrors.quantity = 'Enter a whole number ≥ 1.';
+        }
+
+        const unitPrice = Number(row.unitPrice);
+        if (!row.unitPrice.trim() || !Number.isFinite(unitPrice) || unitPrice < 0) {
+            fieldErrors.unitPrice = 'Enter a valid unit price (≥ 0).';
+        }
+
+        const mrp = Number(row.mrp);
+        if (!row.mrp.trim() || !Number.isFinite(mrp) || mrp < 0) {
+            fieldErrors.mrp = 'Enter a valid MRP (≥ 0).';
+        }
+
+        const taxRate = row.taxRate.trim() === '' ? 18 : Number(row.taxRate);
+        if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 28) {
+            fieldErrors.taxRate = 'GST rate must be between 0% and 28%.';
+        }
+
+        if (row.status === 'Received' && !fieldErrors.quantity) {
+            if (parsedSerials.length !== quantity) {
+                fieldErrors.serialNumbersRaw = `Need ${quantity} serial${quantity === 1 ? '' : 's'} (${parsedSerials.length} found). Separate with | or ;.`;
+            } else {
+                const seenInRow = new Set<string>();
+                let serialErr: string | null = null;
+                for (const s of parsedSerials) {
+                    const key = s.toLowerCase();
+                    if (seenInRow.has(key)) {
+                        serialErr = `Duplicate serial "${s}" in this row.`;
+                        break;
+                    }
+                    seenInRow.add(key);
+                    if (inStockSerials.has(key)) {
+                        serialErr = `Serial "${s}" is already in stock.`;
+                        break;
+                    }
+                    if ((batchSerialCounts.get(key) ?? 0) > 1) {
+                        serialErr = `Serial "${s}" is duplicated in another import row.`;
+                        break;
+                    }
+                }
+                if (serialErr) {
+                    fieldErrors.serialNumbersRaw = serialErr;
+                }
+            }
+        }
+
+        let computedTotal: number | null = null;
+        if (!fieldErrors.quantity && !fieldErrors.unitPrice && !fieldErrors.taxRate) {
+            const totalExclTax = unitPrice * quantity;
+            const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
+            computedTotal = roundPaise(totalExclTax + taxAmount);
+        }
+
+        const errors = Object.values(fieldErrors).filter((e): e is string => Boolean(e));
+        const valid = errors.length === 0;
+        rowResults.set(row.rowId, {
+            valid,
+            fieldErrors,
+            errors,
+            computedTotal,
+            parsedSerials,
+        });
+
+        if (valid) {
+            validRowIds.add(row.rowId);
+            const totalExclTax = unitPrice * quantity;
+            const taxAmount = roundPaise(totalExclTax * (taxRate / 100));
+            const item: PurchaseItem = {
+                productTypeId: row.productTypeId,
+                type: row.type,
+                quantity,
+                unitPrice,
+                mrp,
+                taxRate,
+                taxAmount,
+                total: roundPaise(totalExclTax + taxAmount),
+                batchNumber: row.batchNumber.trim() || undefined,
+                serialNumbers: parsedSerials,
+            };
+
+            const firmId = row.firmId || ctx.defaultFirmId;
+            const key = `${invoiceNo}::${row.supplierId}::${firmId}`;
+            const existing = groups.get(key) ?? { meta: row, items: [] };
+            existing.items.push(item);
+            groups.set(key, existing);
+        } else {
+            invalidRowIds.add(row.rowId);
+        }
+    }
+
+    const validDrafts: ParsedPurchaseDraft[] = [];
+    for (const { meta, items } of groups.values()) {
+        const subtotal = roundPaise(items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
+        const totalTax = roundPaise(items.reduce((sum, item) => sum + item.taxAmount, 0));
+        const totalAmount = roundPaise(subtotal + totalTax);
+        const paidAmountParsed = meta.paidAmount.trim() !== '' ? Number(meta.paidAmount) : NaN;
+        const paidAmount = Number.isFinite(paidAmountParsed)
+            ? roundPaise(paidAmountParsed)
+            : meta.paymentStatus === 'Paid'
+                ? totalAmount
+                : 0;
+
+        validDrafts.push({
+            supplierInvoiceNumber: meta.supplierInvoiceNumber.trim(),
+            supplierId: meta.supplierId,
+            firmId: meta.firmId || ctx.defaultFirmId,
+            date: meta.date || new Date().toISOString().split('T')[0],
+            entryDate: new Date().toISOString(),
+            status: meta.status,
+            paymentStatus: meta.paymentStatus,
+            paidAmount,
+            paymentMethod: meta.paymentMethod,
+            notes: meta.notes.trim() || undefined,
+            items,
+            subtotal,
+            totalTax,
+            totalAmount,
+        });
+    }
+
+    return {
+        rowResults,
+        validRowIds,
+        invalidRowIds,
+        validDrafts,
+        validCount: validRowIds.size,
+        invalidCount: invalidRowIds.size,
+    };
+}
+
+function escapeCsvCell(value: string | number | undefined): string {
+    const str = value === undefined ? '' : String(value);
+    if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
+    return str;
+}
+
+export function exportFailedStagingRowsCsv(
+    rows: StagingPurchaseRow[],
+    validation: StagingValidationSummary,
+    ctx: Pick<PurchaseImportContext, 'suppliers' | 'productTypes'>,
+): string {
+    const supplierMap = new Map(ctx.suppliers.map(s => [s.id, s.name]));
+    const productMap = new Map(ctx.productTypes.map(p => [p.id, `${p.brandName} ${p.name}`]));
+
+    const header = [...PLAIN_CSV_HEADERS, 'Import Error'].map(escapeCsvCell).join(',');
+    const lines: string[] = [header];
+
+    for (const row of rows) {
+        const res = validation.rowResults.get(row.rowId);
+        if (!res || res.valid) continue;
+        const supplierLabel = (row.supplierId && supplierMap.get(row.supplierId)) || row.rawSupplierName;
+        const productLabel = (row.productTypeId && productMap.get(row.productTypeId)) || row.rawProductName;
+
+        lines.push([
+            row.supplierInvoiceNumber,
+            supplierLabel,
+            row.date,
+            productLabel,
+            row.quantity,
+            row.unitPrice,
+            row.mrp,
+            row.taxRate,
+            row.batchNumber,
+            row.type,
+            row.status,
+            row.paymentStatus,
+            row.firmId,
+            row.paidAmount,
+            row.paymentMethod,
+            row.notes,
+            row.serialNumbersRaw,
+            res.errors.join(' | '),
+        ].map(escapeCsvCell).join(','));
+    }
+
+    return `${lines.join('\n')}\n`;
 }
 
 function buildPurchaseItem(
@@ -107,9 +870,7 @@ function buildPurchaseItem(
     const typeRaw = (row.type || 'New').trim();
     const type = typeRaw.toLowerCase() === 'refurbished' ? 'Refurbished' : 'New';
     const serialRaw = row.serialnumbers || row.serialNumbers || '';
-    const serialNumbers = serialRaw
-        ? serialRaw.split(/[|;]/).map(s => s.trim()).filter(Boolean)
-        : [];
+    const serialNumbers = parseSerialsWithDelimiter(serialRaw, 'auto');
 
     return {
         productTypeId,
@@ -139,15 +900,15 @@ function finalizePurchase(
     },
     items: PurchaseItem[],
 ): ParsedPurchaseDraft {
-    const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-    const totalTax = items.reduce((sum, item) => sum + item.taxAmount, 0);
+    const subtotal = roundPaise(items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
+    const totalTax = roundPaise(items.reduce((sum, item) => sum + item.taxAmount, 0));
     return {
         ...header,
         entryDate: new Date().toISOString(),
         items,
         subtotal,
         totalTax,
-        totalAmount: subtotal + totalTax,
+        totalAmount: roundPaise(subtotal + totalTax),
     };
 }
 
@@ -250,7 +1011,7 @@ export function parsePurchaseJson(text: string, ctx: PurchaseImportContext): Pur
             : null;
 
     if (!list) {
-        return { purchases: [], errors: ['JSON must be an array of purchases or { "purchases": [...] }.'], warnings };
+        return { purchases: [], errors: ['JSON file must contain a list of purchase bills.'], warnings };
     }
 
     const purchases: ParsedPurchaseDraft[] = [];
@@ -269,43 +1030,52 @@ export function parsePurchaseJson(text: string, ctx: PurchaseImportContext): Pur
 export function parsePurchaseCsv(text: string, ctx: PurchaseImportContext): PurchaseImportResult {
     const errors: string[] = [];
     const warnings: string[] = [];
-    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    const { headers: rawHeaders, rows: rawRows } = parseRawCsvTable(text);
 
-    if (lines.length < 2) {
+    if (rawHeaders.length === 0 || rawRows.length === 0) {
         return { purchases: [], errors: ['CSV must include a header row and at least one data row.'], warnings };
     }
 
-    const headers = parseCsvLine(lines[0]).map(normalizeHeader);
+    const autoMap = autoMapCsvHeaders(rawHeaders);
+    const headerIndexMap = new Map<string, number>();
+    rawHeaders.forEach((h, idx) => {
+        if (!headerIndexMap.has(h)) headerIndexMap.set(h, idx);
+    });
+
     const groups = new Map<string, { meta: Record<string, string>; items: PurchaseItem[] }>();
 
-    for (let i = 1; i < lines.length; i++) {
-        const cells = parseCsvLine(lines[i]);
-        if (cells.every(c => !c.trim())) continue;
-
+    for (let i = 0; i < rawRows.length; i++) {
+        const cells = rawRows[i];
         const row: Record<string, string> = {};
-        headers.forEach((header, idx) => {
-            row[header] = cells[idx]?.trim() ?? '';
-        });
+        for (const field of PURCHASE_IMPORT_FIELDS) {
+            const rawHeader = autoMap[field.key];
+            if (!rawHeader) continue;
+            const idx = headerIndexMap.get(rawHeader);
+            if (idx === undefined) continue;
+            const val = cells[idx]?.trim() ?? '';
+            row[field.key.toLowerCase()] = val;
+            row[field.key] = val;
+        }
 
-        const invoiceNo = row.supplierinvoicenumber || row.invoicenumber || row.invoice || `ROW-${i}`;
-        const supplierName = row.suppliername || row.supplier || '';
-        const productName = row.productname || row.product || '';
+        const invoiceNo = row.supplierinvoicenumber || `ROW-${i + 1}`;
+        const supplierName = row.suppliername || '';
+        const productName = row.productname || '';
         const supplier = findSupplier(ctx.suppliers, supplierName);
         const product = findProduct(ctx.productTypes, productName);
 
         if (!supplier) {
-            errors.push(`Row ${i + 1}: supplier not found (${supplierName || 'missing'})`);
+            errors.push(`Row ${i + 2}: supplier not found (${supplierName || 'missing'})`);
             continue;
         }
         if (!product) {
-            errors.push(`Row ${i + 1}: product not found (${productName || 'missing'})`);
+            errors.push(`Row ${i + 2}: product not found (${productName || 'missing'})`);
             continue;
         }
 
-        const item = buildPurchaseItem(product.id, row, `Row ${i + 1}`, errors);
+        const item = buildPurchaseItem(product.id, row, `Row ${i + 2}`, errors);
         if (!item) continue;
 
-        const key = `${invoiceNo}::${supplier.id}::${row.firmid || row.firmId || ctx.defaultFirmId}`;
+        const key = `${invoiceNo}::${supplier.id}::${row.firmid || ctx.defaultFirmId}`;
         const existing = groups.get(key) ?? { meta: { ...row, supplierId: supplier.id, supplierInvoiceNumber: invoiceNo }, items: [] };
         existing.items.push(item);
         groups.set(key, existing);
@@ -326,7 +1096,7 @@ export function parsePurchaseCsv(text: string, ctx: PurchaseImportContext): Purc
                 ? items.reduce((s, item) => s + item.total, 0)
                 : 0;
         const firmId = meta.firmid || meta.firmId || ctx.defaultFirmId;
-        const invoiceNo = meta.supplierinvoicenumber || meta.invoicenumber || meta.invoice || 'unknown';
+        const invoiceNo = meta.supplierinvoicenumber || 'unknown';
 
         if (status === 'Received') {
             items.forEach((item, idx) => {
@@ -365,19 +1135,21 @@ export function findDuplicatePurchases(
     const duplicates: { draft: ParsedPurchaseDraft; existingId: string }[] = [];
     // OCR-typical variants (INV-1001 / INV 1001 / inv1001) are the same bill.
     const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const existingByKey = new Map<string, string>();
+    for (const p of existing) {
+        const key = `${p.firmId}::${p.supplierId}::${norm(p.supplierInvoiceNumber)}`;
+        if (!existingByKey.has(key)) existingByKey.set(key, p.id);
+    }
     for (const draft of drafts) {
-        const match = existing.find(p =>
-            p.firmId === draft.firmId &&
-            p.supplierId === draft.supplierId &&
-            norm(p.supplierInvoiceNumber) === norm(draft.supplierInvoiceNumber)
-        );
-        if (match) duplicates.push({ draft, existingId: match.id });
+        const key = `${draft.firmId}::${draft.supplierId}::${norm(draft.supplierInvoiceNumber)}`;
+        const existingId = existingByKey.get(key);
+        if (existingId) duplicates.push({ draft, existingId });
     }
     return duplicates;
 }
 
 export function purchaseCsvTemplate(): string {
-    const header = [...CSV_HEADERS, 'serialNumbers'].join(',');
+    const header = PLAIN_CSV_HEADERS.map(escapeCsvCell).join(',');
     const sample = [
         'INV-1001',
         'Exide Distributor',
@@ -396,6 +1168,6 @@ export function purchaseCsvTemplate(): string {
         'Bank Transfer',
         'Imported bill',
         'SN001|SN002',
-    ].map(v => v.includes(',') ? `"${v}"` : v).join(',');
+    ].map(escapeCsvCell).join(',');
     return `${header}\n${sample}\n`;
 }

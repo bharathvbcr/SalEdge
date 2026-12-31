@@ -57,7 +57,7 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: Check Rust Formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
