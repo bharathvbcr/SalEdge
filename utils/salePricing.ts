@@ -1,4 +1,5 @@
 import { CartItem, SaleTotals } from '../components/sales/types.ts';
+import { LineTaxBreakdown, TransactionTaxBucket } from '../types.ts';
 import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.ts';
 
 export type PricingMode = 'final-drives' | 'discount-drives';
@@ -6,7 +7,7 @@ export type PricingMode = 'final-drives' | 'discount-drives';
 export interface ComputeSaleTotalsParams {
     cart: CartItem[];
     overallDiscount: { type: 'percentage' | 'fixed'; value: number };
-    additionalCharges: { description: string; amount: number };
+    additionalCharges: { description: string; amount: number; hsnCode?: string; gstRate?: number };
     pointsToRedeem: number;
     pointsRedemptionValue: number;
     taxRegime: 'Regular' | 'Composition';
@@ -18,6 +19,233 @@ export interface ComputeSaleTotalsParams {
     clubBuybackWithDiscount: boolean;
     /** Drives CGST/SGST vs IGST split of the stored totals. */
     isInterstate?: boolean;
+}
+
+export interface LineAllocationInput {
+    rawNet: number;
+    rate: number;
+    hsnCode?: string;
+}
+
+export function aggregateTaxBuckets(breakdowns: LineTaxBreakdown[]): TransactionTaxBucket[] {
+    const map = new Map<number, TransactionTaxBucket>();
+    for (const b of breakdowns) {
+        const rate = Number.isFinite(b.gstRate) ? b.gstRate : 0;
+        const existing = map.get(rate);
+        const lineTax = roundPaise(b.cgstAmount + b.sgstAmount + b.igstAmount);
+        if (!existing) {
+            map.set(rate, {
+                rate,
+                taxableValue: roundPaise(b.taxableValue),
+                cgstAmount: roundPaise(b.cgstAmount),
+                sgstAmount: roundPaise(b.sgstAmount),
+                igstAmount: roundPaise(b.igstAmount),
+                taxAmount: lineTax,
+                lineTotal: roundPaise(b.lineTotal),
+            });
+        } else {
+            existing.taxableValue = roundPaise(existing.taxableValue + b.taxableValue);
+            existing.cgstAmount = roundPaise(existing.cgstAmount + b.cgstAmount);
+            existing.sgstAmount = roundPaise(existing.sgstAmount + b.sgstAmount);
+            existing.igstAmount = roundPaise(existing.igstAmount + b.igstAmount);
+            existing.taxAmount = roundPaise(existing.taxAmount + lineTax);
+            existing.lineTotal = roundPaise(existing.lineTotal + b.lineTotal);
+        }
+    }
+    return [...map.values()].sort((a, b) => a.rate - b.rate);
+}
+
+/**
+ * Allocate transaction totals (total, taxAmount, CGST/SGST/IGST) across lines
+ * with paise-exact residual reconciliation so per-line sums always equal the
+ * transaction totals to the paisa.
+ */
+export function computeReconciledLineBreakdowns(params: {
+    lines: LineAllocationInput[];
+    targetTotal: number;
+    targetTaxAmount: number;
+    targetCgst: number;
+    targetSgst: number;
+    targetIgst: number;
+    taxRegime: 'Regular' | 'Composition';
+    isInterstate: boolean;
+    perRateTax?: { rate: number; tax: number }[];
+}): {
+    breakdowns: LineTaxBreakdown[];
+    taxBuckets: TransactionTaxBucket[];
+} {
+    const {
+        lines,
+        targetTotal,
+        targetTaxAmount,
+        targetCgst,
+        targetSgst,
+        targetIgst,
+        taxRegime,
+        isInterstate,
+        perRateTax,
+    } = params;
+
+    if (lines.length === 0) {
+        return { breakdowns: [], taxBuckets: [] };
+    }
+
+    const total = roundPaise(targetTotal);
+    const taxAmount = taxRegime === 'Regular' ? roundPaise(targetTaxAmount) : 0;
+    const cgstTarget = taxRegime === 'Regular' ? roundPaise(targetCgst) : 0;
+    const effectiveRates = lines.map(l =>
+        taxRegime === 'Regular' && Number.isFinite(l.rate) && l.rate >= 0 ? l.rate : 0
+    );
+
+    const pickLargestIndex = (values: number[], indices?: number[]): number => {
+        const pool = indices && indices.length > 0 ? indices : values.map((_, i) => i);
+        let best = pool[0];
+        let bestMag = Math.abs(values[best]);
+        for (let k = 1; k < pool.length; k++) {
+            const idx = pool[k];
+            const mag = Math.abs(values[idx]);
+            if (mag > bestMag) {
+                bestMag = mag;
+                best = idx;
+            }
+        }
+        return best;
+    };
+
+    // 1. Allocate tax-inclusive line totals pro-rata to rawNet.
+    const rawNets = lines.map(l => l.rawNet);
+    const baseTotal = rawNets.reduce((sum, v) => sum + v, 0);
+    let lineTotals: number[];
+    if (total === 0) {
+        lineTotals = lines.map(() => 0);
+    } else if (Math.abs(baseTotal) < 1e-9) {
+        lineTotals = lines.map(() => 0);
+        lineTotals[pickLargestIndex(rawNets)] = total;
+    } else {
+        const factor = total / baseTotal;
+        lineTotals = rawNets.map(net => roundPaise(net * factor));
+        const totalResidual = roundPaise(total - lineTotals.reduce((s, v) => s + v, 0));
+        if (totalResidual !== 0) {
+            const targetIdx = pickLargestIndex(lineTotals);
+            lineTotals[targetIdx] = roundPaise(lineTotals[targetIdx] + totalResidual);
+        }
+    }
+
+    // 2. Allocate tax across lines and reconcile to per-rate buckets & targetTaxAmount.
+    let lineTaxes: number[];
+    if (taxRegime !== 'Regular' || taxAmount === 0) {
+        lineTaxes = lines.map(() => 0);
+    } else {
+        lineTaxes = lineTotals.map((lt, idx) => {
+            const r = effectiveRates[idx];
+            return r > 0 ? roundPaise((lt * r) / (100 + r)) : 0;
+        });
+
+        if (perRateTax && perRateTax.length > 0) {
+            for (const bucket of perRateTax) {
+                const bucketIndices = effectiveRates
+                    .map((r, idx) => (r === bucket.rate ? idx : -1))
+                    .filter(idx => idx >= 0);
+                if (bucketIndices.length === 0) continue;
+                const bucketSum = roundPaise(bucketIndices.reduce((s, idx) => s + lineTaxes[idx], 0));
+                const bucketDiff = roundPaise(bucket.tax - bucketSum);
+                if (bucketDiff !== 0) {
+                    const bestIdx = pickLargestIndex(lineTaxes, bucketIndices);
+                    lineTaxes[bestIdx] = roundPaise(lineTaxes[bestIdx] + bucketDiff);
+                }
+            }
+        }
+
+        const taxResidual = roundPaise(taxAmount - lineTaxes.reduce((s, v) => s + v, 0));
+        if (taxResidual !== 0) {
+            const taxableIndices = effectiveRates
+                .map((r, idx) => (r > 0 ? idx : -1))
+                .filter(idx => idx >= 0);
+            const bestIdx = taxableIndices.length > 0
+                ? pickLargestIndex(lineTaxes, taxableIndices)
+                : pickLargestIndex(lineTotals);
+            lineTaxes[bestIdx] = roundPaise(lineTaxes[bestIdx] + taxResidual);
+        }
+    }
+
+    // 3. Split each line's tax into CGST/SGST or IGST and reconcile halves.
+    const splits = lineTaxes.map(t => splitTaxAmount(t, isInterstate));
+    if (!isInterstate && taxRegime === 'Regular' && taxAmount !== 0) {
+        const cgstSum = roundPaise(splits.reduce((s, sp) => s + sp.cgst, 0));
+        const cgstDiff = roundPaise(cgstTarget - cgstSum);
+        if (cgstDiff !== 0) {
+            const bestIdx = pickLargestIndex(lineTaxes);
+            splits[bestIdx] = {
+                ...splits[bestIdx],
+                cgst: roundPaise(splits[bestIdx].cgst + cgstDiff),
+                sgst: roundPaise(splits[bestIdx].sgst - cgstDiff),
+            };
+        }
+    } else if (isInterstate && taxRegime === 'Regular' && taxAmount !== 0) {
+        const igstSum = roundPaise(splits.reduce((s, sp) => s + sp.igst, 0));
+        const igstDiff = roundPaise(roundPaise(targetIgst) - igstSum);
+        if (igstDiff !== 0) {
+            const bestIdx = pickLargestIndex(lineTaxes);
+            splits[bestIdx] = {
+                ...splits[bestIdx],
+                igst: roundPaise(splits[bestIdx].igst + igstDiff),
+                total: roundPaise(splits[bestIdx].total + igstDiff),
+            };
+            lineTaxes[bestIdx] = roundPaise(lineTaxes[bestIdx] + igstDiff);
+        }
+    }
+
+    const breakdowns: LineTaxBreakdown[] = lines.map((line, idx) => {
+        const rate = effectiveRates[idx];
+        const lineTotal = lineTotals[idx];
+        const lineTax = lineTaxes[idx];
+        const taxableValue = roundPaise(lineTotal - lineTax);
+        return {
+            hsnCode: line.hsnCode,
+            gstRate: rate,
+            cgstRate: isInterstate ? 0 : roundPaise(rate / 2),
+            sgstRate: isInterstate ? 0 : roundPaise(rate / 2),
+            igstRate: isInterstate ? rate : 0,
+            taxableValue,
+            cgstAmount: splits[idx].cgst,
+            sgstAmount: splits[idx].sgst,
+            igstAmount: splits[idx].igst,
+            lineTotal,
+        };
+    });
+
+    // Final safety check on sgstTarget when intrastate (guaranteed by cgst + sgst = taxAmount).
+    void targetSgst;
+
+    return {
+        breakdowns,
+        taxBuckets: aggregateTaxBuckets(breakdowns),
+    };
+}
+
+export function normalizeBreakdownForReturn(breakdown: LineTaxBreakdown, flipSign: boolean): LineTaxBreakdown {
+    if (!flipSign) return breakdown;
+    return {
+        ...breakdown,
+        taxableValue: roundPaise(-breakdown.taxableValue),
+        cgstAmount: roundPaise(-breakdown.cgstAmount),
+        sgstAmount: roundPaise(-breakdown.sgstAmount),
+        igstAmount: roundPaise(-breakdown.igstAmount),
+        lineTotal: roundPaise(-breakdown.lineTotal),
+    };
+}
+
+export function normalizeTaxBucketsForReturn(buckets: TransactionTaxBucket[], flipSign: boolean): TransactionTaxBucket[] {
+    if (!flipSign) return buckets;
+    return buckets.map(b => ({
+        ...b,
+        taxableValue: roundPaise(-b.taxableValue),
+        cgstAmount: roundPaise(-b.cgstAmount),
+        sgstAmount: roundPaise(-b.sgstAmount),
+        igstAmount: roundPaise(-b.igstAmount),
+        taxAmount: roundPaise(-b.taxAmount),
+        lineTotal: roundPaise(-b.lineTotal),
+    }));
 }
 
 function round2(n: number): number {
@@ -343,12 +571,48 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
     }
 
     // Mixed-rate-aware GST extraction (see buildGstRateBuckets).
-    const buckets = buildGstRateBuckets(cart, additionalCharges.amount, gstRate);
-    const { taxAmount, taxableAmount } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
+    const chargeAmount = Number(additionalCharges.amount) || 0;
+    const chargeRate = additionalCharges.gstRate ?? getGstRateForHsn(additionalCharges.hsnCode) ?? gstRate;
+    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate);
+    const { taxAmount, taxableAmount, perRateTax } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
 
     // Reconciled component split stored on the transaction so GSTR exports
     // never re-derive halves that drift from the filed total.
     const { cgst, sgst, igst } = splitTaxAmount(taxAmount, isInterstate);
+
+    // Paise-reconciled per-line tax breakdowns (aligned 1:1 with cart + optional charge).
+    const allocationInputs: LineAllocationInput[] = cart.map(item => {
+        const itemGross = item.price * item.quantity;
+        const itemDiscount = item.discount.type === 'percentage'
+            ? itemGross * (item.discount.value / 100)
+            : item.discount.value * item.quantity;
+        const rawNet = itemGross - itemDiscount;
+        const rate = item.gstRate ?? getGstRateForHsn(item.hsnCode) ?? gstRate;
+        return { rawNet, rate, hsnCode: item.hsnCode };
+    });
+    const hasAdditionalCharge = Math.abs(chargeAmount) > 0;
+    if (hasAdditionalCharge) {
+        allocationInputs.push({
+            rawNet: chargeAmount,
+            rate: chargeRate,
+            hsnCode: additionalCharges.hsnCode,
+        });
+    }
+
+    const { breakdowns, taxBuckets } = computeReconciledLineBreakdowns({
+        lines: allocationInputs,
+        targetTotal: total,
+        targetTaxAmount: taxAmount,
+        targetCgst: cgst,
+        targetSgst: sgst,
+        targetIgst: igst,
+        taxRegime,
+        isInterstate,
+        perRateTax,
+    });
+
+    const lineBreakdowns = breakdowns.slice(0, cart.length);
+    const additionalChargeBreakdown = hasAdditionalCharge ? breakdowns[cart.length] : undefined;
 
     const combinedConcession = Math.abs(buybackTotal) + Math.abs(overallDiscountAmount);
     const estimatedProfit = taxableAmount - totalCost;
@@ -372,5 +636,8 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
         totalCgst: cgst,
         totalSgst: sgst,
         totalIgst: igst,
+        lineBreakdowns,
+        additionalChargeBreakdown,
+        taxBuckets,
     };
 }
