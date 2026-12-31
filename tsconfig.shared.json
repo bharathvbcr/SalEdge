@@ -21,6 +21,9 @@
     "utils/reports.ts",
     "utils/aiBusinessSnapshot.ts",
     "utils/transactionStatus.ts",
-    "utils/gstCompliance.ts"
+    "utils/gstCompliance.ts",
+    "components/sales/types.ts",
+    "utils/salePricing.ts",
+    "utils/gstBackfill.ts"
   ]
 }
