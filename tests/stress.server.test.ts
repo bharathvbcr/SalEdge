@@ -94,6 +94,7 @@ before(async () => {
             BSMS_HTTPS: 'false',
             BSMS_DEV: 'true',
             SEMANTIC_LAYER_AUTO_START: 'false',
+            GEMINI_API_KEY: '',
         },
         stdio: ['ignore', logFd, logFd],
     });
@@ -435,13 +436,151 @@ describe('stress: durability under concurrent load', () => {
         assert.ok(statuses.every(s => s === 200), `all writers must win: ${JSON.stringify(statuses.filter(s => s !== 200))}`);
     });
 
-    it('secrets store + masked readback', async () => {
+    it('secrets store + masked readback + unlocks AI routes + strips geminiApiKey from config for staff', async () => {
+        const geminiSettings = { enabled: true, provider: 'gemini', geminiModel: 'gemini-2.0-flash' };
+
+        // 1. Without a stored secret (and with GEMINI_API_KEY unset), AI routes reject Gemini requests.
+        const beforeTest = await req('/api/ai/test-connection', {
+            method: 'POST',
+            body: JSON.stringify({ aiSettings: { ...geminiSettings, geminiApiKey: 'client-supplied-ignored' } }),
+        }).then(r => r.json());
+        assert.equal(beforeTest.ok, false);
+        assert.equal(beforeTest.message, 'Gemini API key is not configured.');
+
+        const beforeInsights = await req('/api/ai/insights', {
+            method: 'POST',
+            body: JSON.stringify({
+                aiSettings: { ...geminiSettings, geminiApiKey: 'client-supplied-ignored' },
+                businessSnapshot: { period: 'last7' },
+            }),
+        });
+        assert.equal(beforeInsights.status, 400);
+        const beforeInsightsBody = await beforeInsights.json();
+        assert.equal(beforeInsightsBody.error, 'Gemini API key is not configured.');
+
+        // 2. Saving geminiApiKey via PUT /api/secrets/geminiApiKey stores it server-side and returns masked previews.
         const put = await req('/api/secrets/geminiApiKey', { method: 'PUT', body: JSON.stringify({ value: 'super-secret-key-123' }) });
         assert.equal(put.status, 200);
 
         const list = await req('/api/secrets').then(r => r.json());
         assert.equal(list.configured.geminiApiKey.set, true);
+        assert.equal(list.configured.geminiApiKey.preview, 'sup••••123');
         assert.ok(!JSON.stringify(list).includes('super-secret-key-123'), 'raw secret must never be returned');
+
+        // 3. With the secret stored, AI routes pass the missing-key guard (unlocking Gemini routes).
+        const afterTest = await req('/api/ai/test-connection', {
+            method: 'POST',
+            body: JSON.stringify({ aiSettings: geminiSettings }),
+        }).then(r => r.json());
+        assert.notEqual(
+            afterTest.message,
+            'Gemini API key is not configured.',
+            'stored secret must unlock /api/ai/test-connection'
+        );
+
+        const afterInsights = await req('/api/ai/insights', {
+            method: 'POST',
+            body: JSON.stringify({
+                aiSettings: geminiSettings,
+                businessSnapshot: { period: 'last7' },
+            }),
+        });
+        assert.notEqual(afterInsights.status, 400, 'stored secret must unlock /api/ai/insights past key check');
+
+        // 4. Clearing the secret via empty value removes it and locks AI routes again.
+        const clear = await req('/api/secrets/geminiApiKey', { method: 'PUT', body: JSON.stringify({ value: '' }) });
+        assert.equal(clear.status, 200);
+        const listAfterClear = await req('/api/secrets').then(r => r.json());
+        assert.equal(listAfterClear.configured.geminiApiKey.set, false);
+        assert.equal(listAfterClear.configured.geminiApiKey.preview, null);
+
+        const clearedTest = await req('/api/ai/test-connection', {
+            method: 'POST',
+            body: JSON.stringify({ aiSettings: geminiSettings }),
+        }).then(r => r.json());
+        assert.equal(clearedTest.ok, false);
+        assert.equal(clearedTest.message, 'Gemini API key is not configured.');
+
+        // 5. Attempting to store geminiApiKey inside shared config (via PUT and import) strips it
+        //    so non-admin staff cannot read plaintext keys via GET /api/data or GET /api/data/config.
+        const currentConfigRes = await req('/api/data/config');
+        const currentVersion = currentConfigRes.status === 200
+            ? ((await currentConfigRes.json()) as { version: number }).version
+            : 0;
+        const configWithKey = {
+            firms: [],
+            preferences: {
+                aiSettings: {
+                    ...geminiSettings,
+                    geminiApiKey: 'leaked-put-key-999',
+                },
+            },
+        };
+        const putConfig = await req('/api/data/config', {
+            method: 'PUT',
+            body: JSON.stringify({
+                value: configWithKey,
+                version: currentVersion,
+            }),
+        });
+        assert.equal(putConfig.status, 200);
+
+        const staffLogin = await fetch(`${BASE}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'staff', password: 'staff123' }),
+        });
+        assert.equal(staffLogin.status, 200, 'seeded staff login must work');
+        const staffRotated = await fetch(`${BASE}/api/auth/change-password`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${((await staffLogin.json()) as { token: string }).token}`,
+            },
+            body: JSON.stringify({ currentPassword: 'staff123', newPassword: 'StaffStressPassword!1' }),
+        });
+        assert.equal(staffRotated.status, 200);
+        const staffToken = ((await staffRotated.json()) as { token: string }).token;
+        const staffHeaders = { Authorization: `Bearer ${staffToken}`, 'Content-Type': 'application/json' };
+
+        // Staff cannot access admin-only /api/secrets.
+        const staffSecrets = await fetch(`${BASE}/api/secrets`, { headers: staffHeaders });
+        assert.equal(staffSecrets.status, 403);
+
+        // Staff reads of GET /api/data/config and GET /api/data must never contain geminiApiKey.
+        const staffConfig = await fetch(`${BASE}/api/data/config`, { headers: staffHeaders }).then(r => r.json());
+        assert.equal(staffConfig.data.preferences.aiSettings.geminiApiKey, undefined);
+        assert.ok(!JSON.stringify(staffConfig).includes('leaked-put-key-999'));
+
+        const staffAll = await fetch(`${BASE}/api/data`, { headers: staffHeaders }).then(r => r.json());
+        assert.equal(staffAll.config.preferences.aiSettings.geminiApiKey, undefined);
+        assert.ok(!JSON.stringify(staffAll).includes('leaked-put-key-999'));
+
+        // Bulk import also strips geminiApiKey from config.
+        const importRes = await req('/api/data/import', {
+            method: 'POST',
+            body: JSON.stringify({
+                config: {
+                    firms: [],
+                    preferences: {
+                        aiSettings: {
+                            ...geminiSettings,
+                            geminiApiKey: 'leaked-import-key-888',
+                        },
+                    },
+                },
+                expectedVersions: { config: ((await putConfig.json()) as { version: number }).version },
+            }),
+        });
+        assert.equal(importRes.status, 200);
+
+        const staffConfigAfterImport = await fetch(`${BASE}/api/data/config`, { headers: staffHeaders }).then(r => r.json());
+        assert.equal(staffConfigAfterImport.data.preferences.aiSettings.geminiApiKey, undefined);
+        assert.ok(!JSON.stringify(staffConfigAfterImport).includes('leaked-import-key-888'));
+
+        const staffAllAfterImport = await fetch(`${BASE}/api/data`, { headers: staffHeaders }).then(r => r.json());
+        assert.equal(staffAllAfterImport.config.preferences.aiSettings.geminiApiKey, undefined);
+        assert.ok(!JSON.stringify(staffAllAfterImport).includes('leaked-import-key-888'));
     });
 
     it('reset requires explicit confirmation token; snapshot survives', async () => {

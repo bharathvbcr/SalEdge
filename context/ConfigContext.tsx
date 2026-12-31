@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useCallback, ReactNode } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
-import { AppConfig, Firm, AppPreferences } from '../types.ts';
+import { AppConfig, Firm, AppPreferences, AiSettings } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES, LOYALTY_POINTS_EARN_RATE, LOYALTY_POINT_VALUE } from '../constants.ts';
 
 const DEFAULT_TIER_DISCOUNTS = {
@@ -73,6 +73,12 @@ export const INITIAL_CONFIG: AppConfig = {
     },
 };
 
+function stripGeminiApiKey(aiSettings?: AiSettings): AiSettings | undefined {
+    if (!aiSettings) return undefined;
+    const { geminiApiKey: _removed, ...rest } = aiSettings;
+    return rest;
+}
+
 function mergeFirmWithDefaults(firm: Firm): Firm {
     const defaults = INITIAL_CONFIG.firms.find(d => d.id === firm.id);
     return {
@@ -107,6 +113,10 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     // Repair corrupted/partial config persisted to the database (e.g. empty firms array).
     useEffect(() => {
         if (configLoading || config.firms.length > 0) return;
+        const repairedAiSettings = stripGeminiApiKey({
+            ...INITIAL_CONFIG.preferences.aiSettings!,
+            ...(config.preferences?.aiSettings || {}),
+        });
         setConfig(prev => ({
             ...INITIAL_CONFIG,
             ...prev,
@@ -114,6 +124,7 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             preferences: {
                 ...INITIAL_CONFIG.preferences,
                 ...prev.preferences,
+                ...(repairedAiSettings ? { aiSettings: repairedAiSettings } : {}),
             },
         }));
     }, [configLoading, config.firms.length, setConfig]);
@@ -144,10 +155,10 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                 saleCategories: config.preferences?.saleCategories?.length
                     ? config.preferences.saleCategories
                     : DEFAULT_SALE_CATEGORIES,
-                aiSettings: {
+                aiSettings: stripGeminiApiKey({
                     ...INITIAL_CONFIG.preferences.aiSettings!,
                     ...(config.preferences?.aiSettings || {}),
-                },
+                }),
             },
         };
     }, [config]);
@@ -160,10 +171,16 @@ export const ConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }, [setConfig]);
 
     const updatePreferences = useCallback((updatedPreferences: Partial<AppPreferences>) => {
-        setConfig(prev => ({
-            ...prev,
-            preferences: { ...prev.preferences, ...updatedPreferences },
-        }));
+        setConfig(prev => {
+            const mergedPreferences: AppPreferences = { ...prev.preferences, ...updatedPreferences };
+            if (mergedPreferences.aiSettings) {
+                mergedPreferences.aiSettings = stripGeminiApiKey(mergedPreferences.aiSettings);
+            }
+            return {
+                ...prev,
+                preferences: mergedPreferences,
+            };
+        });
     }, [setConfig]);
 
     const resetConfig = useCallback(() => {
