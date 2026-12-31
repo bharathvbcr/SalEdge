@@ -1,4 +1,4 @@
-import { ProductType } from '../../types.ts';
+import { LineTaxBreakdown, ProductType, TransactionTaxBucket } from '../../types.ts';
 
 export interface CartItem {
     itemId: string;
@@ -69,6 +69,12 @@ export type SaleTotals = {
     totalCgst?: number;
     totalSgst?: number;
     totalIgst?: number;
+    /** Paise-reconciled per-line GST breakdowns aligned 1:1 with cart indices. */
+    lineBreakdowns?: LineTaxBreakdown[];
+    /** Paise-reconciled GST breakdown for non-zero additionalCharges. */
+    additionalChargeBreakdown?: LineTaxBreakdown;
+    /** Aggregated per-rate tax buckets summing to transaction totals. */
+    taxBuckets?: TransactionTaxBucket[];
 };
 
 export type InventorySuggestion = {
