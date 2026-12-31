@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { AddStockModal } from './AddStockModal.tsx';
@@ -26,15 +26,17 @@ import { sharedInventoryFirmId } from '../utils/sharedInventory.ts';
 import { consumeInventorySearchRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
+import { filterInventoryProducts, isBatterySpecRequired } from '../utils/inventoryForms.ts';
 
 // --- Product Form Modal Component ---
 const ProductFormModal: React.FC<{
     product?: ProductType | null;
-    onSave: (data: Omit<ProductType, 'id'> | ProductType) => void;
+    onSave: (data: Omit<ProductType, 'id'> | ProductType, options?: { openAddStock?: boolean }) => void;
     onClose: () => void;
 }> = ({ product, onSave, onClose }) => {
     const { config } = useConfig();
     const { t, subtitle, formatTechnology } = useTerminology();
+    const openAddStockOnSubmitRef = useRef(false);
     const productCategories = config.preferences.saleCategories?.length
         ? config.preferences.saleCategories
         : ['Inverter', '2-Wheeler', '3-Wheeler', '4-Wheeler', 'Truck', 'Generator', 'Solar', 'E-Rickshaw', 'Other'];
@@ -71,12 +73,15 @@ const ProductFormModal: React.FC<{
             defaultGuaranteeMonths: Number(formData.defaultGuaranteeMonths),
             defaultWarrantyMonths: Number(formData.defaultWarrantyMonths),
         }
-        onSave(product ? { ...saveData, id: product.id } : saveData);
+        const openAddStock = openAddStockOnSubmitRef.current;
+        openAddStockOnSubmitRef.current = false;
+        onSave(product ? { ...saveData, id: product.id } : saveData, { openAddStock });
     };
 
     const categories = productCategories;
     const technologies = ['Tubular', 'Flat Plate', 'SMF', 'Gel', 'Lithium'];
     const cRatings = ['C20', 'C10', 'C5', 'N/A'];
+    const specsRequired = isBatterySpecRequired(formData.category);
 
     return (
         <Modal onClose={onClose} size="lg" ariaLabel={product ? 'Edit Product Type' : 'Add New Product Type'}>
@@ -131,11 +136,11 @@ const ProductFormModal: React.FC<{
                                     {cRatings.map(r => <option key={r} value={r}>{r}</option>)}
                                 </select>
                             </FormField>
-                            <FormField label="Capacity">
-                                <input type="text" placeholder="e.g. 150Ah" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className="form-input" required />
+                            <FormField label={specsRequired ? 'Capacity' : 'Capacity (Optional)'}>
+                                <input type="text" placeholder="e.g. 150Ah" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className="form-input" required={specsRequired} />
                             </FormField>
-                            <FormField label="Voltage">
-                                <input type="text" placeholder="e.g. 12V" value={formData.voltage} onChange={e => setFormData({...formData, voltage: e.target.value})} className="form-input" required />
+                            <FormField label={specsRequired ? 'Voltage' : 'Voltage (Optional)'}>
+                                <input type="text" placeholder="e.g. 12V" value={formData.voltage} onChange={e => setFormData({...formData, voltage: e.target.value})} className="form-input" required={specsRequired} />
                             </FormField>
                         </div>
                     </div>
@@ -158,7 +163,22 @@ const ProductFormModal: React.FC<{
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
                             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-                            <button type="submit" className="btn-primary">Save Product</button>
+                            <button
+                                type="submit"
+                                onClick={() => { openAddStockOnSubmitRef.current = false; }}
+                                className={product ? 'btn-primary' : 'btn-secondary'}
+                            >
+                                Save Product
+                            </button>
+                            {!product && (
+                                <button
+                                    type="submit"
+                                    onClick={() => { openAddStockOnSubmitRef.current = true; }}
+                                    className="btn-primary"
+                                >
+                                    Save &amp; Add Stock
+                                </button>
+                            )}
                         </div>
                     </ModalFooter>
                 </form>
@@ -252,38 +272,7 @@ export const InventoryPage: React.FC = () => {
     }, [stockInventory, productTypes]);
 
     const filteredAndSortedProducts = useMemo(() => {
-        // ... (sorting logic same as before)
-        let products = productTypes.map(pt => {
-            let relevantInventory = stockInventory.filter(inv => inv.productTypeId === pt.id);
-
-            if (searchQuery) {
-                const lowerQuery = searchQuery.toLowerCase();
-                const productMatches = pt.name.toLowerCase().includes(lowerQuery) ||
-                                       pt.brandName.toLowerCase().includes(lowerQuery) ||
-                                       pt.category.toLowerCase().includes(lowerQuery);
-                
-                if (!productMatches) {
-                     relevantInventory = relevantInventory.filter(i => 
-                        (i.serialNumber && i.serialNumber.toLowerCase().includes(lowerQuery)) ||
-                        (i.batchNumber && i.batchNumber.toLowerCase().includes(lowerQuery))
-                    );
-                }
-            }
-
-            const totalStock = relevantInventory.reduce((sum, item) => sum + item.stock, 0);
-            const lowStockThreshold = pt.lowStockThreshold || 0;
-            return { ...pt, totalStock, inventoryItems: relevantInventory, lowStockThreshold };
-        });
-
-        if (searchQuery) {
-            const lowerQuery = searchQuery.toLowerCase();
-            products = products.filter(p => {
-                 const productMatches = p.name.toLowerCase().includes(lowerQuery) ||
-                                        p.brandName.toLowerCase().includes(lowerQuery) ||
-                                        p.category.toLowerCase().includes(lowerQuery);
-                 return productMatches || p.inventoryItems.length > 0;
-            });
-        }
+        let products = filterInventoryProducts(productTypes, stockInventory, searchQuery);
 
         if (lowStockOnly) {
             products = products.filter(p =>
@@ -347,14 +336,22 @@ export const InventoryPage: React.FC = () => {
         return `${currency}${min.toLocaleString('en-IN')} - ${currency}${max.toLocaleString('en-IN')}`;
     };
 
-    const handleSaveProduct = (data: Omit<ProductType, 'id'> | ProductType) => {
+    const handleSaveProduct = (
+        data: Omit<ProductType, 'id'> | ProductType,
+        options?: { openAddStock?: boolean }
+    ) => {
+        let savedProduct: ProductType;
         if ('id' in data) {
             updateProductType(data);
+            savedProduct = data;
         } else {
-            addProductType(data);
+            savedProduct = addProductType(data);
         }
         setProductFormOpen(false);
         setProductToEdit(null);
+        if (options?.openAddStock) {
+            handleOpenManageStock(savedProduct);
+        }
     };
 
     const handleOpenProductForm = (product?: ProductType) => {
@@ -421,7 +418,7 @@ export const InventoryPage: React.FC = () => {
                             <SearchInput
                               value={searchQuery}
                               onChange={setSearchQuery}
-                              placeholder="Search by name, serial..."
+                              placeholder="Search by name, barcode, serial..."
                             />
                             <button
                                 type="button"
@@ -506,7 +503,7 @@ export const InventoryPage: React.FC = () => {
                                             </td>
                                             <td className="p-4"><span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs rounded-full">{p.category}</span></td>
                                             <td className="p-4 text-xs text-text-muted">
-                                                <div>{p.specifications.capacity} / {p.specifications.voltage}</div>
+                                                <div>{[p.specifications.capacity, p.specifications.voltage].filter(Boolean).join(' / ') || '—'}</div>
                                                 {p.specifications.technology && <div>{formatTechnology(p.specifications.technology)}</div>}
                                                 {p.specifications.cRating && p.specifications.cRating !== 'N/A' && <div className="font-semibold text-brand-red">{p.specifications.cRating}</div>}
                                             </td>
