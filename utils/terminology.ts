@@ -199,8 +199,8 @@ export const TERMINOLOGY_DICTIONARY = {
         subtitle: 'Moving money between the shop cash drawer and your bank account.',
     },
     dailyCloseFormula: {
-        simple: 'Expected cash = cash received (sales, udhaar receipts) minus cash expenses, adjusted for cash deposited to or withdrawn from the bank (Bank Transfer).',
-        accounting: 'Expected cash = cash received (sales, udhaar receipts) minus cash expenses, adjusted for bank deposits/withdrawals (Contra).',
+        simple: 'Expected cash = cash received (sales, udhaar receipts) minus cash expenses and cash supplier purchases, adjusted for cash deposited to or withdrawn from the bank (Bank Transfer).',
+        accounting: 'Expected cash = cash received (sales, udhaar receipts) minus cash expenses and cash supplier purchases, adjusted for bank deposits/withdrawals (Contra).',
     },
 
     // --- SalesFormPaymentSection ---

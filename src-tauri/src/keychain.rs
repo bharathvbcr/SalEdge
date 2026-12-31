@@ -138,18 +138,33 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
 
     let expected_auth = format!("Bearer {expected_token}");
     if !constant_time_eq(auth_header.as_bytes(), expected_auth.as_bytes()) {
-        write_json_response(&mut stream, 401, "Unauthorized", r#"{"error":"Unauthorized"}"#);
+        write_json_response(
+            &mut stream,
+            401,
+            "Unauthorized",
+            r#"{"error":"Unauthorized"}"#,
+        );
         return;
     }
 
     if content_length > MAX_BODY_BYTES {
-        write_json_response(&mut stream, 413, "Payload Too Large", r#"{"error":"Payload too large"}"#);
+        write_json_response(
+            &mut stream,
+            413,
+            "Payload Too Large",
+            r#"{"error":"Payload too large"}"#,
+        );
         return;
     }
 
     let mut body_bytes = vec![0u8; content_length];
     if content_length > 0 && reader.read_exact(&mut body_bytes).is_err() {
-        write_json_response(&mut stream, 400, "Bad Request", r#"{"error":"Incomplete request body"}"#);
+        write_json_response(
+            &mut stream,
+            400,
+            "Bad Request",
+            r#"{"error":"Incomplete request body"}"#,
+        );
         return;
     }
 
@@ -166,7 +181,8 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        let body = json!({ "error": format!("Keychain read failed: {err}") }).to_string();
+                        let body =
+                            json!({ "error": format!("Keychain read failed: {err}") }).to_string();
                         write_json_response(&mut stream, 503, "Service Unavailable", &body);
                         return;
                     }
@@ -178,7 +194,12 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
         _ if path.starts_with("/secrets/") => {
             let name = &path["/secrets/".len()..];
             if !is_allowed_secret(name) {
-                write_json_response(&mut stream, 400, "Bad Request", r#"{"error":"Unknown secret name"}"#);
+                write_json_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"error":"Unknown secret name"}"#,
+                );
                 return;
             }
             match method {
@@ -188,14 +209,20 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
                         write_json_response(&mut stream, 200, "OK", &body);
                     }
                     Err(err) => {
-                        let body = json!({ "error": format!("Keychain read failed: {err}") }).to_string();
+                        let body =
+                            json!({ "error": format!("Keychain read failed: {err}") }).to_string();
                         write_json_response(&mut stream, 503, "Service Unavailable", &body);
                     }
                 },
                 "PUT" => {
                     let parsed: Result<PutSecretPayload, _> = serde_json::from_slice(&body_bytes);
                     let Ok(payload) = parsed else {
-                        write_json_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON body"}"#);
+                        write_json_response(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            r#"{"error":"Invalid JSON body"}"#,
+                        );
                         return;
                     };
                     let trimmed = payload.value.trim();
@@ -207,7 +234,8 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
                     match op {
                         Ok(()) => write_json_response(&mut stream, 200, "OK", r#"{"ok":true}"#),
                         Err(err) => {
-                            let body = json!({ "error": format!("Keychain write failed: {err}") }).to_string();
+                            let body = json!({ "error": format!("Keychain write failed: {err}") })
+                                .to_string();
                             write_json_response(&mut stream, 503, "Service Unavailable", &body);
                         }
                     }
@@ -215,11 +243,17 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
                 "DELETE" => match keychain_delete(name) {
                     Ok(()) => write_json_response(&mut stream, 200, "OK", r#"{"ok":true}"#),
                     Err(err) => {
-                        let body = json!({ "error": format!("Keychain delete failed: {err}") }).to_string();
+                        let body = json!({ "error": format!("Keychain delete failed: {err}") })
+                            .to_string();
                         write_json_response(&mut stream, 503, "Service Unavailable", &body);
                     }
                 },
-                _ => write_json_response(&mut stream, 405, "Method Not Allowed", r#"{"error":"Method not allowed"}"#),
+                _ => write_json_response(
+                    &mut stream,
+                    405,
+                    "Method Not Allowed",
+                    r#"{"error":"Method not allowed"}"#,
+                ),
             }
         }
         _ => write_json_response(&mut stream, 404, "Not Found", r#"{"error":"Not found"}"#),
@@ -263,10 +297,8 @@ pub fn start_keychain_bridge() -> Option<KeychainBridge> {
 
     let thread_token = token.clone();
     thread::spawn(move || {
-        for incoming in listener.incoming() {
-            if let Ok(stream) = incoming {
-                handle_connection(stream, &thread_token);
-            }
+        for stream in listener.incoming().flatten() {
+            handle_connection(stream, &thread_token);
         }
     });
 
