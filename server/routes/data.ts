@@ -11,8 +11,40 @@ import {
     backupDatabase,
 } from '../db.js';
 import { appendAuditLog } from './audit.js';
+import { mapDataKeysToCacheDomains } from '../services/ai/ragChunks.js';
+import { semanticLayerInvalidate, type SemanticInvalidateRequest } from '../services/ai/semanticLayerClient.js';
+import { getActiveSemanticLayerUrl } from '../services/ai/semanticLayerProcess.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
 import type { AppConfig, Firm, Transaction } from '../../types.js';
+
+type SemanticInvalidateHook = (req: SemanticInvalidateRequest) => Promise<unknown>;
+let semanticInvalidateHook: SemanticInvalidateHook | null = null;
+
+/** Test hook to observe or stub semantic cache invalidation calls. */
+export function setSemanticInvalidateHook(hook: SemanticInvalidateHook | null): void {
+    semanticInvalidateHook = hook;
+}
+
+function triggerSemanticCacheInvalidation(keys: string[] | 'ALL'): void {
+    if (process.env.SEMANTIC_LAYER_ENABLED === 'false') return;
+    const payload: SemanticInvalidateRequest =
+        keys === 'ALL'
+            ? { all: true }
+            : { domains: mapDataKeysToCacheDomains(keys) };
+
+    if (!payload.all && (!payload.domains || payload.domains.length === 0)) {
+        return;
+    }
+
+    const promise = semanticInvalidateHook
+        ? semanticInvalidateHook(payload)
+        : semanticLayerInvalidate(getActiveSemanticLayerUrl(), payload, 1500);
+
+    // Best-effort and non-blocking: semantic layer downtime must never block ERP writes.
+    void Promise.resolve(promise).catch(() => {
+        // intentionally swallowed
+    });
+}
 
 const ALLOWED_KEYS = new Set([
     'inventory',
@@ -129,6 +161,7 @@ export function putDataHandler(req: Request, res: Response): void {
             });
             return;
         }
+        triggerSemanticCacheInvalidation([key]);
         res.json({ ok: true, version: result.version });
         return;
     }
@@ -144,6 +177,7 @@ export function putDataHandler(req: Request, res: Response): void {
         return;
     }
 
+    triggerSemanticCacheInvalidation([key]);
     res.json({ ok: true, version: result.version });
 }
 
@@ -170,6 +204,7 @@ export function bulkImportHandler(req: Request, res: Response): void {
     const snapshotKey = createDataSnapshot(`pre-import by ${req.user?.username ?? 'unknown'}`);
 
     setBulkData(filtered);
+    triggerSemanticCacheInvalidation(Object.keys(filtered));
     appendAuditLog({
         userId: req.user?.userId,
         username: req.user?.username ?? 'unknown',
@@ -192,6 +227,7 @@ export function resetDataHandler(req: Request, res: Response): void {
 
     const snapshotKey = createDataSnapshot(`pre-reset by ${req.user?.username ?? 'unknown'}`);
     clearAllData();
+    triggerSemanticCacheInvalidation('ALL');
 
     appendAuditLog({
         userId: req.user?.userId,

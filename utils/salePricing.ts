@@ -1,6 +1,6 @@
-import { CartItem, SaleTotals } from '../components/sales/types.ts';
-import { LineTaxBreakdown, TransactionTaxBucket } from '../types.ts';
-import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.ts';
+import { CartItem, SaleTotals } from '../components/sales/types.js';
+import { LineTaxBreakdown, TransactionTaxBucket } from '../types.js';
+import { getGstRateForHsn, roundPaise, splitTaxAmount } from '../indianGST.js';
 
 export type PricingMode = 'final-drives' | 'discount-drives';
 

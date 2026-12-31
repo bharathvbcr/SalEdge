@@ -1,6 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import type { AiBusinessSnapshot, AiActionContext, AiChatMessage, AiChatResult, AiInsightsResult, PurchaseExtractionResult } from '../../../types.js';
-import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
+import { buildChatPrompt, buildInsightsPrompt, buildInvoiceExtractionPrompt, buildInvoiceVerificationPrompt, TEST_CONNECTION_PROMPT } from './prompts.js';
 import { parseJsonFromText, parseChatResponseText, validateInsights, validatePurchaseExtraction } from './jsonUtils.js';
 import type { AiProvider, AiRequestOptions, ResolvedAiSettings } from './types.js';
 
@@ -58,10 +58,12 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
         async extractPurchaseInvoice(
             imageBase64,
             mimeType,
-            catalog,
+            verification,
             options?: AiRequestOptions,
         ): Promise<PurchaseExtractionResult> {
-            const prompt = buildInvoiceExtractionPrompt(catalog);
+            const prompt = verification
+                ? buildInvoiceVerificationPrompt(verification)
+                : buildInvoiceExtractionPrompt();
             const text = await generateText(prompt, { data: imageBase64, mimeType }, options?.timeoutMs);
             const validated = validatePurchaseExtraction(parseJsonFromText(text));
             return {
@@ -105,7 +107,7 @@ export function createGeminiProvider(settings: ResolvedAiSettings): AiProvider {
             }
             const prompt = buildChatPrompt(snapshot, actionContext, messages, { redactPii: true });
             const text = await generateText(prompt, undefined, options?.timeoutMs);
-            const parsed = parseChatResponseText(text);
+            const parsed = parseChatResponseText(text, actionContext);
             return {
                 ...parsed,
                 meta: {

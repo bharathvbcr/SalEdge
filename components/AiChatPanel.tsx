@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
@@ -7,7 +8,7 @@ import type { AiChatAction, AiChatMessage, Page } from '../types.ts';
 import { aiChat } from '../utils/api.ts';
 import { buildAiActionContext } from '../utils/aiActionContext.ts';
 import { type AiActionDeps, resolveParty } from '../utils/aiActions.ts';
-import { AI_PERIOD_LABELS, AiSnapshotPeriod, buildAiBusinessSnapshot } from '../utils/aiBusinessSnapshot.ts';
+import { REPORT_PERIOD_LABELS, toDateKey, type ReportPeriod } from '../utils/reportPeriods.ts';
 import { AiActionCard } from './AiActionCard.tsx';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { IconSparkles, IconX } from './icons.tsx';
@@ -29,8 +30,8 @@ interface AiChatPanelProps {
 export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
     const { userRole } = useAuth();
     const { config } = useConfig();
-    const { transactions, expenses, purchases, inventory, paymentVouchers, addExpense, addPaymentVoucher } = useAppData();
-    const { productTypes, suppliers } = useMasterData();
+    const { transactions, expenses, purchases, paymentVouchers, addExpense, addPaymentVoucher } = useAppData();
+    const { suppliers } = useMasterData();
     const aiSettings = config.preferences.aiSettings;
 
     const [isOpen, setIsOpen] = useState(false);
@@ -39,31 +40,27 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [actionStatuses, setActionStatuses] = useState<Record<string, ActionStatus>>({});
-    const [period] = useState<AiSnapshotPeriod>(
-        config.preferences.defaultDashboardView || 'last30',
-    );
+    const [selectedPeriod, setSelectedPeriod] = useState<ReportPeriod | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
 
     const isAdmin = userRole === 'admin';
     const aiEnabled = isAdmin && (aiSettings?.enabled ?? false);
+    const activePeriod: ReportPeriod = selectedPeriod ?? config.preferences.defaultDashboardView ?? 'last30';
     const currencySymbol = config.firms.find(f => f.id === config.preferences.defaultFirmId)?.financials.currencySymbol || '₹';
 
-    const snapshot = useMemo(
-        () => buildAiBusinessSnapshot(period, transactions, expenses, purchases, inventory, productTypes, suppliers),
-        [period, transactions, expenses, purchases, inventory, productTypes, suppliers],
-    );
-
     const actionContext = useMemo(
-        () => buildAiActionContext(
-            userRole ?? 'admin',
-            config.preferences.defaultFirmId,
-            transactions,
-            expenses,
-            purchases,
-            paymentVouchers,
-            suppliers,
-        ),
-        [userRole, config.preferences.defaultFirmId, transactions, expenses, purchases, paymentVouchers, suppliers],
+        () => (aiEnabled && isOpen
+            ? buildAiActionContext(
+                userRole ?? 'admin',
+                config.preferences.defaultFirmId,
+                transactions,
+                expenses,
+                purchases,
+                paymentVouchers,
+                suppliers,
+            )
+            : null),
+        [aiEnabled, isOpen, userRole, config.preferences.defaultFirmId, transactions, expenses, purchases, paymentVouchers, suppliers],
     );
 
     const actionDeps: AiActionDeps = useMemo(() => ({
@@ -77,15 +74,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
 
     const getActionWarning = useCallback((action: AiChatAction): string | undefined => {
         if (action.type !== 'add_payment_voucher') return undefined;
-        const party = resolveParty(action.partyType, action.partyName, suppliers, transactions);
-        if (!party) {
-            return `Could not match ${action.partyType.toLowerCase()} "${action.partyName}". Confirm opens Banking to pick the party.`;
+        const resolution = resolveParty(action.partyType, action.partyName, suppliers, transactions, action.partyId);
+        if (resolution.status === 'none') {
+            return `Could not match ${action.partyType.toLowerCase()} "${action.partyName}". Use "Edit in Banking" to pick the party.`;
         }
         return undefined;
     }, [suppliers, transactions]);
 
     const sendMessage = useCallback(async (text: string) => {
-        if (!aiSettings?.enabled || !text.trim() || loading) return;
+        if (!aiSettings?.enabled || !text.trim() || loading || !actionContext) return;
 
         const userMessage: AiChatMessage = { role: 'user', content: text.trim() };
         const nextMessages = [...messages, userMessage];
@@ -97,14 +94,25 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
         try {
             const result = await aiChat({
                 aiSettings,
-                messages: nextMessages,
-                businessSnapshot: snapshot,
+                messages: nextMessages.map(({ role, content }) => ({ role, content })),
+                period: activePeriod,
+                referenceDate: toDateKey(new Date()),
                 actionContext,
             });
+            const resolvedPeriod = result.period && result.periodStartDate && result.periodEndDate
+                ? {
+                    period: result.period,
+                    periodKey: result.periodKey,
+                    periodStartDate: result.periodStartDate,
+                    periodEndDate: result.periodEndDate,
+                }
+                : undefined;
             setMessages(prev => [...prev, {
                 role: 'assistant',
                 content: result.reply,
                 actions: result.actions,
+                resolvedPeriod,
+                rejectedActions: result.rejectedActions,
             }]);
             requestAnimationFrame(() => {
                 scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -115,11 +123,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
         } finally {
             setLoading(false);
         }
-    }, [aiSettings, loading, messages, snapshot, actionContext]);
+    }, [aiSettings, loading, messages, activePeriod, actionContext]);
 
-    const handleActionStatusChange = useCallback((key: string, status: 'done' | 'dismissed') => {
+    const handleActionStatusChange = useCallback((key: string, status: 'done' | 'dismissed', meta?: { navigated?: boolean }) => {
         setActionStatuses(prev => ({ ...prev, [key]: status }));
-        if (status === 'done') {
+        if (status === 'done' && meta?.navigated) {
             setIsOpen(false);
         }
     }, []);
@@ -138,16 +146,30 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                 <IconSparkles className="h-5 w-5 text-brand-red" />
             </button>
 
-            {isOpen && (
-                <div className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(70vh,32rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden">
+            {isOpen && createPortal(
+                <div className="fixed bottom-20 md:bottom-6 right-4 z-50 w-[min(100vw-2rem,24rem)] h-[min(75vh,34rem)] flex flex-col bg-bg-secondary border border-border-color rounded-2xl shadow-2xl overflow-hidden">
                     <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border-color bg-bg-tertiary/60">
-                        <div>
+                        <div className="min-w-0">
                             <h2 className="font-bold text-text-primary flex items-center gap-2">
-                                <IconSparkles className="h-4 w-4 text-brand-red" /> AI Assistant
+                                <IconSparkles className="h-4 w-4 text-brand-red shrink-0" /> AI Assistant
                             </h2>
-                            <p className="text-xs text-text-muted">Quick actions & Q&A · {AI_PERIOD_LABELS[period]}</p>
+                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-text-muted">
+                                <span>Default:</span>
+                                <select
+                                    aria-label="Default AI period"
+                                    value={activePeriod}
+                                    onChange={e => setSelectedPeriod(e.target.value as ReportPeriod)}
+                                    className="bg-transparent text-xs font-medium text-text-secondary border border-border-color rounded px-1.5 py-0.5 focus:outline-none focus:ring-1 focus:ring-brand-red"
+                                >
+                                    {(Object.keys(REPORT_PERIOD_LABELS) as ReportPeriod[]).map(key => (
+                                        <option key={key} value={key}>
+                                            {REPORT_PERIOD_LABELS[key]}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
                         </div>
-                        <button type="button" onClick={() => setIsOpen(false)} className="btn-icon" aria-label="Close">
+                        <button type="button" onClick={() => setIsOpen(false)} className="btn-icon shrink-0" aria-label="Close">
                             <IconX className="h-5 w-5" />
                         </button>
                     </div>
@@ -182,8 +204,39 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                                             : 'mr-auto bg-bg-tertiary text-text-primary border border-border-color'
                                     }`}
                                 >
-                                    {msg.content}
+                                    {msg.role === 'assistant' && msg.resolvedPeriod && (
+                                        <div
+                                            data-testid="ai-chat-period-badge"
+                                            className="mb-1.5 inline-flex flex-wrap items-center gap-1 rounded-full bg-bg-secondary px-2 py-0.5 text-[11px] font-medium text-text-muted border border-border-color"
+                                        >
+                                            <span className="text-text-secondary">{msg.resolvedPeriod.period}</span>
+                                            <span aria-hidden="true">·</span>
+                                            <span>
+                                                {msg.resolvedPeriod.periodStartDate === msg.resolvedPeriod.periodEndDate
+                                                    ? msg.resolvedPeriod.periodStartDate
+                                                    : `${msg.resolvedPeriod.periodStartDate} to ${msg.resolvedPeriod.periodEndDate}`}
+                                            </span>
+                                        </div>
+                                    )}
+                                    <div>{msg.content}</div>
                                 </div>
+                                {msg.role === 'assistant' && msg.rejectedActions && msg.rejectedActions.length > 0 && (
+                                    <div
+                                        role="status"
+                                        className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 space-y-1"
+                                    >
+                                        <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                                            Some suggested actions could not be prepared:
+                                        </p>
+                                        <ul className="list-disc pl-4 space-y-0.5 text-xs text-amber-800 dark:text-amber-300">
+                                            {msg.rejectedActions.map((rejected, rejectedIndex) => (
+                                                <li key={`${i}-rejected-${rejectedIndex}`}>
+                                                    <span className="font-medium">{rejected.type}</span>: {rejected.reason}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
                                 {msg.role === 'assistant' && msg.actions?.map((action, actionIndex) => {
                                     const actionKey = `${i}-${actionIndex}-${action.type}`;
                                     const status = actionStatuses[actionKey] ?? 'pending';
@@ -235,7 +288,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({ onNavigate }) => {
                             Send
                         </button>
                     </form>
-                </div>
+                </div>,
+                document.body,
             )}
         </>
     );

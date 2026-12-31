@@ -19,12 +19,31 @@ import { SharedStockHint } from './SharedStockHint.tsx';
 import { readImageAsDataUrl } from '../utils/imageFile.ts';
 import { consumeOpenPurchaseRequest } from '../utils/mobilePurchaseQueue.ts';
 import { downloadTextFile, exportPurchasesCsv, exportPurchasesJson } from '../utils/purchaseExport.ts';
-import { extractPurchaseFromImage, PurchaseOcrPrefill, rematchExtractionPrefill } from '../utils/purchaseOcr.ts';
+import {
+    assignProductToStagedRow,
+    canCommitStagedRow,
+    extractPurchaseFromImage,
+    getStagedRowStatuses,
+    isStagedRowReady,
+    PurchaseOcrPrefill,
+    rematchStagedRowWithProduct,
+    StagedOcrRow,
+    StagedOcrRowStatus,
+    stagedRowToPurchaseItem,
+} from '../utils/purchaseOcr.ts';
 import { CONFIDENCE_LABELS, CONFIDENCE_STYLES, productDraftFromExtractionRow } from '../utils/purchaseOcrHelpers.ts';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { serialsForQuantity, validateBatterySerials, fillSerialsFromPool } from '../utils/serialNumbers.ts';
 import { roundPaise } from '../indianGST.ts';
 import { QuickCreateEntityDrawer, QuickCreateEntityRequest } from './QuickCreateEntityDrawer.tsx';
+
+const STAGED_STATUS_STYLES: Record<StagedOcrRowStatus, string> = {
+    'Ready': 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300',
+    'Unmatched product': 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300',
+    'Needs price': 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300',
+    'Estimated MRP': 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300',
+    'Missing serials': 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300',
+};
 
 const PurchaseFormModal: React.FC<{
     onClose: () => void;
@@ -100,39 +119,44 @@ const PurchaseFormModal: React.FC<{
     const [hasExtracted, setHasExtracted] = useState(!!ocrPrefill);
     const [ocrConfidence, setOcrConfidence] = useState<PurchaseOcrPrefill['confidence'] | null>(ocrPrefill?.confidence ?? null);
     const [ocrWarnings, setOcrWarnings] = useState<string[]>(ocrPrefill?.warnings ?? []);
-    const [itemWarnings, setItemWarnings] = useState<Record<number, string>>(ocrPrefill?.itemWarnings ?? {});
-    const [lastExtraction, setLastExtraction] = useState(ocrPrefill?.extraction ?? null);
+    const [stagedOcrRows, setStagedOcrRows] = useState<StagedOcrRow[]>(ocrPrefill?.stagedRows ?? []);
     const [unmatchedSupplier, setUnmatchedSupplier] = useState(ocrPrefill?.unmatchedSupplier);
-    const [unmatchedItems, setUnmatchedItems] = useState(ocrPrefill?.unmatchedItems ?? []);
     const [quickCreateRequest, setQuickCreateRequest] = useState<QuickCreateEntityRequest | null>(null);
-    // A fresh extraction that would REPLACE already-populated line items is
-    // staged behind a confirmation — one click must not silently destroy
-    // corrected prices or hand-entered serials.
+    // Re-extracting while the operator has edited staged rows prompts before
+    // replacing staging; committed `items` are NEVER overwritten by OCR.
     const [pendingPrefill, setPendingPrefill] = useState<PurchaseOcrPrefill | null>(null);
 
-    const applyOcrPrefill = (prefill: PurchaseOcrPrefill) => {
+    const stageOcrPrefill = (prefill: PurchaseOcrPrefill) => {
         setFormData(prev => ({
             ...prev,
-            supplierId: prefill.supplierId || prev.supplierId,
-            supplierInvoiceNumber: prefill.supplierInvoiceNumber || prev.supplierInvoiceNumber,
+            supplierId: prev.supplierId || prefill.supplierId || '',
+            supplierInvoiceNumber: prev.supplierInvoiceNumber || prefill.supplierInvoiceNumber || '',
             date: prefill.date?.split('T')[0] || prev.date,
         }));
-        if (prefill.supplierId) {
+        if (prefill.supplierId && !formData.supplierId) {
             const supplier = suppliers.find(s => s.id === prefill.supplierId);
             if (supplier) setSupplierSearch(supplier.name);
         }
-        if (prefill.items.length > 0) setItems(prefill.items);
-        setOcrWarnings(prefill.warnings);
-        setItemWarnings(prefill.itemWarnings);
+        setStagedOcrRows(prefill.stagedRows);
+        const headerWarnings: string[] = [];
+        if (formData.supplierId && prefill.supplierId && prefill.supplierId !== formData.supplierId) {
+            const scanned = suppliers.find(s => s.id === prefill.supplierId)?.name ?? prefill.extraction.supplierName;
+            headerWarnings.push(`The scanned invoice is from "${scanned}", not the supplier selected on this bill.`);
+        }
+        if (
+            formData.supplierInvoiceNumber && prefill.supplierInvoiceNumber &&
+            prefill.supplierInvoiceNumber.trim() !== formData.supplierInvoiceNumber.trim()
+        ) {
+            headerWarnings.push(`The scanned invoice number is "${prefill.supplierInvoiceNumber}", but this bill has "${formData.supplierInvoiceNumber}".`);
+        }
+        setOcrWarnings([...headerWarnings, ...prefill.warnings]);
         setOcrConfidence(prefill.confidence);
-        setLastExtraction(prefill.extraction);
         setUnmatchedSupplier(prefill.unmatchedSupplier);
-        setUnmatchedItems(prefill.unmatchedItems);
         setHasExtracted(true);
     };
 
     useEffect(() => {
-        if (ocrPrefill) applyOcrPrefill(ocrPrefill);
+        if (ocrPrefill) stageOcrPrefill(ocrPrefill);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -147,17 +171,18 @@ const PurchaseFormModal: React.FC<{
                 invoiceImage,
                 config.preferences.aiSettings,
                 { suppliers, productTypes },
+                { bypassCache: hasExtracted },
             );
-            if (hasExtracted && items.length > 0) {
+            if (stagedOcrRows.some(r => r.edited)) {
                 setPendingPrefill(prefill);
-                addToast('Extraction ready — confirm to replace current line items.', 'info');
+                addToast('New extraction ready — confirm to replace edited staged rows.', 'info');
             } else {
-                applyOcrPrefill(prefill);
+                stageOcrPrefill(prefill);
             }
             if (prefill.warnings.length > 0) {
-                addToast(`Extracted with ${prefill.warnings.length} warning(s). Review before saving.`, 'warning');
+                addToast(`Extracted ${prefill.stagedRows.length} row(s) to staging with ${prefill.warnings.length} warning(s).`, 'warning');
             } else {
-                addToast('Invoice extracted successfully.', 'success');
+                addToast(`Extracted ${prefill.stagedRows.length} row(s) into OCR staging for review.`, 'success');
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Invoice extraction failed.';
@@ -173,44 +198,30 @@ const PurchaseFormModal: React.FC<{
             kind: 'supplier',
             initialName: unmatchedSupplier.name,
             initialGstin: unmatchedSupplier.gstin,
-            subtitle: 'Confirm supplier details extracted from the invoice before saving and re-matching.',
+            subtitle: 'Confirm supplier details extracted from the invoice before saving.',
             onCreated: (created) => {
-                const updatedSuppliers = [...suppliers, created];
-                if (lastExtraction) {
-                    const prefill = rematchExtractionPrefill(lastExtraction, {
-                        suppliers: updatedSuppliers,
-                        productTypes,
-                    });
-                    applyOcrPrefill(prefill);
-                } else {
-                    setFormData(prev => ({ ...prev, supplierId: created.id }));
-                    setSupplierSearch(created.name);
-                    setUnmatchedSupplier(undefined);
-                }
-                addToast(`Created supplier "${created.name}" and re-matched.`, 'success');
+                // Merge-safe: update only the supplier header field; leave staged rows & committed items untouched.
+                setFormData(prev => ({ ...prev, supplierId: created.id }));
+                setSupplierSearch(created.name);
+                setUnmatchedSupplier(undefined);
+                addToast(`Created supplier "${created.name}" and linked to bill.`, 'success');
             },
         });
     };
 
-    const handleCreateProductFromOcr = (item: typeof unmatchedItems[0]) => {
-        const draft = productDraftFromExtractionRow(item.row);
+    const handleCreateProductFromOcr = (row: StagedOcrRow) => {
+        const draft = productDraftFromExtractionRow(row.rawRow);
         setQuickCreateRequest({
             kind: 'product',
             initialBrandName: draft.brandName,
             initialName: draft.name,
             initialCategory: draft.category,
             initialHsnCode: draft.hsnCode,
-            subtitle: `Confirm product details for "${item.description}" before saving and re-matching.`,
+            subtitle: `Confirm product details for "${row.description}" before saving.`,
             onCreated: (created) => {
-                const updatedProducts = [...productTypes, created];
-                if (lastExtraction) {
-                    const prefill = rematchExtractionPrefill(lastExtraction, {
-                        suppliers,
-                        productTypes: updatedProducts,
-                    });
-                    applyOcrPrefill(prefill);
-                }
-                addToast(`Created product "${created.brandName} ${created.name}" and re-matched.`, 'success');
+                // Merge-safe: rematch only the targeted staged row; leave other staged rows & committed items untouched.
+                setStagedOcrRows(prev => rematchStagedRowWithProduct(prev, row.extractionIndex, created));
+                addToast(`Created product "${created.brandName} ${created.name}" and matched row #${row.extractionIndex + 1}.`, 'success');
             },
         });
     };
@@ -237,6 +248,130 @@ const PurchaseFormModal: React.FC<{
                 setProductSearch(`${created.brandName} ${created.name}`);
             },
         });
+    };
+
+    const handleUpdateStagedRow = (
+        extractionIndex: number,
+        updater: (row: StagedOcrRow) => StagedOcrRow,
+    ) => {
+        setStagedOcrRows(prev => prev.map(row => (
+            row.extractionIndex === extractionIndex
+                ? { ...updater(row), edited: true }
+                : row
+        )));
+    };
+
+    const handleFillStagedRowSerials = (extractionIndex: number) => {
+        const target = stagedOcrRows.find(r => r.extractionIndex === extractionIndex);
+        if (!target) return;
+        const slots = serialsForQuantity(target.quantity, target.serialNumbers);
+        const { filled, consumed, remaining } = fillSerialsFromPool(slots, mobileSerialPool);
+        if (consumed.length === 0) {
+            addToast('No unused mobile serials left to fill.', 'info');
+            return;
+        }
+        handleUpdateStagedRow(extractionIndex, row => ({ ...row, serialNumbers: filled }));
+        setMobileSerialPool(remaining);
+        addToast(`Filled ${consumed.length} serial(s) for staged row #${extractionIndex + 1}.`, 'success');
+    };
+
+    // Serials taken from the mobile pool go back to it, so discarding a row never loses a scan.
+    const releaseStagedSerials = (rows: StagedOcrRow[]) => {
+        const scanned = new Set((initialDraft?.scannedSerials ?? []).map(s => s.trim().toLowerCase()));
+        const released = rows
+            .flatMap(r => r.serialNumbers.map(s => s.trim()))
+            .filter(s => s && scanned.has(s.toLowerCase()));
+        if (released.length > 0) {
+            setMobileSerialPool(prev => [...prev, ...released.filter(s => !prev.includes(s))]);
+        }
+    };
+
+    const handleDiscardStagedRow = (extractionIndex: number) => {
+        releaseStagedSerials(stagedOcrRows.filter(r => r.extractionIndex === extractionIndex));
+        setStagedOcrRows(prev => prev.filter(r => r.extractionIndex !== extractionIndex));
+    };
+
+    const handleDismissStaging = () => {
+        releaseStagedSerials(stagedOcrRows);
+        setStagedOcrRows([]);
+    };
+
+    const committedSerialsLower = useMemo(() => {
+        return new Set(
+            items
+                .flatMap(i => i.serialNumbers ?? [])
+                .map(s => s.trim().toLowerCase())
+                .filter(Boolean),
+        );
+    }, [items]);
+
+    const validateStagedRowForBill = (row: StagedOcrRow, usedSerialsLower: Set<string>): string | null => {
+        const check = canCommitStagedRow(row);
+        if (!check.ok) return check.reason ?? 'Row is not ready to add.';
+
+        if (formData.status === 'Received') {
+            const serialError = validateBatterySerials(row.serialNumbers, row.quantity, inventory);
+            if (serialError) return `Row #${row.extractionIndex + 1}: ${serialError}`;
+            for (const serial of row.serialNumbers.map(s => s.trim()).filter(Boolean)) {
+                if (usedSerialsLower.has(serial.toLowerCase())) {
+                    return `Row #${row.extractionIndex + 1}: serial "${serial}" is already used on another bill line.`;
+                }
+            }
+        }
+        return null;
+    };
+
+    const handleCommitStagedRow = (row: StagedOcrRow) => {
+        const error = validateStagedRowForBill(row, committedSerialsLower);
+        if (error) {
+            addToast(error, 'warning');
+            return;
+        }
+        const purchaseItem = stagedRowToPurchaseItem(row, formData.status);
+        setItems(prev => [...prev, purchaseItem]);
+        setStagedOcrRows(prev => prev.filter(r => r.extractionIndex !== row.extractionIndex));
+        addToast(`Added row #${row.extractionIndex + 1} to purchase bill.`, 'success');
+    };
+
+    const requireSerialsForStaging = formData.status === 'Received';
+
+    const readyStagedRows = useMemo(
+        () => stagedOcrRows.filter(row => isStagedRowReady(row, { requireSerials: requireSerialsForStaging })),
+        [stagedOcrRows, requireSerialsForStaging],
+    );
+
+    const handleApplyVerifiedStagedRows = () => {
+        if (readyStagedRows.length === 0) {
+            addToast('No ready staged rows to apply. Resolve highlighted badges first.', 'warning');
+            return;
+        }
+        const seenSerials = new Set(committedSerialsLower);
+        const toCommit: PurchaseItem[] = [];
+        const committedIndices = new Set<number>();
+        const errors: string[] = [];
+
+        for (const row of readyStagedRows) {
+            const error = validateStagedRowForBill(row, seenSerials);
+            if (error) {
+                errors.push(error);
+                continue;
+            }
+            const purchaseItem = stagedRowToPurchaseItem(row, formData.status);
+            toCommit.push(purchaseItem);
+            committedIndices.add(row.extractionIndex);
+            for (const s of (purchaseItem.serialNumbers ?? []).map(v => v.trim().toLowerCase()).filter(Boolean)) {
+                seenSerials.add(s);
+            }
+        }
+
+        if (toCommit.length > 0) {
+            setItems(prev => [...prev, ...toCommit]);
+            setStagedOcrRows(prev => prev.filter(r => !committedIndices.has(r.extractionIndex)));
+            addToast(`Added ${toCommit.length} verified row(s) to purchase bill.`, 'success');
+        }
+        if (errors.length > 0) {
+            addToast(errors[0]!, 'warning');
+        }
     };
 
     const filteredSuppliers = useMemo(() => {
@@ -426,6 +561,10 @@ const PurchaseFormModal: React.FC<{
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        if (stagedOcrRows.length > 0) {
+            addToast(`${stagedOcrRows.length} scanned row(s) are still waiting for review. Add them to the bill or dismiss them before saving.`, 'warning');
+            return;
+        }
         if (items.length === 0) {
             addToast('Please add items to purchase', 'warning');
             return;
@@ -630,23 +769,6 @@ const PurchaseFormModal: React.FC<{
                                 </button>
                             </div>
                         )}
-                        {unmatchedItems.length > 0 && (
-                            <div className="space-y-2">
-                                <p className="text-xs font-semibold text-text-muted uppercase tracking-wide">Unmatched line items</p>
-                                {unmatchedItems.map(item => (
-                                    <div key={item.index} className="flex flex-wrap items-center justify-between gap-2 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg px-3 py-2">
-                                        <p className="text-sm text-yellow-800 dark:text-yellow-200">{item.description}</p>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleCreateProductFromOcr(item)}
-                                            className="btn-secondary btn-sm whitespace-nowrap inline-flex items-center gap-1"
-                                        >
-                                            <IconPlus className="h-3.5 w-3.5" /> Create product
-                                        </button>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
                         {ocrWarnings.length > 0 && (
                             <div className="space-y-1">
                                 {ocrWarnings.map((w, i) => (
@@ -654,8 +776,272 @@ const PurchaseFormModal: React.FC<{
                                 ))}
                             </div>
                         )}
-                        {invoiceImage && (
-                            <img src={invoiceImage} alt="Vendor invoice" className="max-h-48 rounded-lg border border-border-color object-contain bg-bg-tertiary" />
+
+                        {stagedOcrRows.length > 0 ? (
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-2 border-t border-border-color">
+                                {invoiceImage && (
+                                    <div className="lg:col-span-4 space-y-2">
+                                        <p className="text-xs font-semibold text-text-muted uppercase tracking-wide">Invoice Preview</p>
+                                        <img
+                                            src={invoiceImage}
+                                            alt="Vendor invoice"
+                                            className="w-full max-h-96 rounded-lg border border-border-color object-contain bg-bg-tertiary"
+                                        />
+                                    </div>
+                                )}
+                                <div className={`${invoiceImage ? 'lg:col-span-8' : 'lg:col-span-12'} space-y-3`}>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <h5 className="font-semibold text-text-primary text-sm">
+                                                OCR Review Staging ({readyStagedRows.length}/{stagedOcrRows.length} ready)
+                                            </h5>
+                                            <p className="text-xs text-text-muted">
+                                                Verify product matches, prices, MRP, and serials before adding rows to the purchase bill.
+                                            </p>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={handleApplyVerifiedStagedRows}
+                                                disabled={readyStagedRows.length === 0}
+                                                className="btn-primary btn-sm"
+                                            >
+                                                Apply verified rows ({readyStagedRows.length})
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleDismissStaging}
+                                                className="btn-secondary btn-sm"
+                                            >
+                                                Dismiss
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                                        {stagedOcrRows.map(row => {
+                                            const statuses = getStagedRowStatuses(row, { requireSerials: requireSerialsForStaging });
+                                            const commitCheck = canCommitStagedRow(row);
+                                            const serialSlots = serialsForQuantity(row.quantity, row.serialNumbers);
+                                            return (
+                                                <div
+                                                    key={row.extractionIndex}
+                                                    data-testid={`staged-ocr-row-${row.extractionIndex}`}
+                                                    className="bg-bg-secondary border border-border-color rounded-lg p-3 space-y-2.5"
+                                                >
+                                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                                        <div className="space-y-1 min-w-0">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className="text-xs font-mono text-text-muted">#{row.extractionIndex + 1}</span>
+                                                                <span className="text-sm font-medium text-text-primary break-words">{row.description}</span>
+                                                            </div>
+                                                            <div className="flex flex-wrap gap-1.5">
+                                                                {statuses.map(status => (
+                                                                    <span
+                                                                        key={status}
+                                                                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${STAGED_STATUS_STYLES[status]}`}
+                                                                    >
+                                                                        {status}
+                                                                    </span>
+                                                                ))}
+                                                                {row.matchWarning && (
+                                                                    <span className="text-[11px] text-text-muted italic">{row.matchWarning}</span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleCommitStagedRow(row)}
+                                                                disabled={!commitCheck.ok}
+                                                                title={commitCheck.ok ? 'Add this row to the purchase bill' : commitCheck.reason}
+                                                                className="btn-info btn-sm"
+                                                            >
+                                                                Add to bill
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDiscardStagedRow(row.extractionIndex)}
+                                                                title="Discard staged row"
+                                                                className="btn-icon text-negative"
+                                                            >
+                                                                <IconTrash className="h-4 w-4" />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="space-y-2">
+                                                        <div>
+                                                            <label className="block text-[11px] font-medium text-text-muted mb-0.5">Product</label>
+                                                            <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                                                                <select
+                                                                    aria-label={`Staged row ${row.extractionIndex + 1} product`}
+                                                                    value={row.productTypeId}
+                                                                    onChange={e => handleUpdateStagedRow(row.extractionIndex, r => (
+                                                                        assignProductToStagedRow(r, productTypes.find(pt => pt.id === e.target.value))
+                                                                    ))}
+                                                                    className={`form-input flex-1 min-w-0 text-xs py-1.5 ${!row.productTypeId ? 'border-red-400' : ''}`}
+                                                                >
+                                                                    <option value="">-- Select product --</option>
+                                                                    {productTypes.map(pt => (
+                                                                        <option key={pt.id} value={pt.id}>
+                                                                            {pt.brandName} {pt.name}
+                                                                        </option>
+                                                                    ))}
+                                                                </select>
+                                                                {!row.productTypeId && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleCreateProductFromOcr(row)}
+                                                                        className="btn-secondary btn-sm whitespace-nowrap shrink-0"
+                                                                    >
+                                                                        Create product
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                                                            <div>
+                                                                <label className="block text-[11px] font-medium text-text-muted mb-0.5">Qty</label>
+                                                                <input
+                                                                    aria-label={`Staged row ${row.extractionIndex + 1} quantity`}
+                                                                    type="number"
+                                                                    min="1"
+                                                                    value={row.quantity}
+                                                                    onChange={e => {
+                                                                        const qty = Math.max(1, Number(e.target.value) || 1);
+                                                                        handleUpdateStagedRow(row.extractionIndex, r => ({
+                                                                            ...r,
+                                                                            quantity: qty,
+                                                                            serialNumbers: serialsForQuantity(qty, r.serialNumbers),
+                                                                        }));
+                                                                    }}
+                                                                    className="form-input text-xs py-1.5"
+                                                                />
+                                                            </div>
+                                                            <div>
+                                                                <label className="block text-[11px] font-medium text-text-muted mb-0.5">Rate (Ex.Tax)</label>
+                                                                <input
+                                                                    aria-label={`Staged row ${row.extractionIndex + 1} unit price`}
+                                                                    type="number"
+                                                                    min="0"
+                                                                    step="0.01"
+                                                                    value={row.unitPrice}
+                                                                    onChange={e => {
+                                                                        const nextPrice = Number(e.target.value);
+                                                                        const safePrice = Number.isFinite(nextPrice) ? Math.max(0, nextPrice) : 0;
+                                                                        handleUpdateStagedRow(row.extractionIndex, r => ({
+                                                                            ...r,
+                                                                            unitPrice: safePrice,
+                                                                            mrp: r.mrpEstimated && r.mrp === 0 && safePrice > 0
+                                                                                ? Math.round(safePrice * 1.3)
+                                                                                : r.mrp,
+                                                                        }));
+                                                                    }}
+                                                                    className={`form-input text-xs py-1.5 ${row.unitPrice <= 0 ? 'border-orange-400' : ''}`}
+                                                                />
+                                                            </div>
+                                                            <div>
+                                                                <div className="flex items-center justify-between mb-0.5">
+                                                                    <label className="block text-[11px] font-medium text-text-muted">MRP</label>
+                                                                    {row.mrpEstimated && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleUpdateStagedRow(row.extractionIndex, r => ({ ...r, mrpEstimated: false }))}
+                                                                            className="text-[10px] text-amber-400 underline"
+                                                                        >
+                                                                            Confirm
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                                <input
+                                                                    aria-label={`Staged row ${row.extractionIndex + 1} MRP`}
+                                                                    type="number"
+                                                                    min="0"
+                                                                    step="0.01"
+                                                                    value={row.mrp}
+                                                                    onChange={e => {
+                                                                        const nextMrp = Number(e.target.value);
+                                                                        handleUpdateStagedRow(row.extractionIndex, r => ({
+                                                                            ...r,
+                                                                            mrp: Number.isFinite(nextMrp) ? Math.max(0, nextMrp) : 0,
+                                                                            mrpEstimated: false,
+                                                                        }));
+                                                                    }}
+                                                                    className={`form-input text-xs py-1.5 ${row.mrpEstimated ? 'border-yellow-500' : ''}`}
+                                                                />
+                                                            </div>
+                                                            <div>
+                                                                <label className="block text-[11px] font-medium text-text-muted mb-0.5">Tax %</label>
+                                                                <input
+                                                                    aria-label={`Staged row ${row.extractionIndex + 1} tax rate`}
+                                                                    type="number"
+                                                                    min="0"
+                                                                    max="28.5"
+                                                                    step="0.5"
+                                                                    value={row.taxRate}
+                                                                    onChange={e => {
+                                                                        const nextTax = Number(e.target.value);
+                                                                        handleUpdateStagedRow(row.extractionIndex, r => ({
+                                                                            ...r,
+                                                                            taxRate: Number.isFinite(nextTax) ? Math.min(Math.max(0, nextTax), 28.5) : 0,
+                                                                            taxRateEstimated: false,
+                                                                        }));
+                                                                    }}
+                                                                    className="form-input text-xs py-1.5"
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {requireSerialsForStaging && (
+                                                        <div className="space-y-1.5 pt-1 border-t border-border-color/60">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <span className="text-[11px] font-medium text-text-muted">
+                                                                    Serials ({serialSlots.filter(s => s.trim()).length}/{row.quantity})
+                                                                </span>
+                                                                {mobileSerialPool.length > 0 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleFillStagedRowSerials(row.extractionIndex)}
+                                                                        className="btn-secondary btn-sm text-xs py-0.5 px-2"
+                                                                    >
+                                                                        Fill from mobile ({mobileSerialPool.length})
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                                                {serialSlots.map((serial, serialIdx) => (
+                                                                    <input
+                                                                        key={serialIdx}
+                                                                        type="text"
+                                                                        aria-label={`Staged row ${row.extractionIndex + 1} serial ${serialIdx + 1}`}
+                                                                        placeholder={`Serial #${serialIdx + 1}`}
+                                                                        value={serial}
+                                                                        onChange={e => {
+                                                                            const val = e.target.value;
+                                                                            handleUpdateStagedRow(row.extractionIndex, r => {
+                                                                                const next = serialsForQuantity(r.quantity, r.serialNumbers);
+                                                                                next[serialIdx] = val;
+                                                                                return { ...r, serialNumbers: next };
+                                                                            });
+                                                                        }}
+                                                                        className="form-input text-xs font-mono py-1"
+                                                                    />
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            </div>
+                        ) : (
+                            invoiceImage && (
+                                <img src={invoiceImage} alt="Vendor invoice" className="max-h-48 rounded-lg border border-border-color object-contain bg-bg-tertiary" />
+                            )
                         )}
                     </div>
 
@@ -803,12 +1189,10 @@ const PurchaseFormModal: React.FC<{
                             <tbody>
                                 {items.map((item, idx) => {
                                     const pt = productTypes.find(p => p.id === item.productTypeId);
-                                    const warning = itemWarnings[idx];
                                     return (
-                                        <tr key={idx} className={warning ? 'bg-status-yellow-bg/30' : ''}>
+                                        <tr key={idx}>
                                             <td>
                                                 {pt?.brandName} {pt?.name}
-                                                {warning && <span className="text-xs text-warning block">{warning}</span>}
                                                 <span className="text-xs text-text-muted block">{item.batchNumber}</span>
                                             </td>
                                             <td className="text-center">
@@ -972,11 +1356,12 @@ const PurchaseFormModal: React.FC<{
             {pendingPrefill && (
                 <ConfirmationModal
                     variant="default"
-                    title="Replace line items?"
-                    message={`The new extraction has ${pendingPrefill.items.length} matched line(s). Applying it will replace your current ${items.length} line item(s), including any edited prices or serial numbers.`}
-                    confirmText="Replace Items"
+                    title="Replace staged OCR rows?"
+                    message={`The new extraction has ${pendingPrefill.stagedRows.length} staged row(s). Applying it will replace your current edited staged rows (already-committed bill items will remain untouched).`}
+                    confirmText="Replace Staged Rows"
                     onConfirm={() => {
-                        applyOcrPrefill(pendingPrefill);
+                        releaseStagedSerials(stagedOcrRows);
+                        stageOcrPrefill(pendingPrefill);
                         setPendingPrefill(null);
                     }}
                     onCancel={() => setPendingPrefill(null)}

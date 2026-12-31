@@ -1,51 +1,61 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { useAppData } from '../context/AppDataContext.tsx';
+import React, { useCallback, useState } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { AiInsightsResult } from '../types.ts';
 import { aiGetInsights } from '../utils/api.ts';
-import { buildAiBusinessSnapshot } from '../utils/aiBusinessSnapshot.ts';
-import type { ReportPeriod } from '../utils/reportPeriods.ts';
+import { REPORT_PERIOD_LABELS, toDateKey, type ReportPeriod } from '../utils/reportPeriods.ts';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
 import { IconAlertTriangle, IconTrendingUp } from './icons.tsx';
 
 type FilterPeriod = ReportPeriod;
 
+type CachedInsights = AiInsightsResult & {
+    generatedAt?: string;
+    period?: string;
+    periodKey?: ReportPeriod;
+    periodStartDate?: string;
+    periodEndDate?: string;
+};
+
 export const AiInsightsWidget: React.FC<{ period: FilterPeriod }> = ({ period }) => {
     const { userRole } = useAuth();
-    const { transactions, expenses, purchases, inventory } = useAppData();
-    const { productTypes, suppliers } = useMasterData();
     const { config } = useConfig();
     const aiSettings = config.preferences.aiSettings;
 
-    const [insights, setInsights] = useState<(AiInsightsResult & { generatedAt?: string }) | null>(null);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [insightsByPeriod, setInsightsByPeriod] = useState<Partial<Record<ReportPeriod, CachedInsights>>>({});
+    const [loadingPeriod, setLoadingPeriod] = useState<ReportPeriod | null>(null);
+    const [errorByPeriod, setErrorByPeriod] = useState<Partial<Record<ReportPeriod, string>>>({});
 
-    const snapshot = useMemo(
-        () => buildAiBusinessSnapshot(period, transactions, expenses, purchases, inventory, productTypes, suppliers),
-        [period, transactions, expenses, purchases, inventory, productTypes, suppliers],
-    );
+    const insights = insightsByPeriod[period] ?? null;
+    const loading = loadingPeriod === period;
+    const error = errorByPeriod[period] ?? null;
 
     const fetchInsights = useCallback(async () => {
         if (!aiSettings?.enabled) return;
-        setLoading(true);
-        setError(null);
+        const targetPeriod = period;
+        setLoadingPeriod(targetPeriod);
+        setErrorByPeriod(prev => {
+            const next = { ...prev };
+            delete next[targetPeriod];
+            return next;
+        });
         try {
             const result = await aiGetInsights({
                 aiSettings,
-                period: snapshot.period,
-                businessSnapshot: snapshot,
+                period: targetPeriod,
+                referenceDate: toDateKey(new Date()),
             });
-            setInsights(result);
+            setInsightsByPeriod(prev => ({ ...prev, [targetPeriod]: result }));
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Failed to generate insights.';
-            setError(message.includes('disabled') ? 'AI assistant is disabled in Settings.' : message);
+            setErrorByPeriod(prev => ({
+                ...prev,
+                [targetPeriod]: message.includes('disabled') ? 'AI assistant is disabled in Settings.' : message,
+            }));
         } finally {
-            setLoading(false);
+            setLoadingPeriod(prev => (prev === targetPeriod ? null : prev));
         }
-    }, [aiSettings, snapshot]);
+    }, [aiSettings, period]);
 
     if (userRole !== 'admin') {
         return null;
@@ -62,12 +72,33 @@ export const AiInsightsWidget: React.FC<{ period: FilterPeriod }> = ({ period })
         );
     }
 
+    const periodLabel = insights?.period ?? REPORT_PERIOD_LABELS[period];
+    const dateRangeText = insights?.periodStartDate && insights?.periodEndDate
+        ? (insights.periodStartDate === insights.periodEndDate
+            ? insights.periodStartDate
+            : `${insights.periodStartDate} to ${insights.periodEndDate}`)
+        : null;
+
     return (
         <div className="card-section-padded">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
-                    <IconTrendingUp className="h-5 w-5 text-brand-red" /> AI Insights
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
+                        <IconTrendingUp className="h-5 w-5 text-brand-red" /> AI Insights
+                    </h3>
+                    <span
+                        data-testid="ai-insights-period-badge"
+                        className="inline-flex items-center gap-1 rounded-full bg-bg-tertiary px-2.5 py-0.5 text-xs font-medium text-text-secondary border border-border-color"
+                    >
+                        <span>{periodLabel}</span>
+                        {dateRangeText && (
+                            <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-text-muted">{dateRangeText}</span>
+                            </>
+                        )}
+                    </span>
+                </div>
                 <div className="flex items-center gap-3">
                     {insights?.generatedAt && (
                         <span className="text-xs text-text-muted">

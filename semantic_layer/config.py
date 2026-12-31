@@ -40,7 +40,8 @@ class SemanticLayerConfig(BaseSettings):
     target_fpr: float = 0.01
     target_hit_rate: float = 0.30
     cache_max_entries: int = 10_000
-    cache_ttl_seconds: int = 86_400  # 24h
+    cache_ttl_seconds: int = 86_400  # 24h (default & Tier 2 templates)
+    tier1_cache_ttl_seconds: int = 300  # 5m fallback TTL for domain-tagged Tier 1 entries
     enable_ood_penalty: bool = True
     ood_gamma: float = 0.02
     ood_delta: float = 2.0
@@ -55,6 +56,8 @@ class SemanticLayerConfig(BaseSettings):
     # Compressor
     relevance_threshold: float = 0.35
     max_context_tokens: int = 4096
+    min_context_chunks: int = 2
+    chunk_embedding_cache_size: int = 512
 
     # Backend
     inference_backend: InferenceBackend = InferenceBackend.OLLAMA

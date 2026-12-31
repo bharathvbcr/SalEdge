@@ -197,6 +197,7 @@ export const ExpensesPage: React.FC = () => {
 
             {isFormOpen && (
                 <ExpenseForm
+                    key={expenseToEdit?.id ?? (formPrefill?.intentId != null ? `intent-${formPrefill.intentId}` : 'new')}
                     expense={expenseToEdit}
                     initialData={formPrefill ?? undefined}
                     onSave={handleSaveExpense}

@@ -14,6 +14,7 @@
  * provider, cache status, and any fallback reason.
  */
 
+import crypto from 'node:crypto';
 import type {
     AiActionContext,
     AiBusinessSnapshot,
@@ -29,22 +30,32 @@ import {
     defaultCircuitBreakers,
 } from './circuitBreaker.js';
 import { createGeminiProvider } from './geminiProvider.js';
-import { parseChatResponseText, parseJsonFromText, validateInsights } from './jsonUtils.js';
+import { parseChatResponseText, parseJsonFromText, validateChatResponse, validateInsights } from './jsonUtils.js';
 import {
     OLLAMA_CHAT_TIMEOUT_MS,
     OLLAMA_VISION_TIMEOUT_MS,
     OllamaNoVisionModelError,
     createOllamaProvider,
 } from './ollamaProvider.js';
-import { CHAT_SYSTEM, INSIGHTS_SYSTEM } from './prompts.js';
-import { buildChatRagChunks, buildInsightsRagChunks } from './ragChunks.js';
+import { CHAT_SYSTEM, INSIGHTS_SYSTEM, type InvoiceVerificationContext } from './prompts.js';
+import {
+    buildChatHistoryMessages,
+    buildChatRagChunks,
+    buildInsightsRagChunks,
+    classifyChatIntent,
+} from './ragChunks.js';
 import {
     checkSemanticLayerHealth,
+    semanticLayerFeedback,
     semanticLayerQuery,
+    semanticLayerStoreTemplate,
+    type SemanticFeedbackRequest,
     type SemanticHealthStatus,
     type SemanticQueryRequest,
     type SemanticQueryResponse,
+    type SemanticTemplateStoreRequest,
 } from './semanticLayerClient.js';
+import { extractIntentTemplate, hydrateTemplate, isReadOnlyAction } from './templateCache.js';
 import type { AiProvider, AiRequestOptions, ResolvedAiSettings } from './types.js';
 
 export interface AiRouterDependencies {
@@ -56,10 +67,55 @@ export interface AiRouterDependencies {
     createGemini?: (settings: ResolvedAiSettings) => AiProvider;
     semanticQuery?: (baseUrl: string, body: SemanticQueryRequest, timeoutMs?: number) => Promise<SemanticQueryResponse>;
     semanticHealth?: (baseUrl: string) => Promise<SemanticHealthStatus>;
+    semanticFeedback?: (baseUrl: string, body: SemanticFeedbackRequest, timeoutMs?: number) => Promise<boolean>;
+    semanticStoreTemplate?: (baseUrl: string, body: SemanticTemplateStoreRequest, timeoutMs?: number) => Promise<string | null>;
 }
 
 function errorMessage(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+}
+
+function readSimilarity(result: SemanticQueryResponse): number {
+    const raw = result.diagnostics?.cache_similarity;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+}
+
+/** Cached figures and period wording are only reusable inside the exact same date window. */
+function buildCacheScope(snapshot: AiBusinessSnapshot, periodLabel: string): string {
+    return [periodLabel, snapshot.periodStartDate, snapshot.periodEndDate, snapshot.asOfDate].join('|');
+}
+
+/** Turn a cache hit into a validated answer, or report why the entry cannot be served. */
+function readCachedChat(
+    result: SemanticQueryResponse,
+    query: string,
+    snapshot: AiBusinessSnapshot,
+    actionContext: AiActionContext,
+): { value?: AiChatResult; corrupt?: boolean } {
+    if (result.cache_tier === 'template') {
+        const hydrated = hydrateTemplate(result.template, snapshot, actionContext, query);
+        if (hydrated.ok === true) return { value: hydrated.result };
+        return {
+            corrupt: ['invalid_template', 'unsafe_action', 'validation_failed'].includes(hydrated.reason),
+        };
+    }
+    try {
+        const value = validateChatResponse(parseJsonFromText(result.response), actionContext);
+        // A similarity match is not proof the amounts and parties are the ones just asked for.
+        if (value.actions?.some(action => !isReadOnlyAction(action))) return {};
+        return { value };
+    } catch {
+        return { corrupt: true };
+    }
+}
+
+function deriveMultiTurnSessionId(messages: AiChatMessage[], explicitSessionId?: string): string {
+    if (explicitSessionId?.trim()) return explicitSessionId.trim();
+    const historySignature = messages
+        .slice(0, -1)
+        .map(m => `${m.role}:${m.content}`)
+        .join('\x01');
+    return `session-${crypto.createHash('sha256').update(historySignature).digest('hex').slice(0, 16)}`;
 }
 
 function canFailoverToGemini(settings: ResolvedAiSettings): boolean {
@@ -80,6 +136,18 @@ export function createAiRouter(
     const makeGemini = deps.createGemini ?? createGeminiProvider;
     const runSemanticQuery = deps.semanticQuery ?? semanticLayerQuery;
     const runSemanticHealth = deps.semanticHealth ?? checkSemanticLayerHealth;
+    const runSemanticFeedback = deps.semanticFeedback ?? semanticLayerFeedback;
+    const runSemanticStoreTemplate = deps.semanticStoreTemplate ?? semanticLayerStoreTemplate;
+
+    function submitCacheFeedback(result: SemanticQueryResponse, wasValid: boolean): void {
+        const entryId = result.entry_id;
+        if (!entryId) return;
+        void runSemanticFeedback(settings.semanticLayerUrl, {
+            entry_id: entryId,
+            was_valid: wasValid,
+            similarity: readSimilarity(result),
+        });
+    }
 
     const cloudFailoverEligible = canFailoverToGemini(settings);
 
@@ -212,8 +280,8 @@ export function createAiRouter(
         const gemini = makeGemini(settings);
         return {
             testConnection: () => gemini.testConnection(),
-            extractPurchaseInvoice: (imageBase64, mimeType, catalog, options) =>
-                gemini.extractPurchaseInvoice(imageBase64, mimeType, catalog, {
+            extractPurchaseInvoice: (imageBase64, mimeType, verification, options) =>
+                gemini.extractPurchaseInvoice(imageBase64, mimeType, verification, {
                     timeoutMs: options?.timeoutMs ?? visionBudgetMs,
                 }),
             generateInsights: (snapshot, periodLabel, options) =>
@@ -281,7 +349,7 @@ export function createAiRouter(
         async extractPurchaseInvoice(
             imageBase64: string,
             mimeType: string,
-            catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] },
+            verification?: InvoiceVerificationContext,
             options?: AiRequestOptions,
         ): Promise<PurchaseExtractionResult> {
             const budget = new RequestBudget(options?.timeoutMs ?? visionBudgetMs, now);
@@ -302,7 +370,7 @@ export function createAiRouter(
                 if (hopMs > 0) {
                     attempted.push('ollama');
                     try {
-                        const res = await ollama.extractPurchaseInvoice(imageBase64, mimeType, catalog, {
+                        const res = await ollama.extractPurchaseInvoice(imageBase64, mimeType, verification, {
                             timeoutMs: hopMs,
                         });
                         ollamaBreaker.recordSuccess();
@@ -335,7 +403,7 @@ export function createAiRouter(
                 if (hopMs > 0) {
                     attempted.push('gemini');
                     try {
-                        const res = await getGemini().extractPurchaseInvoice(imageBase64, mimeType, catalog, {
+                        const res = await getGemini().extractPurchaseInvoice(imageBase64, mimeType, verification, {
                             timeoutMs: hopMs,
                         });
                         return {
@@ -369,28 +437,48 @@ export function createAiRouter(
             periodLabel: string,
             options?: AiRequestOptions,
         ): Promise<AiInsightsResult> {
+            const sessionId = options?.sessionId?.trim() || 'insights';
+            const insightsQuery = `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`;
+            const request: SemanticQueryRequest = {
+                query: insightsQuery,
+                intent: 'insights',
+                messages: [{ role: 'user', content: insightsQuery }],
+                response_format: 'json',
+                rag_chunks: buildInsightsRagChunks(snapshot),
+                system_prompt: INSIGHTS_SYSTEM,
+                session_id: sessionId,
+                cache_scope: buildCacheScope(snapshot, periodLabel),
+                allow_template_cache: false,
+            };
+
             return executeTextChain<AiInsightsResult>(
                 'generateInsights',
                 options?.timeoutMs,
                 async (hopMs) => {
-                    const result = await runSemanticQuery(
-                        settings.semanticLayerUrl,
-                        {
-                            query: `Period: ${periodLabel}\n\nProduce actionable battery-shop business insights as JSON per the system instructions.`,
-                            rag_chunks: buildInsightsRagChunks(snapshot),
-                            system_prompt: INSIGHTS_SYSTEM,
-                        },
-                        hopMs,
-                    );
-                    const validated = validateInsights(parseJsonFromText(result.response));
+                    const startedAt = now();
+                    let result = await runSemanticQuery(settings.semanticLayerUrl, request, hopMs);
+                    if (result.cache_hit) {
+                        try {
+                            const parsed = validateInsights(parseJsonFromText(result.response));
+                            submitCacheFeedback(result, true);
+                            return { value: parsed, cacheHit: true, modelId: result.model_id };
+                        } catch {
+                            submitCacheFeedback(result, false);
+                            result = await runSemanticQuery(
+                                settings.semanticLayerUrl,
+                                { ...request, skip_cache: true },
+                                Math.max(1, hopMs - (now() - startedAt)),
+                            );
+                        }
+                    }
                     return {
-                        value: validated,
-                        cacheHit: Boolean(result.cache_hit),
+                        value: validateInsights(parseJsonFromText(result.response)),
+                        cacheHit: false,
                         modelId: result.model_id,
                     };
                 },
-                (hopMs) => ollama.generateInsights(snapshot, periodLabel, { timeoutMs: hopMs }),
-                (hopMs) => getGemini().generateInsights(snapshot, periodLabel, { timeoutMs: hopMs }),
+                (hopMs) => ollama.generateInsights(snapshot, periodLabel, { timeoutMs: hopMs, sessionId }),
+                (hopMs) => getGemini().generateInsights(snapshot, periodLabel, { timeoutMs: hopMs, sessionId }),
             );
         },
 
@@ -404,29 +492,63 @@ export function createAiRouter(
                 throw new Error('At least one message is required.');
             }
 
+            const latest = (messages[messages.length - 1]?.content ?? '').trim();
+            const isSingleTurn = messages.length === 1;
+            const sessionId = isSingleTurn
+                ? (options?.sessionId?.trim() || 'single-turn')
+                : deriveMultiTurnSessionId(messages, options?.sessionId);
+            const cacheScope = buildCacheScope(snapshot, snapshot.period);
+            const request: SemanticQueryRequest = {
+                query: latest,
+                intent: classifyChatIntent(latest),
+                messages: buildChatHistoryMessages(messages),
+                response_format: 'json',
+                rag_chunks: buildChatRagChunks(snapshot, actionContext),
+                system_prompt: CHAT_SYSTEM,
+                session_id: sessionId,
+                cache_scope: cacheScope,
+                allow_template_cache: isSingleTurn,
+            };
+
             return executeTextChain<AiChatResult>(
                 'chat',
                 options?.timeoutMs,
                 async (hopMs) => {
-                    const latest = messages[messages.length - 1]?.content ?? '';
-                    const result = await runSemanticQuery(
-                        settings.semanticLayerUrl,
-                        {
-                            query: `${latest}\n\nRespond with JSON only:`,
-                            rag_chunks: buildChatRagChunks(snapshot, actionContext, messages),
+                    const startedAt = now();
+                    let result = await runSemanticQuery(settings.semanticLayerUrl, request, hopMs);
+
+                    if (result.cache_hit) {
+                        const cached = readCachedChat(result, latest, snapshot, actionContext);
+                        if (cached.value) {
+                            submitCacheFeedback(result, true);
+                            return { value: cached.value, cacheHit: true, modelId: result.model_id };
+                        }
+                        // Guard/slot/query mismatches just bypass the entry; only corrupt entries are penalized.
+                        if (cached.corrupt) submitCacheFeedback(result, false);
+                        result = await runSemanticQuery(
+                            settings.semanticLayerUrl,
+                            { ...request, allow_template_cache: false, skip_cache: true },
+                            Math.max(1, hopMs - (now() - startedAt)),
+                        );
+                    }
+
+                    const parsed = parseChatResponseText(result.response, actionContext);
+                    const tpl = isSingleTurn
+                        ? extractIntentTemplate(latest, parsed, snapshot, actionContext)
+                        : null;
+                    if (tpl) {
+                        void runSemanticStoreTemplate(settings.semanticLayerUrl, {
+                            query: latest,
                             system_prompt: CHAT_SYSTEM,
-                        },
-                        hopMs,
-                    );
-                    const parsed = parseChatResponseText(result.response);
-                    return {
-                        value: parsed,
-                        cacheHit: Boolean(result.cache_hit),
-                        modelId: result.model_id,
-                    };
+                            template: tpl as unknown as Record<string, unknown>,
+                            domains: tpl.domains,
+                            cache_scope: cacheScope,
+                        });
+                    }
+                    return { value: parsed, cacheHit: false, modelId: result.model_id };
                 },
-                (hopMs) => ollama.chat(messages, snapshot, actionContext, { timeoutMs: hopMs }),
-                (hopMs) => getGemini().chat(messages, snapshot, actionContext, { timeoutMs: hopMs }),
+                (hopMs) => ollama.chat(messages, snapshot, actionContext, { timeoutMs: hopMs, sessionId }),
+                (hopMs) => getGemini().chat(messages, snapshot, actionContext, { timeoutMs: hopMs, sessionId }),
             );
         },
     };

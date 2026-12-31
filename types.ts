@@ -502,20 +502,30 @@ export interface PurchaseExtractionResult {
     supplierGstin?: string;
     supplierInvoiceNumber?: string;
     date?: string;
+    priceIncludesTax?: boolean;
     items: Array<{
         description: string;
         quantity: number;
         unitPrice: number;
         mrp?: number;
         taxRate?: number;
+        /** True when no rate or HSN was printed and `taxRate` came from the matched product or the default. */
+        taxRateEstimated?: boolean;
+        cgstRate?: number;
+        sgstRate?: number;
+        igstRate?: number;
         hsnCode?: string;
         batchNumber?: string;
+        matchedProductTypeId?: string;
     }>;
     subtotal?: number;
     totalTax?: number;
     totalAmount?: number;
     confidence: 'high' | 'medium' | 'low';
     warnings: string[];
+    matchedSupplierId?: string;
+    taxNormalized?: boolean;
+    passesUsed?: 1 | 2;
     meta?: AiResponseMeta;
 }
 
@@ -567,6 +577,13 @@ export interface AiBusinessSnapshot {
     };
 }
 
+export interface AiResolvedPeriod {
+    period: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate: string;
+    periodEndDate: string;
+}
+
 export interface AiInsightsResult {
     highlights: string[];
     risks: string[];
@@ -574,10 +591,17 @@ export interface AiInsightsResult {
     meta?: AiResponseMeta;
 }
 
+export interface RejectedAiAction {
+    type: string;
+    reason: string;
+}
+
 export interface AiChatMessage {
     role: 'user' | 'assistant';
     content: string;
     actions?: AiChatAction[];
+    resolvedPeriod?: AiResolvedPeriod;
+    rejectedActions?: RejectedAiAction[];
 }
 
 export type ExpenseCategory = Expense['category'];
@@ -597,6 +621,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType: 'Customer' | 'Supplier';
           partyName: string;
+          partyId?: string;
           amount: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -616,6 +641,7 @@ export type AiChatAction =
           voucherType: 'Receipt' | 'Payment';
           partyType?: 'Customer' | 'Supplier';
           partyName?: string;
+          partyId?: string;
           amount?: number;
           method?: PaymentVoucher['method'];
           date?: string;
@@ -651,6 +677,11 @@ export interface AiActionContext {
 export interface AiChatResult {
     reply: string;
     actions?: AiChatAction[];
+    period?: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate?: string;
+    periodEndDate?: string;
+    rejectedActions?: RejectedAiAction[];
     meta?: AiResponseMeta;
 }
 

@@ -61,8 +61,20 @@ export const DEFAULT_BATTERY_HSN = COMMON_HSN_CODES[0].code;
 /** Look up the statutory GST rate for an HSN code (undefined when unknown). */
 export function getGstRateForHsn(hsnCode?: string): number | undefined {
     if (!hsnCode) return undefined;
-    const entry = COMMON_HSN_CODES.find(h => h.code === hsnCode);
-    return entry?.gstRate;
+    const cleaned = hsnCode.replace(/\s+/g, '').trim();
+    if (!cleaned) return undefined;
+    const exact = COMMON_HSN_CODES.find(h => h.code === cleaned);
+    if (exact) return exact.gstRate;
+    if (/^\d{6,8}$/.test(cleaned)) {
+        const subMatch = COMMON_HSN_CODES.find(
+            h => h.code.length >= 6 && (h.code.startsWith(cleaned) || cleaned.startsWith(h.code))
+        );
+        if (subMatch) return subMatch.gstRate;
+        const chapter = cleaned.slice(0, 4);
+        const chapterMatch = COMMON_HSN_CODES.find(h => h.code === chapter);
+        if (chapterMatch) return chapterMatch.gstRate;
+    }
+    return undefined;
 }
 
 /**

@@ -17,7 +17,7 @@ export const WarrantyPage: React.FC = () => {
 
     const applyWarrantySearchIntent = useCallback(() => {
         const prefill = consumeWarrantySearchRequest();
-        if (prefill) setSearchQuery(prefill);
+        if (prefill) setSearchQuery(prefill.query);
     }, []);
 
     usePageIntent(applyWarrantySearchIntent);

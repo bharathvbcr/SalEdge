@@ -218,8 +218,10 @@ export const InventoryPage: React.FC = () => {
     const applyInventorySearchIntent = useCallback(() => {
         const prefill = consumeInventorySearchRequest();
         if (prefill) {
-            if (prefill.query) setSearchQuery(prefill.query);
-            if (prefill.lowStockOnly) setLowStockOnly(true);
+            setActiveTab('stock');
+            setSearchQuery(prefill.query ?? '');
+            setLowStockOnly(Boolean(prefill.lowStockOnly));
+            setCurrentPage(1);
         }
     }, []);
 

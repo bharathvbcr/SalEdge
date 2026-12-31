@@ -1,4 +1,4 @@
-import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult } from '../types.ts';
+import type { AiActionContext, AiBusinessSnapshot, AiChatMessage, AiChatResult, AiInsightsResult, AiSettings, PurchaseExtractionResult, ReportPeriodPreference } from '../types.ts';
 
 const TOKEN_KEY = 'bsms_auth_token';
 
@@ -37,6 +37,8 @@ export function clearToken(): void {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
+// Exceeds Ollama's 180s VISION_TIMEOUT_MS so the client never aborts early.
+export const EXTRACTION_TIMEOUT_MS = 195_000;
 
 /** Fired when the server rejects our token; AuthContext locks the app. */
 export const UNAUTHORIZED_EVENT = 'bsms:unauthorized';
@@ -280,27 +282,35 @@ export interface AuditLogEntry {
 // AI + e-invoice helpers
 // ---------------------------------------------------------------------------
 
-function aiRequest<T>(path: string, body: unknown): Promise<T> {
+function aiRequest<T>(path: string, body: unknown, timeoutMs = UPLOAD_TIMEOUT_MS): Promise<T> {
     return request<T>(path, {
         method: 'POST',
         body: JSON.stringify(body),
-        timeoutMs: UPLOAD_TIMEOUT_MS,
+        timeoutMs,
     });
 }
 
 export async function aiExtractPurchaseInvoice(body: {
     image: string;
     aiSettings: AiSettings;
-    catalog?: { suppliers: { name: string }[]; productTypes: { brandName: string; name: string }[] };
+    catalog?: { suppliers?: { id?: string; name: string; gstin?: string }[]; productTypes?: { id?: string; brandName: string; name: string; hsnCode?: string }[] };
+    bypassCache?: boolean;
 }): Promise<PurchaseExtractionResult> {
-    return aiRequest('/api/ai/extract-purchase-invoice', body);
+    return aiRequest('/api/ai/extract-purchase-invoice', body, EXTRACTION_TIMEOUT_MS);
 }
 
 export async function aiGetInsights(body: {
     aiSettings: AiSettings;
-    period: string;
-    businessSnapshot: AiBusinessSnapshot;
-}): Promise<AiInsightsResult & { generatedAt?: string }> {
+    period: ReportPeriodPreference | string;
+    referenceDate?: string;
+    businessSnapshot?: AiBusinessSnapshot;
+}): Promise<AiInsightsResult & {
+    generatedAt?: string;
+    period?: string;
+    periodKey?: ReportPeriodPreference;
+    periodStartDate?: string;
+    periodEndDate?: string;
+}> {
     return aiRequest('/api/ai/insights', body);
 }
 
@@ -313,7 +323,9 @@ export async function aiTestConnection(body: {
 export async function aiChat(body: {
     aiSettings: AiSettings;
     messages: AiChatMessage[];
-    businessSnapshot: AiBusinessSnapshot;
+    period?: ReportPeriodPreference;
+    referenceDate?: string;
+    businessSnapshot?: AiBusinessSnapshot;
     actionContext: AiActionContext;
 }): Promise<AiChatResult> {
     return aiRequest('/api/ai/chat', body);
