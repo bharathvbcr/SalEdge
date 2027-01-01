@@ -274,7 +274,7 @@ export const InventoryPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
 
     usePageIntent(applyInventorySearchIntent);
 
-    useBarcodeWedge(activeTab === 'stock' && !isManageStockModalOpen && !isProductFormOpen && !isStockTakeOpen && !barcodePrintQueue, (code) => {
+    useBarcodeWedge(activeTab === 'stock', (code) => {
         setSearchQuery(code);
         addToast(`Looking up: ${code}`, 'info');
     });

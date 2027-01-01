@@ -39,15 +39,17 @@ export function lookupByBarcode(
         };
     }
 
-    const batchMatch = inventory.find(i => i.batchNumber && norm(i.batchNumber) === q);
-    if (batchMatch) {
-        const productType = productTypes.find(pt => pt.id === batchMatch.productTypeId);
+    const batchMatches = inventory.filter(i => i.batchNumber && norm(i.batchNumber) === q);
+    if (batchMatches.length > 0) {
+        const preferredItem = batchMatches.find(b => b.stock > 0) ?? batchMatches[0];
+        const productType = productTypes.find(pt => pt.id === preferredItem.productTypeId);
+        const totalStock = batchMatches.reduce((sum, b) => sum + b.stock, 0);
         return {
             matchType: 'batch',
-            inventoryItem: batchMatch,
+            inventoryItem: preferredItem,
             productType,
-            batches: [batchMatch],
-            totalStock: batchMatch.stock,
+            batches: batchMatches,
+            totalStock,
         };
     }
 
@@ -88,6 +90,29 @@ export function lookupByBarcode(
     }
 
     return null;
+}
+
+/**
+ * Picks the first in-stock inventory unit from a barcode lookup result whose ID
+ * is not in `excludedIds` (e.g., already in the cart or mobile sale queue).
+ */
+export function selectAvailableInventoryUnit(
+    result: InventoryLookupResult | null | undefined,
+    excludedIds?: ReadonlySet<string> | readonly string[],
+): InventoryItem | undefined {
+    if (!result) return undefined;
+    const isExcluded = (id: string): boolean => {
+        if (!excludedIds) return false;
+        return 'has' in excludedIds ? excludedIds.has(id) : excludedIds.includes(id);
+    };
+
+    const candidates = result.batches.length > 0
+        ? result.batches
+        : result.inventoryItem
+            ? [result.inventoryItem]
+            : [];
+
+    return candidates.find(item => item.stock > 0 && !isExcluded(item.id));
 }
 
 export function searchInventory(

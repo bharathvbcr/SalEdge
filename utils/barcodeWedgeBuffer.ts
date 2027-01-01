@@ -33,25 +33,42 @@ export class BarcodeWedgeBuffer {
 
     reset(): void {
         this.buffer = '';
+        this.lastKeyTime = 0;
+    }
+
+    private getResolvedOptions() {
+        return { ...WEDGE_DEFAULTS, ...this.options };
+    }
+
+    private expireIfStale(timestamp: number, gapMs: number): void {
+        if (this.buffer.length > 0 && timestamp - this.lastKeyTime > gapMs) {
+            this.buffer = '';
+        }
+    }
+
+    /** True when the buffer currently holds unexpired keystrokes from an active burst. */
+    hasActiveBurst(): boolean {
+        const { gapMs } = this.getResolvedOptions();
+        this.expireIfStale(this.now(), gapMs);
+        return this.buffer.length > 0;
     }
 
     /**
-     * Feed one keydown key. Returns a scanned code when Enter completes a
-     * valid burst; null otherwise.
+     * Feed one keydown key. Returns a scanned code when Enter or Tab completes a
+     * valid unexpired burst; null otherwise.
      */
     handleKey(key: string): string | null {
-        const { gapMs, minLength, maxBufferLength } = { ...WEDGE_DEFAULTS, ...this.options };
+        const { gapMs, minLength, maxBufferLength } = this.getResolvedOptions();
         const timestamp = this.now();
 
-        if (key === 'Enter') {
+        this.expireIfStale(timestamp, gapMs);
+
+        if (key === 'Enter' || key === 'Tab') {
             const code = this.buffer.trim();
             this.buffer = '';
             return code.length >= minLength ? code : null;
         }
 
-        if (timestamp - this.lastKeyTime > gapMs) {
-            this.buffer = '';
-        }
         this.lastKeyTime = timestamp;
 
         this.buffer += key;
@@ -61,8 +78,16 @@ export class BarcodeWedgeBuffer {
         return null;
     }
 
+    /** True when Enter or Tab should be suppressed because an unexpired scan burst is ready. */
+    willEmitOnTerminator(key: string): boolean {
+        if (key !== 'Enter' && key !== 'Tab') return false;
+        const { gapMs, minLength } = this.getResolvedOptions();
+        this.expireIfStale(this.now(), gapMs);
+        return this.buffer.trim().length >= minLength;
+    }
+
     /** True when Enter should be suppressed (a scan is being completed). */
     willEmitOnEnter(): boolean {
-        return this.buffer.trim().length >= ({ ...WEDGE_DEFAULTS, ...this.options }).minLength;
+        return this.willEmitOnTerminator('Enter');
     }
 }

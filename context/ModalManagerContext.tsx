@@ -30,14 +30,17 @@ interface ModalManagerContextValue {
     updateModal: (id: string, patch: Partial<Omit<ModalRegistration, 'id'>>) => void;
     getZIndex: (id: string) => number;
     requestClose: (id: string, reason?: ModalCloseReason) => void;
+    topModalId: string | null;
 }
 
 const BASE_Z_INDEX = 50;
 const Z_STEP = 10;
+const DISCARD_MODAL_ID = '__discard_dialog__';
 
 const ModalManagerContext = createContext<ModalManagerContextValue | null>(null);
 
 interface ModalInstanceContextValue {
+    modalId: string;
     requestClose: (reason?: ModalCloseReason) => void;
 }
 
@@ -99,7 +102,7 @@ export function useManagedModal({
         stableOnClose();
     }, [managerRequestClose, id, stableOnBeforeClose, stableOnClose]);
 
-    return { requestClose, zIndex: manager ? manager.getZIndex(id) : undefined };
+    return { modalId: id, requestClose, zIndex: manager ? manager.getZIndex(id) : undefined };
 }
 
 const DiscardDialog: React.FC<{
@@ -217,13 +220,19 @@ export const ModalManagerProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return maxZ + Z_STEP * 2;
     }, [stack]);
 
+    const topModalId = useMemo<string | null>(() => {
+        if (pendingDiscard) return DISCARD_MODAL_ID;
+        return stack.length > 0 ? stack[stack.length - 1].id : null;
+    }, [stack, pendingDiscard]);
+
     const value = useMemo<ModalManagerContextValue>(() => ({
         registerModal,
         unregisterModal,
         updateModal,
         getZIndex,
         requestClose,
-    }), [registerModal, unregisterModal, updateModal, getZIndex, requestClose]);
+        topModalId,
+    }), [registerModal, unregisterModal, updateModal, getZIndex, requestClose, topModalId]);
 
     return (
         <ModalManagerContext.Provider value={value}>
