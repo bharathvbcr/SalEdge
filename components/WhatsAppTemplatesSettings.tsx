@@ -22,6 +22,7 @@ interface WhatsAppTemplatesSettingsProps {
 
 const TEMPLATE_TABS: Array<{ key: WhatsAppTemplateKey; label: string }> = [
     { key: 'paymentReminder', label: 'Payment Reminder' },
+    { key: 'paymentReceipt', label: 'Payment Receipt' },
     { key: 'invoice', label: 'Invoice' },
     { key: 'quotation', label: 'Quotation' },
     { key: 'ledgerStatement', label: 'Ledger Statement' },
@@ -66,6 +67,11 @@ export const WhatsAppTemplatesSettings: React.FC<WhatsAppTemplatesSettingsProps>
             dueDate: new Date(Date.now() - 5 * 86400000).toLocaleDateString('en-IN'),
             totalAmount: `${currency}6,500.00`,
             amountDue: `${currency}4,250.00`,
+            voucherNumber: 'VCH-2026-0042',
+            amountPaid: `${currency}5,000.00`,
+            paymentMethod: 'UPI',
+            referenceNumber: 'UTR98210455',
+            allocationsSummary: `Bill #INV-1042 (${currency}4,250.00), Advance (${currency}750.00)`,
             overdueDays: '5 days overdue',
             itemsSummary: '1x Exide Mileage 35Ah, 1x Distilled Water',
             ledgerSummary: '3 invoices, 2 payments recorded',

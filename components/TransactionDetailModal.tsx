@@ -79,7 +79,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     const { productTypes } = useMasterData();
     const { addToast } = useToast();
     const { userRole } = useAuth();
-    const { updateTransactionCompliance, transactions, reminderLogs, logReminder } = useAppData();
+    const { updateTransactionCompliance, transactions, paymentVouchers, reminderLogs, logReminder } = useAppData();
     const [confirmReminderCooldown, setConfirmReminderCooldown] = useState(false);
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
     const [isGeneratingEInvoice, setIsGeneratingEInvoice] = useState(false);
@@ -125,7 +125,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     const isQuotation = isQuotationTransaction(tx);
     const isCancelled = tx.status === 'Cancelled';
     const effectiveQuoteStatus = isQuotation ? getEffectiveQuotationStatus(tx) : null;
-    const balanceDue = computeTransactionBalanceDue(tx);
+    const balanceDue = computeTransactionBalanceDue(tx, paymentVouchers);
     const legacyCustomerKey = buildCustomerKey(tx.customerName, tx.customerPhone);
     const customerKey = tx.customerId ?? legacyCustomerKey;
     const latestReminder = useMemo(

@@ -162,8 +162,8 @@ interface AppDataContextType {
     addPurchaseInvoiceUpload: (upload: Omit<PurchaseInvoiceUpload, 'id' | 'capturedAt'>) => string;
     removePurchaseInvoiceUpload: (uploadId: string) => void;
     paymentVouchers: PaymentVoucher[];
-    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => PaymentVoucher | null;
-    deletePaymentVoucher: (id: string) => boolean;
+    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => Promise<PaymentVoucher | null>;
+    deletePaymentVoucher: (id: string) => Promise<boolean>;
     auditLogs: AuditLog[];
     restoreFromAuditSnapshot: (entry: AuditLog) => Promise<{ ok: boolean; error?: string }>;
     dailyCloses: DailyClose[];
@@ -1001,17 +1001,17 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return true;
     }, [purchases, inventory, inventoryLogs, runCommand, addToast]);
 
-    const addPaymentVoucher = useCallback((voucher: Omit<PaymentVoucher, 'id'>): PaymentVoucher | null => {
+    const addPaymentVoucher = useCallback(async (voucher: Omit<PaymentVoucher, 'id'>): Promise<PaymentVoucher | null> => {
         if (!isAdmin) {
             addToast('Only administrators can record payment vouchers.', 'error');
             return null;
         }
         if (!assertPeriodOpen(voucher.date, voucher.firmId, 'record payment voucher')) return null;
-        const newVoucher: PaymentVoucher = { ...voucher, id: `VCH${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
-        setPaymentVouchers(prev => [newVoucher, ...prev]);
+        const result = await runWorkflow<{ voucher: PaymentVoucher }>('record-payment-voucher', { voucher });
+        if (!result.ok) return null;
         addToast(voucher.type === 'Receipt' ? 'Payment received!' : 'Payment made!', 'success');
-        return newVoucher;
-    }, [isAdmin, assertPeriodOpen, setPaymentVouchers, addToast]);
+        return result.voucher;
+    }, [isAdmin, assertPeriodOpen, runWorkflow, addToast]);
 
     const createWarrantyClaim = useCallback<AppDataContextType['createWarrantyClaim']>(async input => {
         const result = await runWorkflow<{ claim: WarrantyClaim }>('create-warranty-claim', input);
@@ -1058,7 +1058,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
         return result;
     }, [runWorkflow, addToast]);
 
-    const deletePaymentVoucher = useCallback((id: string): boolean => {
+    const deletePaymentVoucher = useCallback(async (id: string): Promise<boolean> => {
         const voucher = paymentVouchers.find(v => v.id === id);
         if (!voucher) {
             addToast('Voucher not found.', 'error');
@@ -1069,38 +1069,26 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             return false;
         }
         if (!assertPeriodOpen(voucher.date, voucher.firmId, 'delete payment voucher')) return false;
-        const role: UserRole = userRole || 'staff';
-        setPaymentVouchers(prev => prev.filter(v => v.id !== id));
-        addAuditLog({
-            action: 'DELETE',
-            entityType: 'PaymentVoucher',
-            entityId: voucher.id,
-            userRole: role,
-            details: `Deleted ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
-            snapshot: JSON.stringify(voucher),
-        });
+        const result = await runWorkflow<{ deletedId: string; voucher: PaymentVoucher; auditId?: number }>('delete-payment-voucher', { voucherId: id });
+        if (!result.ok) return false;
+        const serverAuditId = result.auditId;
         addToast(`${voucher.type} voucher for ${voucher.partyName} deleted.`, 'warning', {
             durationMs: UNDO_TOAST_DURATION_MS,
-            action: {
-                label: 'Undo',
-                onClick: () => {
-                    setPaymentVouchers(prev => {
-                        if (prev.some(v => v.id === voucher.id)) return prev;
-                        return [voucher, ...prev];
-                    });
-                    addAuditLog({
-                        action: 'RESTORE',
-                        entityType: 'PaymentVoucher',
-                        entityId: voucher.id,
-                        userRole: role,
-                        details: `Undid deletion of ${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
-                    });
-                    addToast(`${voucher.type} voucher restored.`, 'success');
+            ...(serverAuditId ? {
+                action: {
+                    label: 'Undo',
+                    onClick: () => {
+                        void runWorkflow<{ label: string }>('restore-snapshot', { auditId: serverAuditId }).then(restored => {
+                            if (restored.ok) {
+                                addToast(`${voucher.type} voucher restored.`, 'success');
+                            }
+                        });
+                    },
                 },
-            },
+            } : {}),
         });
         return true;
-    }, [assertPeriodOpen, paymentVouchers, userRole, setPaymentVouchers, addAuditLog, addToast]);
+    }, [assertPeriodOpen, paymentVouchers, runWorkflow, addToast]);
 
     const saveDailyClose = useCallback(async (close: Omit<DailyClose, 'id' | 'closedAt'>): Promise<DailyClose | null> => {
         try {

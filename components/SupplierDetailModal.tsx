@@ -5,12 +5,14 @@ import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { api } from '../utils/api.ts';
 import {
     computeSupplierStatement,
     computeSupplierSummary,
     getFinancialYearRange,
 } from '../utils/partyLedger.ts';
+import { computePurchaseRemainingBalance, getAllocatedAmountForBill } from '../utils/voucherAllocations.ts';
 
 const StatCard: React.FC<{ label: string; value: string; color?: string }> = ({
     label,
@@ -28,9 +30,11 @@ export const SupplierDetailModal: React.FC<{
     purchases: Purchase[];
     paymentVouchers: PaymentVoucher[];
     onClose: () => void;
-}> = ({ supplier, purchases, paymentVouchers, onClose }) => {
+    onMakePayment?: (supplier: Supplier, suggestedAmount?: number) => void;
+}> = ({ supplier, purchases, paymentVouchers, onClose, onMakePayment }) => {
     const { defaultFirm, config } = useConfig();
     const { addToast } = useToast();
+    const { userRole } = useAuth();
     const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
 
     const [activeTab, setActiveTab] = useState<'purchases' | 'statement' | 'payments'>('purchases');
@@ -151,7 +155,9 @@ export const SupplierDetailModal: React.FC<{
                             supplierPurchases.map(p => {
                                 const firm = config.firms.find(f => f.id === p.firmId);
                                 const sym = firm?.financials.currencySymbol || currencySymbol;
-                                const due = Math.max(0, p.totalAmount - p.paidAmount);
+                                const allocated = getAllocatedAmountForBill('Purchase', p.id, paymentVouchers);
+                                const totalPaid = Math.round((p.paidAmount + allocated) * 100) / 100;
+                                const due = computePurchaseRemainingBalance(p, paymentVouchers);
                                 return (
                                     <div key={p.id} className="p-3 bg-bg-tertiary rounded-lg flex justify-between items-center gap-4">
                                         <div className="min-w-0">
@@ -184,7 +190,7 @@ export const SupplierDetailModal: React.FC<{
                                                 {sym}{p.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                                             </p>
                                             <p className="text-xs text-text-muted">
-                                                Paid: {sym}{p.paidAmount.toLocaleString('en-IN')}
+                                                Paid: {sym}{totalPaid.toLocaleString('en-IN')}
                                                 {due > 0 && <span className="text-red-500 ml-1">(Due: {sym}{due.toLocaleString('en-IN')})</span>}
                                             </p>
                                         </div>
@@ -353,14 +359,27 @@ export const SupplierDetailModal: React.FC<{
                             <EmptyState
                                 icon={<IconWallet />}
                                 title="No Payment Vouchers"
-                                message="Standalone supplier payment vouchers recorded in Banking will appear here."
+                                message="Record a supplier payment to settle open purchase bills or log an advance."
+                                action={onMakePayment && userRole === 'admin' ? {
+                                    label: 'Make Payment',
+                                    onClick: () => onMakePayment(supplier, summary.totalPayable > 0 ? Math.round(summary.totalPayable * 100) / 100 : undefined),
+                                } : undefined}
                             />
                         )}
                     </div>
                 )}
             </div>
 
-            <ModalFooter>
+            <ModalFooter className="flex-wrap">
+                {onMakePayment && userRole === 'admin' && (
+                    <button
+                        type="button"
+                        onClick={() => onMakePayment(supplier, summary.totalPayable > 0 ? Math.round(summary.totalPayable * 100) / 100 : undefined)}
+                        className="btn-danger flex items-center gap-1.5"
+                    >
+                        <IconWallet className="h-4 w-4" /> Make Payment
+                    </button>
+                )}
                 {supplier.phone && (
                     <a href={`tel:${supplier.phone}`} className="btn-secondary flex items-center gap-1.5">
                         <IconTruck className="h-4 w-4" /> Call Supplier

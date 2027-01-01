@@ -16,10 +16,12 @@ import type {
     StandbyLoanerAssignment,
     Transaction,
     UserRole,
+    VoucherAllocation,
     WarrantyClaim,
     WarrantyLog,
 } from '../../types.js';
 import { ServiceJobStatus } from '../../types.js';
+import { roundPaise } from '../../indianGST.js';
 import {
     parseAuditSnapshot,
     validateExpenseRestore,
@@ -52,9 +54,17 @@ import { sharedInventoryFirmId } from '../../utils/sharedInventory.js';
 import {
     formatStandbyLabel,
     getAvailableStandbyBatteries,
+    isStandbyDepositVoucher,
     isStandbySerialDuplicate,
 } from '../../utils/standbyPool.js';
 import { isQuotationStatus } from '../../utils/transactionStatus.js';
+import {
+    computePurchaseRemainingBalance,
+    computeSaleRemainingBalance,
+    derivePurchasePaymentStatus,
+    deriveSaleStatus,
+    formatVoucherAllocationSummary,
+} from '../../utils/voucherAllocations.js';
 import {
     applyCounterSwapTransition,
     applyProRataSaleCompletion,
@@ -118,6 +128,16 @@ class Books {
 
     set<K extends CollectionKey>(key: K, next: Collections[K][]): void {
         assertPeriodOpen(this.db, key, this.get(key), next);
+        this.db.setData(key, next);
+        this.touched.add(key);
+    }
+
+    /**
+     * Updates derived settlement statuses (`Transaction.status` / `Purchase.paymentStatus`)
+     * caused by an open-period payment voucher without blocking settlement of
+     * historical credit bills from closed prior periods.
+     */
+    setSettlementStatuses<K extends 'transactions' | 'purchases'>(key: K, next: Collections[K][]): void {
         this.db.setData(key, next);
         this.touched.add(key);
     }
@@ -278,7 +298,16 @@ function restoreSnapshot(books: Books, input: Input) {
             const voucher = parsed.data as unknown as PaymentVoucher;
             const vouchers = books.get('paymentVouchers');
             assertRestorable(validatePaymentVoucherRestore(voucher, vouchers));
-            books.set('paymentVouchers', [voucher, ...vouchers]);
+            const { affectedSaleIds, affectedPurchaseIds } = validateVoucherAllocations(
+                voucher,
+                voucher.allocations,
+                books.get('transactions'),
+                books.get('purchases'),
+                vouchers,
+            );
+            const nextVouchers = [voucher, ...vouchers];
+            books.set('paymentVouchers', nextVouchers);
+            reconcileAllocatedBillStatuses(books, affectedSaleIds, affectedPurchaseIds, nextVouchers);
             label = `${voucher.type} voucher for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`;
             break;
         }
@@ -791,6 +820,265 @@ function reconcileOemCredit(books: Books, input: Input) {
     return { claim: updated, voucher };
 }
 
+const VALID_VOUCHER_TYPES = new Set<PaymentVoucher['type']>(['Receipt', 'Payment', 'Contra']);
+const VALID_PAYMENT_METHODS = new Set<PaymentVoucher['method']>(['Cash', 'Card', 'UPI', 'Bank Transfer', 'Cheque']);
+const VALID_ALLOCATION_TYPES = new Set<VoucherAllocation['type']>(['Against Bill', 'Advance', 'On Account']);
+
+function validateVoucherAllocations(
+    voucher: Pick<PaymentVoucher, 'type' | 'amount'>,
+    rawAllocations: unknown,
+    transactions: readonly Transaction[],
+    purchases: readonly Purchase[],
+    existingVouchers: readonly PaymentVoucher[],
+    excludeVoucherId?: string,
+): {
+    allocations?: VoucherAllocation[];
+    affectedSaleIds: Set<string>;
+    affectedPurchaseIds: Set<string>;
+} {
+    const affectedSaleIds = new Set<string>();
+    const affectedPurchaseIds = new Set<string>();
+
+    if (rawAllocations === undefined || rawAllocations === null) {
+        return { allocations: undefined, affectedSaleIds, affectedPurchaseIds };
+    }
+    if (!Array.isArray(rawAllocations)) {
+        fail('Voucher allocations must be an array.');
+    }
+    if (rawAllocations.length === 0) {
+        return { allocations: undefined, affectedSaleIds, affectedPurchaseIds };
+    }
+
+    const normalized: VoucherAllocation[] = [];
+    const claimedByBill = new Map<string, number>();
+    let totalAllocated = 0;
+
+    for (const item of rawAllocations) {
+        const alloc = record<Record<string, unknown>>(item, 'Invalid voucher allocation entry.');
+        const allocType = text(alloc.type) as VoucherAllocation['type'];
+        if (!VALID_ALLOCATION_TYPES.has(allocType)) {
+            fail(`Invalid allocation type "${String(alloc.type)}".`);
+        }
+        const amount = roundPaise(Number(alloc.amount));
+        if (!Number.isFinite(amount) || amount <= 0) {
+            fail('Allocation amount must be greater than zero.');
+        }
+        totalAllocated = roundPaise(totalAllocated + amount);
+
+        if (allocType === 'Against Bill') {
+            if (voucher.type === 'Contra') {
+                fail('Contra vouchers cannot be allocated against bills.');
+            }
+            const expectedBillType: 'Sale' | 'Purchase' = voucher.type === 'Receipt' ? 'Sale' : 'Purchase';
+            const rawBillType = text(alloc.billType);
+            if (rawBillType && rawBillType !== expectedBillType) {
+                fail(`${voucher.type} vouchers can only be allocated against ${expectedBillType} bills.`);
+            }
+            const billId = text(alloc.billId);
+            if (!billId) {
+                fail('Bill ID is required for Against Bill allocations.');
+            }
+
+            if (expectedBillType === 'Sale') {
+                const tx = transactions.find(t => t.id === billId);
+                if (!tx) fail(`Invoice "${billId}" not found.`, 'not_found');
+                if ((tx.status !== 'Paid' && tx.status !== 'Due') || tx.type === 'Return') {
+                    fail(`Invoice ${tx.invoiceNumber || tx.id} cannot be settled with a receipt.`);
+                }
+                const remaining = computeSaleRemainingBalance(tx, existingVouchers, excludeVoucherId);
+                const billKey = `Sale:${tx.id}`;
+                const nextClaimed = roundPaise((claimedByBill.get(billKey) ?? 0) + amount);
+                if (nextClaimed > remaining + 0.005) {
+                    fail(
+                        `Allocation of ₹${nextClaimed.toFixed(2)} exceeds remaining balance of ₹${remaining.toFixed(2)} on invoice ${tx.invoiceNumber || tx.id}.`
+                    );
+                }
+                claimedByBill.set(billKey, nextClaimed);
+                affectedSaleIds.add(tx.id);
+                normalized.push({
+                    type: 'Against Bill',
+                    billType: 'Sale',
+                    billId: tx.id,
+                    billNumber: text(alloc.billNumber) || tx.invoiceNumber || tx.id,
+                    amount,
+                });
+            } else {
+                const purchase = purchases.find(p => p.id === billId);
+                if (!purchase) fail(`Purchase bill "${billId}" not found.`, 'not_found');
+                const remaining = computePurchaseRemainingBalance(purchase, existingVouchers, excludeVoucherId);
+                const billKey = `Purchase:${purchase.id}`;
+                const nextClaimed = roundPaise((claimedByBill.get(billKey) ?? 0) + amount);
+                if (nextClaimed > remaining + 0.005) {
+                    fail(
+                        `Allocation of ₹${nextClaimed.toFixed(2)} exceeds remaining balance of ₹${remaining.toFixed(2)} on purchase ${purchase.supplierInvoiceNumber || purchase.id}.`
+                    );
+                }
+                claimedByBill.set(billKey, nextClaimed);
+                affectedPurchaseIds.add(purchase.id);
+                normalized.push({
+                    type: 'Against Bill',
+                    billType: 'Purchase',
+                    billId: purchase.id,
+                    billNumber: text(alloc.billNumber) || purchase.supplierInvoiceNumber || purchase.id,
+                    amount,
+                });
+            }
+        } else {
+            normalized.push({
+                type: allocType,
+                amount,
+            });
+        }
+    }
+
+    if (totalAllocated > roundPaise(voucher.amount) + 0.005) {
+        fail(
+            `Total allocated amount (₹${totalAllocated.toFixed(2)}) cannot exceed voucher amount (₹${roundPaise(voucher.amount).toFixed(2)}).`
+        );
+    }
+
+    return { allocations: normalized, affectedSaleIds, affectedPurchaseIds };
+}
+
+function reconcileAllocatedBillStatuses(
+    books: Books,
+    affectedSaleIds: ReadonlySet<string>,
+    affectedPurchaseIds: ReadonlySet<string>,
+    nextVouchers: readonly PaymentVoucher[],
+): void {
+    if (affectedSaleIds.size > 0) {
+        const currentTransactions = books.get('transactions');
+        let txChanged = false;
+        const nextTransactions = currentTransactions.map(tx => {
+            if (!affectedSaleIds.has(tx.id)) return tx;
+            const nextStatus = deriveSaleStatus(tx, nextVouchers);
+            if (nextStatus === tx.status) return tx;
+            txChanged = true;
+            return { ...tx, status: nextStatus };
+        });
+        if (txChanged) {
+            books.setSettlementStatuses('transactions', nextTransactions);
+        }
+    }
+
+    if (affectedPurchaseIds.size > 0) {
+        const currentPurchases = books.get('purchases');
+        let purchaseChanged = false;
+        const nextPurchases = currentPurchases.map(p => {
+            if (!affectedPurchaseIds.has(p.id)) return p;
+            const nextStatus = derivePurchasePaymentStatus(p, nextVouchers);
+            if (nextStatus === p.paymentStatus) return p;
+            purchaseChanged = true;
+            return { ...p, paymentStatus: nextStatus };
+        });
+        if (purchaseChanged) {
+            books.setSettlementStatuses('purchases', nextPurchases);
+        }
+    }
+}
+
+function recordPaymentVoucher(books: Books, input: Input) {
+    const raw = record<Record<string, unknown>>(input.voucher ?? input, 'Voucher payload is required.');
+    const type = text(raw.type) as PaymentVoucher['type'];
+    if (!VALID_VOUCHER_TYPES.has(type)) {
+        fail('Voucher type must be Receipt, Payment, or Contra.');
+    }
+    const amount = roundPaise(Number(raw.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+        fail('Voucher amount must be greater than zero.');
+    }
+    const date = text(raw.date);
+    if (!date) fail('Voucher date is required.');
+    const method = (text(raw.method) || 'Cash') as PaymentVoucher['method'];
+    if (!VALID_PAYMENT_METHODS.has(method)) {
+        fail(`Unsupported payment method "${String(raw.method)}".`);
+    }
+    const partyName = text(raw.partyName);
+    if (!partyName && type !== 'Contra') {
+        fail('Party name is required.');
+    }
+
+    const existingVouchers = books.get('paymentVouchers');
+    const transactions = books.get('transactions');
+    const purchases = books.get('purchases');
+
+    const { allocations, affectedSaleIds, affectedPurchaseIds } = validateVoucherAllocations(
+        { type, amount },
+        raw.allocations,
+        transactions,
+        purchases,
+        existingVouchers,
+    );
+
+    const partyTypeRaw = text(raw.partyType);
+    const partyType: PaymentVoucher['partyType'] =
+        partyTypeRaw === 'Customer' || partyTypeRaw === 'Supplier'
+            ? partyTypeRaw
+            : undefined;
+
+    const voucher: PaymentVoucher = {
+        id: newVoucherId(),
+        date,
+        type,
+        firmId: text(raw.firmId) || books.defaultFirmId(),
+        ...(partyType ? { partyType } : {}),
+        ...(text(raw.partyId) ? { partyId: text(raw.partyId) } : {}),
+        partyName: partyName || 'Internal Transfer',
+        amount,
+        method,
+        ...(text(raw.referenceNumber) ? { referenceNumber: text(raw.referenceNumber) } : {}),
+        ...(text(raw.notes) ? { notes: text(raw.notes) } : {}),
+        ...(allocations ? { allocations } : {}),
+    };
+
+    const nextVouchers = [voucher, ...existingVouchers];
+    books.set('paymentVouchers', nextVouchers);
+    reconcileAllocatedBillStatuses(books, affectedSaleIds, affectedPurchaseIds, nextVouchers);
+
+    const allocSummary = allocations ? ` [${formatVoucherAllocationSummary(voucher)}]` : '';
+    books.audit({
+        action: 'CREATE',
+        entityType: 'PaymentVoucher',
+        entityId: voucher.id,
+        details: `Recorded ${voucher.type} voucher ${voucher.id} for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)} via ${voucher.method}${allocSummary}`,
+    });
+
+    return { voucher };
+}
+
+function deletePaymentVoucher(books: Books, input: Input) {
+    const voucherId = text(input.voucherId ?? input.id);
+    if (!voucherId) fail('Voucher ID is required.');
+    const existingVouchers = books.get('paymentVouchers');
+    const voucher = existingVouchers.find(v => v.id === voucherId);
+    if (!voucher) fail('Payment voucher not found.', 'not_found');
+    if (isStandbyDepositVoucher(voucher)) {
+        fail('Standby deposit vouchers are managed from the service job and cannot be deleted here.');
+    }
+
+    const nextVouchers = existingVouchers.filter(v => v.id !== voucherId);
+    books.set('paymentVouchers', nextVouchers);
+
+    const affectedSaleIds = new Set<string>();
+    const affectedPurchaseIds = new Set<string>();
+    for (const alloc of voucher.allocations ?? []) {
+        if (alloc.type !== 'Against Bill' || !alloc.billId) continue;
+        if (alloc.billType === 'Sale') affectedSaleIds.add(alloc.billId);
+        else if (alloc.billType === 'Purchase') affectedPurchaseIds.add(alloc.billId);
+    }
+    reconcileAllocatedBillStatuses(books, affectedSaleIds, affectedPurchaseIds, nextVouchers);
+
+    books.audit({
+        action: 'DELETE',
+        entityType: 'PaymentVoucher',
+        entityId: voucher.id,
+        details: `Deleted ${voucher.type} voucher ${voucher.id} for ${voucher.partyName} of ₹${voucher.amount.toFixed(2)}`,
+        snapshot: JSON.stringify(voucher),
+    });
+
+    return { deletedId: voucher.id, voucher };
+}
+
 function logReminder(books: Books, input: Input) {
     const customerId = text(input.customerId);
     if (!customerId) fail('Customer is required.');
@@ -827,6 +1115,8 @@ const WORKFLOWS = new Map<string, Workflow>(Object.entries({
     'complete-pro-rata-sale': { run: completeProRataSale },
     'reconcile-oem-stock': { run: reconcileOemStock, admin: true },
     'reconcile-oem-credit': { run: reconcileOemCredit, admin: true },
+    'record-payment-voucher': { run: recordPaymentVoucher, admin: true },
+    'delete-payment-voucher': { run: deletePaymentVoucher, admin: true },
     'log-reminder': { run: logReminder },
 } satisfies Record<string, Workflow>));
 

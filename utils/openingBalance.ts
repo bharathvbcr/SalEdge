@@ -1,4 +1,5 @@
 import { PaymentVoucher } from '../types.js';
+import { getVoucherUnallocatedAmount } from './voucherAllocations.js';
 
 export function todayIso(): string {
     return new Date().toISOString().split('T')[0];
@@ -28,6 +29,9 @@ export function outstandingOpening(
     const settles = partyType === 'Customer' ? 'Receipt' : 'Payment';
     const settled = vouchers
         .filter(v => v.partyType === partyType && v.partyId === party.id && v.type !== 'Contra')
-        .reduce((sum, v) => sum + (v.type === settles ? v.amount : -v.amount), 0);
+        .reduce((sum, v) => {
+            const effectiveAmount = v.type === settles ? getVoucherUnallocatedAmount(v) : v.amount;
+            return sum + (v.type === settles ? effectiveAmount : -effectiveAmount);
+        }, 0);
     return Math.max(0, Math.min(opening, Math.round((opening - settled) * 100) / 100));
 }

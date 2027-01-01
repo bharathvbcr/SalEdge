@@ -389,6 +389,17 @@ export interface StockTakeAdjustment {
     stockAtCount?: number;
 }
 
+export type VoucherAllocationType = 'Against Bill' | 'Advance' | 'On Account';
+
+export interface VoucherAllocation {
+    type: VoucherAllocationType;
+    billType?: 'Sale' | 'Purchase';
+    billId?: string;
+    /** Optional invoice/bill reference snapshot for receipts and exports. */
+    billNumber?: string;
+    amount: number;
+}
+
 export interface PaymentVoucher {
     id: string;
     date: string;
@@ -405,6 +416,8 @@ export interface PaymentVoucher {
     /** 'StandbyDepositApplied' releases a held deposit into an invoice payment of the same method, so cash nets to zero. */
     voucherCategory?: 'General' | 'StandbyDeposit' | 'StandbyDepositRefund' | 'StandbyDepositApplied';
     appliedToTransactionId?: string; // Invoice settled by a 'StandbyDepositApplied' voucher
+    /** Bill-wise settlement breakdown (Against Bill, Advance, or On Account). Legacy vouchers omit this and act as On Account. */
+    allocations?: VoucherAllocation[];
 }
 
 export type WarrantyLogClaimStatus = 'None' | 'Active' | 'Replaced' | 'Voided';
@@ -982,6 +995,7 @@ export type WhatsAppTemplateKey =
     | 'invoice'
     | 'quotation'
     | 'paymentReminder'
+    | 'paymentReceipt'
     | 'ledgerStatement'
     | 'serviceReceipt';
 
@@ -990,6 +1004,7 @@ export interface WhatsAppTemplatesConfig {
     invoice: string;
     quotation: string;
     paymentReminder: string;
+    paymentReceipt: string;
     ledgerStatement: string;
     serviceReceipt: string;
 }

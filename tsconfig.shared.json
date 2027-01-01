@@ -48,6 +48,7 @@
     "utils/serviceJobGuards.ts",
     "utils/periodLocks.ts",
     "utils/saleDraft.ts",
-    "utils/auditRestore.ts"
+    "utils/auditRestore.ts",
+    "utils/voucherAllocations.ts"
   ]
 }

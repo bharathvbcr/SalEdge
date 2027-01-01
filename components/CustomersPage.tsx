@@ -16,7 +16,7 @@ import { isStandbyDepositVoucher } from '../utils/standbyPool.ts';
 import { shouldCountServiceJobInCustomerSpend } from '../utils/serviceDelivery.ts';
 import { IconCustomers, IconClock, IconPlus } from './icons.tsx';
 import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
-import { requestOpenMigrationWizard, requestSaleCustomerPrefill } from '../utils/pageActions.ts';
+import { requestOpenMigrationWizard, requestOpenVoucherForm, requestSaleCustomerPrefill } from '../utils/pageActions.ts';
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import {
     buildCustomerKey,
@@ -502,10 +502,10 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
     const overdueMetaByCustomer = useMemo(() => {
         const map = new Map<string, CustomerOverdueMeta>();
         for (const c of customers) {
-            map.set(c.id, computeCustomerOverdueMeta(c, transactions));
+            map.set(c.id, computeCustomerOverdueMeta(c, transactions, Date.now(), paymentVouchers));
         }
         return map;
-    }, [customers, transactions]);
+    }, [customers, transactions, paymentVouchers]);
 
     const latestReminderByCustomer = useMemo(() => {
         const map = new Map<string, ReminderLog>();
@@ -599,6 +599,17 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
         requestOpenSale();
         setSelectedCustomerId(null);
         onNavigate?.('Sales');
+    };
+
+    const handleReceivePayment = (customer: Customer) => {
+        requestOpenVoucherForm('Receipt', {
+            partyType: 'Customer',
+            partyId: customer.id,
+            partyName: customer.name,
+            amount: customer.totalDue > 0 ? Math.round(customer.totalDue * 100) / 100 : undefined,
+        });
+        setSelectedCustomerId(null);
+        onNavigate?.('Banking');
     };
 
     const currency = defaultFirm?.financials.currencySymbol || '₹';
@@ -773,6 +784,7 @@ export const CustomersPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     )}
                     onClose={() => setSelectedCustomerId(null)}
                     onStartSale={onNavigate ? handleStartSale : undefined}
+                    onReceivePayment={onNavigate ? handleReceivePayment : undefined}
                 />
             )}
 

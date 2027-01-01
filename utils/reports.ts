@@ -3,7 +3,8 @@ import { legacyCustomerKey } from './customerMigration.js';
 import { outstandingOpening } from './openingBalance.js';
 import { roundPaise } from '../indianGST.js';
 import { resolveTransactionTaxLines } from './gstBackfill.js';
-import { isExcludedFromTotals, isFinalizedSaleTransaction } from './transactionStatus.js';
+import { computeTransactionBalanceDue, isExcludedFromTotals, isFinalizedSaleTransaction } from './transactionStatus.js';
+import { computePurchaseRemainingBalance } from './voucherAllocations.js';
 
 export type AgingBucket = {
     count: number;
@@ -50,8 +51,7 @@ export function computeReceivablesAging(
         .forEach(t => {
             const dueDate = t.paymentDueDate ? new Date(t.paymentDueDate) : new Date(t.date);
             const daysPast = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
-            const paidAmount = t.payments.reduce((sum, p) => sum + p.amount, 0);
-            const dueAmount = t.total - paidAmount;
+            const dueAmount = computeTransactionBalanceDue(t, paymentVouchers);
             if (dueAmount <= 0) return;
 
             const bucket = getAgingBucket(daysPast);
@@ -114,7 +114,7 @@ export function computePayablesAging(
     purchases
         .filter(p => p.paymentStatus === 'Due' || p.paymentStatus === 'Partial')
         .forEach(p => {
-            const dueAmount = p.totalAmount - p.paidAmount;
+            const dueAmount = computePurchaseRemainingBalance(p, paymentVouchers);
             if (dueAmount <= 0) return;
 
             const dueDate = p.paymentDueDate ? new Date(p.paymentDueDate) : new Date(p.date);
