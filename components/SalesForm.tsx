@@ -451,7 +451,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     useEffect(() => {
         if (pricingMode !== 'final-drives' || !finalPriceLocked || finalPriceOverride === null) return;
-        const { baseBeforeDisc } = computeBaseBeforeOverallDiscount(cart, additionalCharges, pointsToRedeem, pointsRedemptionValue);
+        const { baseBeforeDisc } = computeBaseBeforeOverallDiscount(cart, additionalCharges, pointsToRedeem, pointsRedemptionValue, isReturnMode);
         const derived = deriveOverallDiscountFromFinal(baseBeforeDisc, finalPriceOverride, isReturnMode);
         setOverallDiscount(prev => prev.type === 'fixed' && prev.value === derived.value ? prev : derived);
     }, [cart, additionalCharges, pointsToRedeem, pointsRedemptionValue, finalPriceLocked, finalPriceOverride, pricingMode, isReturnMode]);
@@ -517,7 +517,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     };
 
     const handleFinalPriceChange = (value: number) => {
-        const { baseBeforeDisc } = computeBaseBeforeOverallDiscount(cart, additionalCharges, pointsToRedeem, pointsRedemptionValue);
+        const { baseBeforeDisc } = computeBaseBeforeOverallDiscount(cart, additionalCharges, pointsToRedeem, pointsRedemptionValue, isReturnMode);
         setFinalPriceOverride(value);
         setFinalPriceLocked(true);
         setPricingMode('final-drives');

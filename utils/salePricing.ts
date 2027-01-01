@@ -257,6 +257,29 @@ export type GstRateBucketItem = Pick<CartItem, 'price' | 'quantity' | 'hsnCode' 
 };
 
 /**
+ * Compute the signed line-level discount amount for a cart item.
+ * Percentage discounts naturally inherit the sign of `itemGross`.
+ * Fixed discounts are stored as positive per-unit values even in return mode
+ * (where `item.price` is negated), so their sign is flipped when `isReturnMode`
+ * is true or `itemGross < 0` to match `computeOverallDiscountAmount`.
+ */
+export function computeItemDiscountAmount(
+    itemGross: number,
+    quantity: number,
+    discount?: { type: 'percentage' | 'fixed'; value: number },
+    isReturnMode = false,
+): number {
+    if (!discount || !discount.value || quantity === 0) return 0;
+    if (discount.type === 'percentage') {
+        return itemGross * (discount.value / 100);
+    }
+    const isNegativeLine = isReturnMode || itemGross < 0;
+    return isNegativeLine
+        ? -Math.abs(discount.value) * quantity
+        : discount.value * quantity;
+}
+
+/**
  * Group cart lines by their effective GST rate. Line rates come from the
  * item's HSN code when stamped (per-line statutory rates differ: lead-acid
  * 28%, lithium 18%, solar 12%…); anything unstamped falls back to the firm
@@ -267,6 +290,7 @@ export function buildGstRateBuckets(
     additionalChargesAmount: number,
     fallbackGstRate: number,
     chargeGstRate: number = fallbackGstRate,
+    isReturnMode = false,
 ): { rate: number; net: number }[] {
     const buckets = new Map<number, number>();
 
@@ -277,10 +301,7 @@ export function buildGstRateBuckets(
 
     cart.forEach(item => {
         const itemGross = item.price * item.quantity;
-        const discount = item.discount ?? { type: 'fixed' as const, value: 0 };
-        const itemDiscount = discount.type === 'percentage'
-            ? itemGross * (discount.value / 100)
-            : discount.value * item.quantity;
+        const itemDiscount = computeItemDiscountAmount(itemGross, item.quantity, item.discount, isReturnMode);
         const itemNet = itemGross - itemDiscount;
 
         const rate = item.gstRate ?? getGstRateForHsn(item.hsnCode) ?? fallbackGstRate;
@@ -480,6 +501,7 @@ export function computeBaseBeforeOverallDiscount(
     additionalCharges: { amount: number },
     pointsToRedeem: number,
     pointsRedemptionValue: number,
+    isReturnMode = false,
 ): { baseBeforeDisc: number; itemsTotal: number; buybackTotal: number; totalItemDiscount: number; subtotal: number; totalCost: number; pointsDiscountValue: number } {
     let runningRegularItemsGross = 0;
     let runningBuybackTotal = 0;
@@ -492,12 +514,7 @@ export function computeBaseBeforeOverallDiscount(
             runningBuybackTotal += itemGross;
         } else {
             runningRegularItemsGross += itemGross;
-            let itemDiscountAmount = 0;
-            if (item.discount.type === 'percentage') {
-                itemDiscountAmount = itemGross * (item.discount.value / 100);
-            } else {
-                itemDiscountAmount = item.discount.value * item.quantity;
-            }
+            const itemDiscountAmount = computeItemDiscountAmount(itemGross, item.quantity, item.discount, isReturnMode);
             runningItemDiscount += itemDiscountAmount;
             if (item.purchasePrice !== undefined) runningTotalCost += item.purchasePrice * item.quantity;
         }
@@ -564,7 +581,7 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
         clubBuybackWithDiscount, isInterstate = false,
     } = params;
 
-    const base = computeBaseBeforeOverallDiscount(cart, additionalCharges, pointsToRedeem, pointsRedemptionValue);
+    const base = computeBaseBeforeOverallDiscount(cart, additionalCharges, pointsToRedeem, pointsRedemptionValue, isReturnMode);
     const { baseBeforeDisc, itemsTotal, buybackTotal, totalItemDiscount, subtotal, totalCost, pointsDiscountValue } = base;
 
     let overallDiscountAmount: number;
@@ -589,7 +606,7 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
     // Mixed-rate-aware GST extraction (see buildGstRateBuckets).
     const chargeAmount = Number(additionalCharges.amount) || 0;
     const chargeRate = additionalCharges.gstRate ?? getGstRateForHsn(additionalCharges.hsnCode) ?? gstRate;
-    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate, chargeRate);
+    const buckets = buildGstRateBuckets(cart, chargeAmount, gstRate, chargeRate, isReturnMode);
     const { taxAmount, taxableAmount, perRateTax } = extractGstFromFinalMulti(total, gstRate, taxRegime, buckets);
 
     // Reconciled component split stored on the transaction so GSTR exports
@@ -599,9 +616,7 @@ export function computeSaleTotals(params: ComputeSaleTotalsParams): SaleTotals {
     // Paise-reconciled per-line tax breakdowns (aligned 1:1 with cart + optional charge).
     const allocationInputs: LineAllocationInput[] = cart.map(item => {
         const itemGross = item.price * item.quantity;
-        const itemDiscount = item.discount.type === 'percentage'
-            ? itemGross * (item.discount.value / 100)
-            : item.discount.value * item.quantity;
+        const itemDiscount = computeItemDiscountAmount(itemGross, item.quantity, item.discount, isReturnMode);
         const rawNet = itemGross - itemDiscount;
         const rate = item.gstRate ?? getGstRateForHsn(item.hsnCode) ?? gstRate;
         return { rawNet, rate, hsnCode: item.hsnCode };
