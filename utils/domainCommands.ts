@@ -917,6 +917,7 @@ export function isStockAffectingPurchaseChange(original: Purchase, updated: Purc
     return (
         original.status !== updated.status ||
         original.date !== updated.date ||
+        original.supplierId !== updated.supplierId ||
         !purchaseItemsEqual(original.items, updated.items)
     );
 }

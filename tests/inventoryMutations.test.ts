@@ -8,6 +8,7 @@ import {
     applyPurchaseStockToInventory,
     applyPurchasesBatchToInventory,
 } from '../utils/inventoryMutations.ts';
+import { validateBatterySerials } from '../utils/serialNumbers.ts';
 
 function inv(partial: Partial<InventoryItem>): InventoryItem {
     return {
@@ -384,5 +385,54 @@ describe('inventoryMutations: sold-out batches and credit-note edits', () => {
         assert.ok(plan.ok);
         assert.equal(plan.inventory[0].stock, 1);
         assert.equal(plan.logs[0].change, -2);
+    });
+});
+
+describe('serialNumbers: validateBatterySerials excludeSerials', () => {
+    const liveInventory: InventoryItem[] = [
+        inv({ id: 'INV-OWNED-1', serialNumber: 'SN-OWN-1', stock: 1 }),
+        inv({ id: 'INV-OWNED-2', serialNumber: 'SN-OWN-2', stock: 1 }),
+        inv({ id: 'INV-OTHER', serialNumber: 'SN-OTHER', stock: 1 }),
+    ];
+
+    it('allows unchanged owned serials with case-insensitive and trimmed matching', () => {
+        const error = validateBatterySerials(
+            ['sn-own-1', '  SN-OWN-2  '],
+            2,
+            liveInventory,
+            undefined,
+            { excludeSerials: [' SN-OWN-1 ', 'sn-own-2'] },
+        );
+        assert.equal(error, null);
+    });
+
+    it('still rejects duplicate serials inside the same entry even when excluded', () => {
+        const error = validateBatterySerials(
+            ['SN-OWN-1', 'sn-own-1'],
+            2,
+            liveInventory,
+            undefined,
+            { excludeSerials: ['SN-OWN-1'] },
+        );
+        assert.ok(error);
+        assert.match(error, /Duplicate serial/i);
+    });
+
+    it('still rejects collisions with other live stock not in excludeSerials', () => {
+        const error = validateBatterySerials(
+            ['SN-OWN-1', 'SN-OTHER'],
+            2,
+            liveInventory,
+            undefined,
+            { excludeSerials: ['SN-OWN-1', 'SN-OWN-2'] },
+        );
+        assert.ok(error);
+        assert.match(error, /already in stock/i);
+    });
+
+    it('rejects live serials when excludeSerials is not provided', () => {
+        const error = validateBatterySerials(['SN-OWN-1'], 1, liveInventory);
+        assert.ok(error);
+        assert.match(error, /already in stock/i);
     });
 });

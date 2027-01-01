@@ -51,7 +51,7 @@ export function validateBatterySerials(
     quantity: number,
     inventory: InventoryItem[],
     firmId?: string,
-    options?: { requireAll?: boolean },
+    options?: { requireAll?: boolean; excludeSerials?: Iterable<string> },
 ): string | null {
     const requireAll = options?.requireAll ?? true;
     const cleaned = serials.map(normalizeSerial);
@@ -70,7 +70,16 @@ export function validateBatterySerials(
         return `Duplicate serial number${dupesInList.length === 1 ? '' : 's'} in this entry: ${dupesInList.join(', ')}`;
     }
 
+    const excludedLower = new Set<string>();
+    if (options?.excludeSerials) {
+        for (const s of options.excludeSerials) {
+            const key = normalizeSerial(s).toLowerCase();
+            if (key) excludedLower.add(key);
+        }
+    }
+
     for (const serial of provided) {
+        if (excludedLower.has(serial.toLowerCase())) continue;
         if (isSerialInInventory(serial, inventory, firmId)) {
             return `Serial "${serial}" is already in stock.`;
         }

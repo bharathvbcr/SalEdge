@@ -36,7 +36,7 @@ import {
 } from '../utils/purchaseOcr.ts';
 import { CONFIDENCE_LABELS, CONFIDENCE_STYLES, productDraftFromExtractionRow } from '../utils/purchaseOcrHelpers.ts';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
-import { serialsForQuantity, validateBatterySerials, fillSerialsFromPool } from '../utils/serialNumbers.ts';
+import { normalizeSerial, serialsForQuantity, validateBatterySerials, fillSerialsFromPool } from '../utils/serialNumbers.ts';
 import { extractStateCode, resolvePurchaseSupply } from '../utils/gstCompliance.ts';
 import {
     clearPurchaseDraft,
@@ -367,6 +367,18 @@ const PurchaseFormModal: React.FC<{
         setStagedOcrRows([]);
     };
 
+    const ownedPurchaseSerials = useMemo(() => {
+        if (existingPurchase?.status !== 'Received') return undefined;
+        const owned = new Set<string>();
+        for (const item of existingPurchase.items) {
+            for (const serial of item.serialNumbers ?? []) {
+                const normalized = normalizeSerial(serial).toLowerCase();
+                if (normalized) owned.add(normalized);
+            }
+        }
+        return owned;
+    }, [existingPurchase]);
+
     const committedSerialsLower = useMemo(() => {
         return new Set(
             items
@@ -381,7 +393,9 @@ const PurchaseFormModal: React.FC<{
         if (!check.ok) return check.reason ?? 'Row is not ready to add.';
 
         if (purchaseStatus === 'Received') {
-            const serialError = validateBatterySerials(row.serialNumbers, row.quantity, inventory);
+            const serialError = validateBatterySerials(row.serialNumbers, row.quantity, inventory, undefined, {
+                excludeSerials: ownedPurchaseSerials,
+            });
             if (serialError) return `Row #${row.extractionIndex + 1}: ${serialError}`;
             for (const serial of row.serialNumbers.map(s => s.trim()).filter(Boolean)) {
                 if (usedSerialsLower.has(serial.toLowerCase())) {
@@ -534,7 +548,9 @@ const PurchaseFormModal: React.FC<{
 
     const validatePurchaseItemSerials = (item: PurchaseItem, _firmId: string, existingInventory = inventory): string | null => {
         if (purchaseStatus !== 'Received') return null;
-        return validateBatterySerials(item.serialNumbers ?? [], item.quantity, existingInventory);
+        return validateBatterySerials(item.serialNumbers ?? [], item.quantity, existingInventory, undefined, {
+            excludeSerials: ownedPurchaseSerials,
+        });
     };
 
     const handleAddItem = () => {
@@ -560,7 +576,9 @@ const PurchaseFormModal: React.FC<{
             serialSlots = filled;
             if (consumed.length > 0) setMobileSerialPool(remaining);
 
-            const serialError = validateBatterySerials(serialSlots, quantity, inventory);
+            const serialError = validateBatterySerials(serialSlots, quantity, inventory, undefined, {
+                excludeSerials: ownedPurchaseSerials,
+            });
             if (serialError) {
                 addToast(serialError, 'warning');
                 return;
