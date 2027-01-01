@@ -7,6 +7,7 @@ import { useSuggestionList } from '../../hooks/useSuggestionList.ts';
 import { FormField, FormInput, FormSelect, FormTextarea } from '../FormField.tsx';
 import { normalizeCustomerPhone } from '../../utils/customerMigration.ts';
 import { optionalGstinSchema } from '../../utils/formSchemas.ts';
+import { hasDistinctShippingAddress } from '../../utils/invoiceTemplate.ts';
 
 export interface InlineNewCustomerDraft {
     name: string;
@@ -54,6 +55,14 @@ interface SalesFormCustomerSectionProps {
     isInterstate?: boolean;
     billingAddress: string;
     setBillingAddress: (v: string) => void;
+    shippingAddress: string;
+    setShippingAddress: (v: string) => void;
+    transporterName: string;
+    setTransporterName: (v: string) => void;
+    lrNumber: string;
+    setLrNumber: (v: string) => void;
+    dispatchVehicleNumber: string;
+    setDispatchVehicleNumber: (v: string) => void;
     selectedCustomerData: CustomerData | null;
     creditLimitWarning: string | null;
     currencySymbol: string;
@@ -70,10 +79,27 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     saleCategory, setSaleCategory, saleCategories, categoryLabels,
     vehicleNumber, setVehicleNumber, vehicleModel, setVehicleModel,
     customerGst, setCustomerGst, placeOfSupply, setPlaceOfSupply, isInterstate = false,
-    billingAddress, setBillingAddress, selectedCustomerData, creditLimitWarning,
+    billingAddress, setBillingAddress,
+    shippingAddress, setShippingAddress,
+    transporterName, setTransporterName,
+    lrNumber, setLrNumber,
+    dispatchVehicleNumber, setDispatchVehicleNumber,
+    selectedCustomerData, creditLimitWarning,
     currencySymbol, isReturnMode, onWalkInPreset, compact = false,
 }) => {
-    const [showAdvanced, setShowAdvanced] = useState(Boolean(customerGst.trim() || billingAddress || customerGstError || isInterstate));
+    const [showAdvanced, setShowAdvanced] = useState(Boolean(
+        customerGst.trim() ||
+        billingAddress ||
+        shippingAddress.trim() ||
+        transporterName.trim() ||
+        lrNumber.trim() ||
+        dispatchVehicleNumber.trim() ||
+        customerGstError ||
+        isInterstate
+    ));
+    const [sameAsBilling, setSameAsBilling] = useState(
+        () => !hasDistinctShippingAddress(billingAddress, shippingAddress)
+    );
     const saleDateRef = useRef<HTMLInputElement>(null);
     const customerSearchRef = useRef<HTMLInputElement>(null);
     const customerGstRef = useRef<HTMLInputElement>(null);
@@ -92,10 +118,23 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
     );
 
     useEffect(() => {
-        if (customerGst.trim() || isInterstate) {
+        if (
+            customerGst.trim() ||
+            isInterstate ||
+            shippingAddress.trim() ||
+            transporterName.trim() ||
+            lrNumber.trim() ||
+            dispatchVehicleNumber.trim()
+        ) {
             setShowAdvanced(true);
         }
-    }, [customerGst, isInterstate]);
+    }, [customerGst, isInterstate, shippingAddress, transporterName, lrNumber, dispatchVehicleNumber]);
+
+    useEffect(() => {
+        if (hasDistinctShippingAddress(billingAddress, shippingAddress)) {
+            setSameAsBilling(false);
+        }
+    }, [billingAddress, shippingAddress]);
 
     useEffect(() => {
         if (customerGstError || focusField === 'customerGst') {
@@ -423,6 +462,65 @@ export const SalesFormCustomerSection: React.FC<SalesFormCustomerSectionProps> =
                         <FormField label="Billing Address">
                             <FormTextarea placeholder="Enter billing address..." value={billingAddress} onChange={e => setBillingAddress(e.target.value)} className="h-24 resize-none" rows={3} disabled={isReturnMode} />
                         </FormField>
+                        <label className="flex items-center gap-2 text-xs font-medium text-text-secondary cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={sameAsBilling}
+                                onChange={e => {
+                                    const checked = e.target.checked;
+                                    setSameAsBilling(checked);
+                                    if (checked) setShippingAddress('');
+                                }}
+                                disabled={isReturnMode}
+                                className="rounded border-border-color text-brand-red focus:ring-brand-red"
+                            />
+                            Same as billing address
+                        </label>
+                        {!sameAsBilling && (
+                            <FormField label="Shipping Address">
+                                <FormTextarea
+                                    placeholder="Enter delivery / consignee address..."
+                                    value={shippingAddress}
+                                    onChange={e => setShippingAddress(e.target.value)}
+                                    className="h-20 resize-none"
+                                    rows={2}
+                                    disabled={isReturnMode}
+                                />
+                            </FormField>
+                        )}
+                        <div className="pt-1 border-t border-border-color/60 space-y-2">
+                            <p className="text-[11px] font-semibold text-text-muted uppercase tracking-wide">Transport &amp; Dispatch (Optional)</p>
+                            <FormField label="Transporter Name">
+                                <FormInput
+                                    type="text"
+                                    placeholder="e.g. VRL Logistics"
+                                    value={transporterName}
+                                    onChange={e => setTransporterName(e.target.value)}
+                                    disabled={isReturnMode}
+                                />
+                            </FormField>
+                            <div className="grid grid-cols-2 gap-2">
+                                <FormField label="LR / GR Number">
+                                    <FormInput
+                                        type="text"
+                                        placeholder="e.g. LR-2026-0412"
+                                        value={lrNumber}
+                                        onChange={e => setLrNumber(e.target.value)}
+                                        disabled={isReturnMode}
+                                    />
+                                </FormField>
+                                <FormField label="Dispatch Vehicle No.">
+                                    <FormInput
+                                        type="text"
+                                        placeholder="e.g. MH 12 AB 9876"
+                                        value={dispatchVehicleNumber}
+                                        onChange={e => setDispatchVehicleNumber(e.target.value.toUpperCase())}
+                                        className="uppercase"
+                                        disabled={isReturnMode}
+                                    />
+                                </FormField>
+                            </div>
+                        </div>
                     </div>
                 ) : (
                     <div className="flex items-end">

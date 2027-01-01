@@ -196,6 +196,10 @@ export interface Transaction {
     customerPhone?: string;
     customerGst?: string; // New: For B2B
     billingAddress?: string; // New: For Invoice
+    shippingAddress?: string; // Separate Ship-To / consignee address for B2B
+    transporterName?: string; // Optional transporter / courier name
+    lrNumber?: string; // Optional LR / GR / docket number
+    dispatchVehicleNumber?: string; // Optional dispatch truck/vehicle number (separate from warranty vehicleNumber)
     vehicleNumber?: string; // New: Critical for Warranty
     vehicleModel?: string; // New: Separate Model field
     saleCategory?: string; // e.g. 2-Wheeler, Truck, Inverter, Generator
@@ -311,6 +315,10 @@ export interface HeldBill {
     customerPhone: string;
     customerGst: string;
     billingAddress: string;
+    shippingAddress?: string;
+    transporterName?: string;
+    lrNumber?: string;
+    dispatchVehicleNumber?: string;
     vehicleNumber: string;
     vehicleModel: string;
     saleCategory: string;
@@ -721,12 +729,18 @@ export interface InvoiceBankDetails {
     branchName: string;
 }
 
+export type InvoiceCopyType = 'original' | 'duplicate' | 'triplicate' | 'all';
+export type SingleInvoiceCopyType = Exclude<InvoiceCopyType, 'all'>;
+
 export interface InvoiceFieldVisibility {
     showLogo: boolean;
     showHsnSac: boolean;
     showItemDiscount: boolean;
     showSerialNumbers: boolean;
     showVehicleDetails: boolean;
+    showShippingDetails: boolean;
+    showTransportDetails: boolean;
+    showCopyLabel: boolean;
     showUpiQr: boolean;
     showBankDetails: boolean;
     showSignature: boolean;

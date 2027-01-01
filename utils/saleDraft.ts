@@ -15,6 +15,10 @@ export interface SaleDraft {
     customerPhone: string;
     customerGst: string;
     billingAddress: string;
+    shippingAddress?: string;
+    transporterName?: string;
+    lrNumber?: string;
+    dispatchVehicleNumber?: string;
     vehicleNumber: string;
     vehicleModel: string;
     saleCategory: string;

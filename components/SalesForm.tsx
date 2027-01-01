@@ -126,6 +126,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             customerGst: '',
             placeOfSupply: '',
             billingAddress: '',
+            shippingAddress: '',
+            transporterName: '',
+            lrNumber: '',
+            dispatchVehicleNumber: '',
             vehicleNumber: '',
             vehicleModel: '',
             saleCategory: '',
@@ -141,6 +145,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const customerGst = watch('customerGst');
     const placeOfSupply = watch('placeOfSupply');
     const billingAddress = watch('billingAddress');
+    const shippingAddress = watch('shippingAddress') ?? '';
+    const transporterName = watch('transporterName') ?? '';
+    const lrNumber = watch('lrNumber') ?? '';
+    const dispatchVehicleNumber = watch('dispatchVehicleNumber') ?? '';
     const vehicleNumber = watch('vehicleNumber');
     const vehicleModel = watch('vehicleModel');
     const saleCategory = watch('saleCategory');
@@ -162,6 +170,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const setCustomerGst = useCallback((v: string) => updateField('customerGst', v), [updateField]);
     const setPlaceOfSupply = useCallback((v: string) => updateField('placeOfSupply', v), [updateField]);
     const setBillingAddress = useCallback((v: string) => updateField('billingAddress', v), [updateField]);
+    const setShippingAddress = useCallback((v: string) => updateField('shippingAddress', v), [updateField]);
+    const setTransporterName = useCallback((v: string) => updateField('transporterName', v), [updateField]);
+    const setLrNumber = useCallback((v: string) => updateField('lrNumber', v), [updateField]);
+    const setDispatchVehicleNumber = useCallback((v: string) => updateField('dispatchVehicleNumber', v), [updateField]);
     const setVehicleNumber = useCallback((v: string) => updateField('vehicleNumber', v), [updateField]);
     const setVehicleModel = useCallback((v: string) => updateField('vehicleModel', v), [updateField]);
     const setSaleCategory = useCallback((v: string) => updateField('saleCategory', v), [updateField]);
@@ -239,6 +251,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             });
             setPlaceOfSupply(hydratedGst.placeOfSupply || '');
             setBillingAddress(sourceTransaction.billingAddress || '');
+            setShippingAddress(sourceTransaction.shippingAddress || '');
+            setTransporterName(sourceTransaction.transporterName || '');
+            setLrNumber(sourceTransaction.lrNumber || '');
+            setDispatchVehicleNumber(sourceTransaction.dispatchVehicleNumber || '');
             setVehicleNumber(sourceTransaction.vehicleNumber || '');
             setVehicleModel(sourceTransaction.vehicleModel || '');
             setSaleCategory(sourceTransaction.saleCategory || '');
@@ -299,6 +315,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             setCustomerSearchQuery(heldBillToResume.customerName || heldBillToResume.customerPhone);
             setCustomerGst(heldBillToResume.customerGst);
             setBillingAddress(heldBillToResume.billingAddress);
+            setShippingAddress(heldBillToResume.shippingAddress || '');
+            setTransporterName(heldBillToResume.transporterName || '');
+            setLrNumber(heldBillToResume.lrNumber || '');
+            setDispatchVehicleNumber(heldBillToResume.dispatchVehicleNumber || '');
             setVehicleNumber(heldBillToResume.vehicleNumber);
             setVehicleModel(heldBillToResume.vehicleModel);
             setSaleCategory(heldBillToResume.saleCategory);
@@ -602,6 +622,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         setCustomerGst('');
         setPlaceOfSupply('');
         setBillingAddress('');
+        setShippingAddress('');
         setVehicleNumber('');
         setVehicleModel('');
         return true;
@@ -855,6 +876,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             customerPhone,
             customerGst,
             billingAddress,
+            shippingAddress,
+            transporterName,
+            lrNumber,
+            dispatchVehicleNumber,
             vehicleNumber,
             vehicleModel,
             saleCategory,
@@ -1117,7 +1142,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 saleCategory,
             })),
             customerName: customerName.trim(), customerPhone: customerPhone.trim(), customerGst: customerGst.trim().toUpperCase(),
-            billingAddress, vehicleNumber, vehicleModel,
+            billingAddress,
+            shippingAddress: shippingAddress.trim() && shippingAddress.trim().replace(/\s+/g, ' ').toLowerCase() !== billingAddress.trim().replace(/\s+/g, ' ').toLowerCase()
+                ? shippingAddress.trim()
+                : undefined,
+            transporterName: transporterName.trim() || undefined,
+            lrNumber: lrNumber.trim() || undefined,
+            dispatchVehicleNumber: dispatchVehicleNumber.trim().toUpperCase() || undefined,
+            vehicleNumber, vehicleModel,
             saleCategory: saleCategory || undefined,
             additionalCharges: {
                 ...additionalCharges,
@@ -1299,6 +1331,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             placeOfSupply={placeOfSupply} setPlaceOfSupply={setPlaceOfSupply}
             isInterstate={interstateSale}
             billingAddress={billingAddress} setBillingAddress={setBillingAddress}
+            shippingAddress={shippingAddress} setShippingAddress={setShippingAddress}
+            transporterName={transporterName} setTransporterName={setTransporterName}
+            lrNumber={lrNumber} setLrNumber={setLrNumber}
+            dispatchVehicleNumber={dispatchVehicleNumber} setDispatchVehicleNumber={setDispatchVehicleNumber}
             selectedCustomerData={selectedCustomerData} creditLimitWarning={creditLimitWarning}
             currencySymbol={currencySymbol} isReturnMode={isReturnMode}
             onWalkInPreset={handleWalkInPreset} compact={compact}

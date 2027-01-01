@@ -1,15 +1,19 @@
 import { jsPDF } from 'jspdf';
-import { Firm, InvoicePaperSize, InvoiceTemplateConfig } from '../types.ts';
+import { Firm, InvoicePaperSize, InvoiceTemplateConfig, SingleInvoiceCopyType } from '../types.ts';
 import {
     buildInvoiceUpiLink,
     formatCancellationNote,
     formatPdfCurrency,
     hasBankDetails,
+    hasDistinctShippingAddress,
+    hasTransportDetails,
+    INVOICE_COPY_LABELS,
     InvoiceDocumentData,
     PAPER_SIZE_META,
     resolveEffectiveTheme,
     resolveInvoiceTemplate,
     sanitizePdfText,
+    supportsGstCopyLabels,
 } from './invoiceTemplate.ts';
 import { generateUpiQrDataUrl } from './upiQr.ts';
 
@@ -60,20 +64,21 @@ function safeAddImage(
 export interface GenerateInvoicePdfOptions {
     paperSize?: InvoicePaperSize;
     qrDataUrl?: string | null;
+    copyTypes?: SingleInvoiceCopyType[];
 }
 
 /**
- * Programmatically builds a crisp vector jsPDF document for A4, A5, 80mm, or 58mm paper
- * with selectable text, automatic page breaks, repeated table headers, and safe INR formatting.
+ * Draws one copy of an invoice/receipt into an existing jsPDF instance.
  */
-function drawInvoicePdf(
+function drawSingleCopyIntoPdf(
+    pdf: jsPDF,
     doc: InvoiceDocumentData,
     firm: Firm,
-    templateInput?: Partial<InvoiceTemplateConfig>,
-    options: GenerateInvoicePdfOptions = {}
-): jsPDF {
-    const template = resolveInvoiceTemplate(templateInput ?? firm.invoiceTemplate);
-    const paperSize = options.paperSize ?? template.paperSize;
+    template: InvoiceTemplateConfig,
+    options: { paperSize: InvoicePaperSize; qrDataUrl?: string | null },
+    isFirstCopy: boolean
+): void {
+    const paperSize = options.paperSize;
     const effectiveTheme = resolveEffectiveTheme(template.theme, paperSize);
     const meta = PAPER_SIZE_META[paperSize];
     const fields = template.fields;
@@ -86,12 +91,10 @@ function drawInvoicePdf(
     const contentWidth = pageWidth - margin * 2;
     const bottomMargin = meta.isThermal ? 4 : 12;
 
-    const pdf = new jsPDF({
-        orientation: 'p',
-        unit: 'mm',
-        format: [pageWidth, pageHeight],
-        compress: true,
-    });
+    if (!isFirstCopy) {
+        pdf.addPage([pageWidth, pageHeight], 'p');
+    }
+    const copyStartPage = pdf.getNumberOfPages();
 
     const cur = (amount: number) => formatPdfCurrency(amount, currency);
     const txt = (value: string) => sanitizePdfText(value);
@@ -104,6 +107,9 @@ function drawInvoicePdf(
     const showVehicleBlock = fields.showVehicleDetails && Boolean(
         doc.vehicleNumber || doc.vehicleModel || doc.saleCategory || doc.vehicleSummary
     );
+    const showShippingBlock = fields.showShippingDetails && hasDistinctShippingAddress(doc.billingAddress, doc.shippingAddress);
+    const showTransportBlock = fields.showTransportDetails && hasTransportDetails(doc);
+    const showCopyBadge = fields.showCopyLabel && supportsGstCopyLabels(doc, paperSize) && Boolean(doc.copyLabel);
 
     let y = margin;
 
@@ -378,7 +384,7 @@ function drawInvoicePdf(
 
         y += 1;
         addCenteredLines('Thank you for your business!', baseFont, true);
-        return pdf;
+        return;
     }
 
     // ── SHEET LAYOUT (A4 / A5 — Classic GST & Compact Modern) ──
@@ -444,6 +450,20 @@ function drawInvoicePdf(
     }
 
     // Right Header Block
+    if (showCopyBadge && doc.copyLabel) {
+        const copyText = txt(doc.copyLabel.toUpperCase());
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(isA5 ? 6.5 : 7.5);
+        const copyBadgeW = pdf.getTextWidth(copyText) + 5;
+        const copyBadgeH = isA5 ? 4.4 : 5;
+        pdf.setDrawColor(107, 114, 128);
+        pdf.setLineWidth(0.25);
+        pdf.roundedRect(rightColX - copyBadgeW, rightY, copyBadgeW, copyBadgeH, 0.8, 0.8, 'S');
+        pdf.setTextColor(55, 65, 81);
+        pdf.text(copyText, rightColX - copyBadgeW / 2, rightY + (isA5 ? 3.1 : 3.5), { align: 'center' });
+        rightY += copyBadgeH + 2;
+    }
+
     if (isCompactModern) {
         const badgeText = txt(doc.documentTitle.toUpperCase());
         pdf.setFont('helvetica', 'bold');
@@ -492,11 +512,10 @@ function drawInvoicePdf(
     pdf.line(margin, y, margin + contentWidth, y);
     y += 5;
 
-    // Billed To & Vehicle Details
+    // Billed To, Shipped To, Transport & Dispatch, and Vehicle Details
     const partyColW = contentWidth * 0.48;
     const partyRightX = margin + contentWidth * 0.52;
     let billedY = y;
-    let vehicleY = y;
 
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(smallFont - 0.5);
@@ -534,42 +553,122 @@ function drawInvoicePdf(
         billedY += lineH;
     }
 
-    if (showVehicleBlock) {
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(smallFont - 0.5);
-        pdf.setTextColor(120, 128, 140);
-        pdf.text('VEHICLE DETAILS', partyRightX, vehicleY);
-        vehicleY += lineH;
+    type SecondaryBlockDrawer = (colX: number, startY: number) => number;
+    const secondaryBlocks: SecondaryBlockDrawer[] = [];
 
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(smallFont);
-        pdf.setTextColor(55, 65, 81);
-        if (doc.saleCategory) {
-            pdf.text(txt(doc.saleCategory.toUpperCase()), partyRightX, vehicleY);
-            vehicleY += lineH - 0.3;
-        }
-        if (doc.vehicleSummary) {
-            const vLines = pdf.splitTextToSize(txt(doc.vehicleSummary), partyColW);
-            for (const ln of vLines) {
-                pdf.text(ln, partyRightX, vehicleY);
-                vehicleY += lineH - 0.3;
-            }
-        }
-        if (doc.vehicleNumber) {
+    if (showShippingBlock && doc.shippingAddress) {
+        secondaryBlocks.push((colX, startY) => {
+            let cy = startY;
             pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(smallFont - 0.5);
+            pdf.setTextColor(120, 128, 140);
+            pdf.text('SHIPPED TO', colX, cy);
+            cy += lineH;
+
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(isA5 ? 9.5 : 11);
             pdf.setTextColor(17, 24, 39);
-            pdf.text(txt(doc.vehicleNumber), partyRightX, vehicleY);
-            vehicleY += lineH - 0.3;
-        }
-        if (doc.vehicleModel) {
+            const sNameLines = pdf.splitTextToSize(txt(doc.customerName), partyColW);
+            for (const ln of sNameLines) {
+                pdf.text(ln, colX, cy);
+                cy += lineH;
+            }
+
             pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(smallFont);
             pdf.setTextColor(75, 85, 99);
-            pdf.text(txt(doc.vehicleModel), partyRightX, vehicleY);
-            vehicleY += lineH - 0.3;
-        }
+            const sLines = pdf.splitTextToSize(txt(doc.shippingAddress!), partyColW);
+            for (const ln of sLines) {
+                pdf.text(ln, colX, cy);
+                cy += lineH - 0.3;
+            }
+            return cy;
+        });
     }
 
-    y = Math.max(billedY, vehicleY) + 4;
+    if (showTransportBlock) {
+        secondaryBlocks.push((colX, startY) => {
+            let cy = startY;
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(smallFont - 0.5);
+            pdf.setTextColor(120, 128, 140);
+            pdf.text('TRANSPORT & DISPATCH', colX, cy);
+            cy += lineH;
+
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(smallFont);
+            pdf.setTextColor(55, 65, 81);
+            if (doc.transporterName) {
+                const tLines = pdf.splitTextToSize(txt(`Transporter: ${doc.transporterName}`), partyColW);
+                for (const ln of tLines) {
+                    pdf.text(ln, colX, cy);
+                    cy += lineH - 0.3;
+                }
+            }
+            if (doc.lrNumber) {
+                const lrLines = pdf.splitTextToSize(txt(`LR / GR No.: ${doc.lrNumber}`), partyColW);
+                for (const ln of lrLines) {
+                    pdf.text(ln, colX, cy);
+                    cy += lineH - 0.3;
+                }
+            }
+            if (doc.dispatchVehicleNumber) {
+                pdf.setFont('helvetica', 'bold');
+                pdf.setTextColor(17, 24, 39);
+                pdf.text(txt(`Dispatch Vehicle: ${doc.dispatchVehicleNumber}`), colX, cy);
+                cy += lineH - 0.3;
+            }
+            return cy;
+        });
+    }
+
+    if (showVehicleBlock) {
+        secondaryBlocks.push((colX, startY) => {
+            let cy = startY;
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(smallFont - 0.5);
+            pdf.setTextColor(120, 128, 140);
+            pdf.text('VEHICLE DETAILS', colX, cy);
+            cy += lineH;
+
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(smallFont);
+            pdf.setTextColor(55, 65, 81);
+            if (doc.saleCategory) {
+                pdf.text(txt(doc.saleCategory.toUpperCase()), colX, cy);
+                cy += lineH - 0.3;
+            }
+            if (doc.vehicleSummary) {
+                const vLines = pdf.splitTextToSize(txt(doc.vehicleSummary), partyColW);
+                for (const ln of vLines) {
+                    pdf.text(ln, colX, cy);
+                    cy += lineH - 0.3;
+                }
+            }
+            if (doc.vehicleNumber) {
+                pdf.setFont('helvetica', 'bold');
+                pdf.setTextColor(17, 24, 39);
+                pdf.text(txt(doc.vehicleNumber), colX, cy);
+                cy += lineH - 0.3;
+            }
+            if (doc.vehicleModel) {
+                pdf.setFont('helvetica', 'normal');
+                pdf.setTextColor(75, 85, 99);
+                pdf.text(txt(doc.vehicleModel), colX, cy);
+                cy += lineH - 0.3;
+            }
+            return cy;
+        });
+    }
+
+    const row1RightY = secondaryBlocks[0] ? secondaryBlocks[0](partyRightX, y) : y;
+    y = Math.max(billedY, row1RightY) + 4;
+
+    if (secondaryBlocks.length > 1) {
+        const row2LeftY = secondaryBlocks[1](margin, y);
+        const row2RightY = secondaryBlocks[2] ? secondaryBlocks[2](partyRightX, y) : y;
+        y = Math.max(row2LeftY, row2RightY) + 4;
+    }
 
     // ── Dynamic Table Columns ──
     interface ColDef {
@@ -983,23 +1082,63 @@ function drawInvoicePdf(
     pdf.setTextColor(31, 41, 55);
     pdf.text('Thank you for your business!', pageWidth / 2, y + 2, { align: 'center' });
 
-    // Page Numbers on Sheet PDFs
-    const totalPages = pdf.getNumberOfPages();
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    // Page Numbers on Sheet PDFs (per copy)
+    const copyEndPage = pdf.getNumberOfPages();
+    const copyPageCount = copyEndPage - copyStartPage + 1;
+    for (let pageNum = copyStartPage; pageNum <= copyEndPage; pageNum++) {
         pdf.setPage(pageNum);
         pdf.setFont('helvetica', 'normal');
         pdf.setFontSize(7);
         pdf.setTextColor(140, 145, 155);
-        pdf.text(`Page ${pageNum} of ${totalPages}`, pageWidth - margin, pageHeight - 5, { align: 'right' });
+        pdf.text(`Page ${pageNum - copyStartPage + 1} of ${copyPageCount}`, pageWidth - margin, pageHeight - 5, { align: 'right' });
     }
-
-    return pdf;
 }
 
-/** Draws the bill, then stamps every page when it has been cancelled. */
-export function generateInvoicePdf(...args: Parameters<typeof drawInvoicePdf>): jsPDF {
-    const pdf = drawInvoicePdf(...args);
-    const { cancellation } = args[0];
+/**
+ * Programmatically builds a crisp vector jsPDF document for A4, A5, 80mm, or 58mm paper
+ * with selectable text, automatic page breaks, repeated table headers, optional multi-copy
+ * CGST Rule 48 output, and safe INR formatting. Stamps every page when cancelled.
+ */
+export function generateInvoicePdf(
+    doc: InvoiceDocumentData,
+    firm: Firm,
+    templateInput?: Partial<InvoiceTemplateConfig>,
+    options: GenerateInvoicePdfOptions = {}
+): jsPDF {
+    const template = resolveInvoiceTemplate(templateInput ?? firm.invoiceTemplate);
+    const paperSize = options.paperSize ?? template.paperSize;
+    const meta = PAPER_SIZE_META[paperSize];
+    const pageWidth = meta.widthMm;
+    const pageHeight = meta.heightMm ?? 297;
+
+    const pdf = new jsPDF({
+        orientation: 'p',
+        unit: 'mm',
+        format: [pageWidth, pageHeight],
+        compress: true,
+    });
+
+    const eligibleForCopyLabels = supportsGstCopyLabels(doc, paperSize);
+    const copyDocs: InvoiceDocumentData[] =
+        options.copyTypes && options.copyTypes.length > 0 && eligibleForCopyLabels
+            ? options.copyTypes.map(ct => ({
+                  ...doc,
+                  copyLabel: INVOICE_COPY_LABELS[ct],
+              }))
+            : [doc];
+
+    copyDocs.forEach((copyDoc, index) => {
+        drawSingleCopyIntoPdf(
+            pdf,
+            copyDoc,
+            firm,
+            template,
+            { paperSize, qrDataUrl: options.qrDataUrl },
+            index === 0
+        );
+    });
+
+    const { cancellation } = doc;
     if (!cancellation) return pdf;
     const note = sanitizePdfText(formatCancellationNote(cancellation));
     for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
@@ -1033,7 +1172,7 @@ export async function createInvoicePdfFile(
     doc: InvoiceDocumentData,
     firm: Firm,
     templateInput?: Partial<InvoiceTemplateConfig>,
-    options: { paperSize?: InvoicePaperSize; filename?: string } = {}
+    options: { paperSize?: InvoicePaperSize; filename?: string; copyTypes?: SingleInvoiceCopyType[] } = {}
 ): Promise<InvoicePdfFile> {
     const template = resolveInvoiceTemplate(templateInput ?? firm.invoiceTemplate);
     let qrDataUrl: string | null = null;
@@ -1045,6 +1184,7 @@ export async function createInvoicePdfFile(
     const pdf = generateInvoicePdf(doc, firm, template, {
         paperSize: options.paperSize,
         qrDataUrl,
+        copyTypes: options.copyTypes,
     });
     const safeDocNum = doc.documentNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
     const filename = (options.filename || `invoice-${safeDocNum}.pdf`).replace(/[\\/:*?"<>|]/g, '_');
