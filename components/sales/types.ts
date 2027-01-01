@@ -45,6 +45,7 @@ export interface CustomerData {
     loyaltyPoints: number;
     tier?: string;
     creditLimit?: number;
+    defaultPaymentTermsDays?: number;
     tierDiscountPercent?: number;
 }
 

@@ -43,10 +43,12 @@ const SupplierForm: React.FC<{
             address: supplier?.address || '',
             openingBalance: supplier?.openingBalance?.toString() || '',
             openingBalanceDate: supplier?.openingBalanceDate || todayIso(),
+            defaultPaymentTermsDays: supplier?.defaultPaymentTermsDays !== undefined ? String(supplier.defaultPaymentTermsDays) : '',
         },
     });
 
     const onValid = (values: SupplierFormValues) => {
+        const trimmedTerms = (values.defaultPaymentTermsDays ?? '').trim();
         const cleaned = {
             name: values.name.trim(),
             contactPerson: values.contactPerson.trim(),
@@ -54,6 +56,7 @@ const SupplierForm: React.FC<{
             email: values.email.trim(),
             gstin: values.gstin.trim().toUpperCase(),
             address: values.address.trim(),
+            defaultPaymentTermsDays: trimmedTerms !== '' ? Number(trimmedTerms) : undefined,
             ...openingBalanceFields(values.openingBalance ?? '', values.openingBalanceDate ?? ''),
         };
         onSave(supplier ? { ...cleaned, id: supplier.id } : cleaned);
@@ -77,9 +80,14 @@ const SupplierForm: React.FC<{
                             <FormInput type="email" placeholder="Email" {...register('email')} className="form-input" />
                         </FormField>
                     </div>
-                    <FormField label="GSTIN" error={errors.gstin?.message}>
-                        <FormInput type="text" placeholder="GSTIN (Optional)" {...register('gstin')} className="form-input uppercase" maxLength={15} />
-                    </FormField>
+                    <div className="grid grid-cols-2 gap-4">
+                        <FormField label="GSTIN" error={errors.gstin?.message}>
+                            <FormInput type="text" placeholder="GSTIN (Optional)" {...register('gstin')} className="form-input uppercase" maxLength={15} />
+                        </FormField>
+                        <FormField label="Default Payment Terms (Days)" error={errors.defaultPaymentTermsDays?.message}>
+                            <FormInput type="number" min="0" step="1" placeholder="e.g. 30 (0 = due on receipt)" {...register('defaultPaymentTermsDays')} className="form-input" />
+                        </FormField>
+                    </div>
                     <div className="grid grid-cols-2 gap-4">
                         <FormField label="Opening Payable (₹)" error={errors.openingBalance?.message}>
                             <FormInput type="number" step="0.01" placeholder="0 (positive = payable)" {...register('openingBalance')} className="form-input" />

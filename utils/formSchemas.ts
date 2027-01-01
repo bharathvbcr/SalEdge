@@ -154,6 +154,7 @@ export const supplierFormSchema = z.object({
     // Negative is an advance already paid to the supplier.
     openingBalance: z.string().trim().refine(val => Number.isFinite(Number(val)), 'Enter a valid amount.').optional(),
     openingBalanceDate: z.string().optional(),
+    defaultPaymentTermsDays: nonNegativeIntStringSchema('Default payment terms').optional(),
 });
 export type SupplierFormValues = z.infer<typeof supplierFormSchema>;
 

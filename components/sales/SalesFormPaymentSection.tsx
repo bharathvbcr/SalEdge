@@ -4,10 +4,9 @@ import { Payment, CustomerData, SaleTotals, PricingMode } from './types.ts';
 import { FormField, FormInput, FormTextarea } from '../FormField.tsx';
 import { useTerminology } from '../../context/TerminologyContext.tsx';
 import { generateUpiQrDataUrl } from '../../utils/upiQr.ts';
-import { addDaysToDateKey, todayKeyLocal } from '../../utils/localDate.ts';
+import { addDaysToDateKey, DUE_DATE_PRESETS, todayKeyLocal } from '../../utils/localDate.ts';
 
 const METHODS_WITH_REF = new Set<Payment['method']>(['UPI', 'Bank Transfer', 'Cheque']);
-const DUE_DATE_PRESETS = [7, 15, 30] as const;
 
 function getRefPlaceholder(method: Payment['method']): string {
     if (method === 'Cheque') return 'Cheque No. (optional)';

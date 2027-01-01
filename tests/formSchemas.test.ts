@@ -119,6 +119,22 @@ describe('Primary record form schemas', () => {
         }
     });
 
+    it('validates supplier defaultPaymentTermsDays as optional non-negative whole days', () => {
+        const base = {
+            name: 'Exide Distributors',
+            contactPerson: 'Rajesh',
+            phone: '9876543210',
+            email: '',
+            address: '',
+            gstin: '',
+        };
+        assert.equal(supplierFormSchema.safeParse({ ...base, defaultPaymentTermsDays: '' }).success, true);
+        assert.equal(supplierFormSchema.safeParse({ ...base, defaultPaymentTermsDays: '0' }).success, true);
+        assert.equal(supplierFormSchema.safeParse({ ...base, defaultPaymentTermsDays: '30' }).success, true);
+        assert.equal(supplierFormSchema.safeParse({ ...base, defaultPaymentTermsDays: '-5' }).success, false);
+        assert.equal(supplierFormSchema.safeParse({ ...base, defaultPaymentTermsDays: '15.5' }).success, false);
+    });
+
     it('requires an invoice number only once goods are received', () => {
         const base = {
             firmId: 'firm-1', supplierId: 'sup-1', supplierInvoiceNumber: '', date: '2026-04-01',

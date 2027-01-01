@@ -12,7 +12,7 @@ import {
     reconcileTransactionWarrantyLogs,
 } from '../utils/warrantyLookup.ts';
 import { toDateKey } from '../utils/reportPeriods.ts';
-import { toDateKeyLocal, addDaysToDateKey } from '../utils/localDate.ts';
+import { toDateKeyLocal, todayKeyLocal, addDaysToDateKey, resolveDefaultDueDate, DUE_DATE_PRESETS } from '../utils/localDate.ts';
 import { formatUpiPayUri, generateUpiQrDataUrl } from '../utils/upiQr.ts';
 import { setSaleQueue, getSaleQueue, MobileSaleQueueItem } from '../utils/mobileSaleQueue.ts';
 import { Expense, PaymentVoucher, Transaction, WarrantyLog } from '../types.ts';
@@ -549,9 +549,19 @@ describe('local UPI QR helper', () => {
 
 describe('due-date preset calculation', () => {
     it('computes +7d, +15d, and +30d presets including month and year rollovers', () => {
+        assert.deepEqual([...DUE_DATE_PRESETS], [7, 15, 30]);
         assert.equal(addDaysToDateKey('2026-08-22', 7), '2026-08-29');
         assert.equal(addDaysToDateKey('2026-08-22', 15), '2026-09-06');
         assert.equal(addDaysToDateKey('2026-08-22', 30), '2026-09-21');
         assert.equal(addDaysToDateKey('2026-12-20', 15), '2027-01-04');
+    });
+
+    it('resolves default due dates across party terms, zero-day terms, fallback days, and blank base dates', () => {
+        assert.equal(resolveDefaultDueDate('2026-08-22', 30, 15), '2026-09-21');
+        assert.equal(resolveDefaultDueDate('2026-08-22', 0, 15), '2026-08-22');
+        assert.equal(resolveDefaultDueDate('2026-08-22', undefined, 15), '2026-09-06');
+        assert.equal(resolveDefaultDueDate('2026-08-22', undefined), '');
+        assert.equal(resolveDefaultDueDate('', 7), addDaysToDateKey(todayKeyLocal(), 7));
+        assert.equal(resolveDefaultDueDate('', 0), todayKeyLocal());
     });
 });

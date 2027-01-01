@@ -18,6 +18,8 @@ export function todayKeyLocal(): string {
     return toDateKeyLocal(new Date());
 }
 
+export const DUE_DATE_PRESETS = [7, 15, 30] as const;
+
 /**
  * Adds a number of calendar days to a YYYY-MM-DD local date key (falling back
  * to today if the input is empty or malformed) and returns a YYYY-MM-DD key.
@@ -29,4 +31,25 @@ export function addDaysToDateKey(baseDateKey: string, days: number): string {
         : new Date();
     base.setDate(base.getDate() + days);
     return toDateKeyLocal(base);
+}
+
+/**
+ * Resolves a default YYYY-MM-DD due date from a base invoice date key and
+ * optional party payment terms (in whole days, where 0 = due on receipt).
+ * Falls back to `fallbackDays` when party terms are not configured, or returns
+ * '' if neither is provided.
+ */
+export function resolveDefaultDueDate(
+    baseDateKey: string,
+    partyTermsDays?: number,
+    fallbackDays?: number
+): string {
+    const days =
+        typeof partyTermsDays === 'number' && Number.isFinite(partyTermsDays) && partyTermsDays >= 0
+            ? Math.floor(partyTermsDays)
+            : typeof fallbackDays === 'number' && Number.isFinite(fallbackDays) && fallbackDays >= 0
+                ? Math.floor(fallbackDays)
+                : undefined;
+    if (days === undefined) return '';
+    return addDaysToDateKey(baseDateKey || todayKeyLocal(), days);
 }

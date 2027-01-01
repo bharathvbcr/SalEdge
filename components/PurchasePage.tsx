@@ -48,6 +48,7 @@ import {
 import { QuickCreateEntityDrawer, QuickCreateEntityRequest } from './QuickCreateEntityDrawer.tsx';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { purchaseFormSchema, PurchaseFormValues } from '../utils/formSchemas.ts';
+import { addDaysToDateKey, DUE_DATE_PRESETS, resolveDefaultDueDate, todayKeyLocal } from '../utils/localDate.ts';
 
 const STAGED_STATUS_STYLES: Record<StagedOcrRowStatus, string> = {
     'Ready': 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300',
@@ -136,7 +137,10 @@ const PurchaseFormModal: React.FC<{
     const watchedFirmId = watch('firmId');
     const watchedSupplierId = watch('supplierId');
     const watchedPaymentStatus = watch('paymentStatus');
+    const watchedDate = watch('date');
+    const watchedPaymentDueDate = watch('paymentDueDate');
     const purchaseStatus = watch('status') ?? 'Received';
+    const dueDateTouchedRef = useRef(Boolean(existingPurchase || draftForm?.paymentDueDate));
     const supplierInputRef = useRef<HTMLInputElement>(null);
 
     // Search state for Supplier
@@ -474,6 +478,10 @@ const PurchaseFormModal: React.FC<{
         setValue('supplierId', supplier.id, { shouldDirty: true, shouldValidate: true });
         setSupplierSearch(supplier.name);
         setShowSupplierDropdown(false);
+        if (!isEdit && !dueDateTouchedRef.current && getValues('paymentStatus') !== 'Paid') {
+            const autoDueDate = resolveDefaultDueDate(getValues('date'), supplier.defaultPaymentTermsDays);
+            setValue('paymentDueDate', autoDueDate, { shouldDirty: Boolean(autoDueDate) });
+        }
     };
 
     const handlePlaceOfSupplyChange = (nextPlaceOfSupply: string) => {
@@ -933,7 +941,18 @@ const PurchaseFormModal: React.FC<{
                             <FormInput type="text" {...register('supplierInvoiceNumber')} />
                         </FormField>
                         <FormField label="Invoice Date" required error={errors.date?.message} labelClassName="block text-xs font-medium text-text-muted mb-1">
-                            <FormInput type="date" {...register('date')} />
+                            <FormInput
+                                type="date"
+                                {...register('date', {
+                                    onChange: e => {
+                                        if (isEdit || dueDateTouchedRef.current || getValues('paymentStatus') === 'Paid') return;
+                                        const supplier = suppliers.find(s => s.id === getValues('supplierId'));
+                                        if (supplier?.defaultPaymentTermsDays !== undefined) {
+                                            setValue('paymentDueDate', resolveDefaultDueDate(e.target.value, supplier.defaultPaymentTermsDays));
+                                        }
+                                    },
+                                })}
+                            />
                         </FormField>
                         <FormField label="Notes (optional)" labelClassName="block text-xs font-medium text-text-muted mb-1">
                             <FormInput type="text" placeholder="Optional remarks" {...register('notes')} />
@@ -1552,6 +1571,12 @@ const PurchaseFormModal: React.FC<{
                                         {...register('paymentStatus', {
                                             onChange: e => {
                                                 if (e.target.value === 'Due') setValue('paidAmount', '');
+                                                if (e.target.value !== 'Paid' && !isEdit && !dueDateTouchedRef.current && !getValues('paymentDueDate')) {
+                                                    const supplier = suppliers.find(s => s.id === getValues('supplierId'));
+                                                    if (supplier?.defaultPaymentTermsDays !== undefined) {
+                                                        setValue('paymentDueDate', resolveDefaultDueDate(getValues('date'), supplier.defaultPaymentTermsDays));
+                                                    }
+                                                }
                                             },
                                         })}
                                         className="form-input w-auto py-1"
@@ -1583,9 +1608,41 @@ const PurchaseFormModal: React.FC<{
                                     </>
                                 )}
                                 {watchedPaymentStatus !== 'Paid' && (
-                                    <FormField label="Payment Due Date:" layout="horizontal" className="justify-end" labelClassName="text-sm">
-                                        <FormInput type="date" {...register('paymentDueDate')} className="w-auto" />
-                                    </FormField>
+                                    <div>
+                                        <FormField label="Payment Due Date:" layout="horizontal" className="justify-end" labelClassName="text-sm">
+                                            <FormInput
+                                                type="date"
+                                                {...register('paymentDueDate', {
+                                                    onChange: () => { dueDateTouchedRef.current = true; },
+                                                })}
+                                                className="form-input w-auto"
+                                            />
+                                        </FormField>
+                                        <div className="flex items-center justify-end gap-1.5 mt-1.5">
+                                            <span className="text-xs text-text-muted mr-1">Quick set:</span>
+                                            {DUE_DATE_PRESETS.map(days => {
+                                                const presetDate = addDaysToDateKey(watchedDate || todayKeyLocal(), days);
+                                                const isSelected = watchedPaymentDueDate === presetDate;
+                                                return (
+                                                    <button
+                                                        key={days}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            dueDateTouchedRef.current = true;
+                                                            setValue('paymentDueDate', presetDate, { shouldDirty: true });
+                                                        }}
+                                                        className={`px-2 py-0.5 rounded text-xs font-semibold border transition-colors ${
+                                                            isSelected
+                                                                ? 'bg-brand-red/15 text-brand-red border-brand-red/40'
+                                                                : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                                                        }`}
+                                                    >
+                                                        +{days}d
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
                                 )}
                             </div>
                         </div>
