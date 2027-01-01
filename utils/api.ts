@@ -25,6 +25,7 @@ import type {
     AuditLogEntry,
     CustomerMaster,
     DailyClose,
+    ExpenseReceiptAttachment,
     HeldBill,
     InventoryItem,
     MonthlyBreakdownRow,
@@ -1261,4 +1262,54 @@ export async function aiSemanticStatus(body: {
     aiSettings: AiSettings;
 }): Promise<{ enabled: boolean; available: boolean; url: string; message: string; latencyMs?: number }> {
     return aiRequest('/api/ai/semantic-status', body);
+}
+
+// ---------------------------------------------------------------------------
+// Server-side expense receipt storage helpers
+// ---------------------------------------------------------------------------
+
+export async function uploadExpenseReceipt(payload: {
+    filename: string;
+    mimeType: string;
+    dataBase64: string;
+}): Promise<{ receipt: ExpenseReceiptAttachment }> {
+    return request<{ receipt: ExpenseReceiptAttachment }>('/api/expenses/receipts', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: UPLOAD_TIMEOUT_MS,
+    });
+}
+
+export async function fetchExpenseReceiptBlob(receiptId: string, filename?: string, download = false): Promise<Blob> {
+    const token = getToken();
+    const params = new URLSearchParams();
+    if (filename) params.set('filename', filename);
+    if (download) params.set('download', '1');
+    const qs = params.toString();
+    const headers: Record<string, string> = {
+        'X-Workspace-Id': activeWorkspaceId,
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch(`/api/expenses/receipts/${encodeURIComponent(receiptId)}${qs ? `?${qs}` : ''}`, {
+        method: 'GET',
+        credentials: 'include',
+        headers,
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+        let message = `Failed to load receipt (${res.status})`;
+        try {
+            const body = await res.json();
+            if (body.error) message = body.error;
+        } catch { /* ignore */ }
+        throw new ApiError(message, res.status);
+    }
+    return res.blob();
+}
+
+export async function deleteExpenseReceipt(receiptId: string): Promise<{ ok: boolean; deleted: boolean }> {
+    return request<{ ok: boolean; deleted: boolean }>(`/api/expenses/receipts/${encodeURIComponent(receiptId)}`, {
+        method: 'DELETE',
+    });
 }

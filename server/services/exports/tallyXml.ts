@@ -1,5 +1,6 @@
 import type { Expense, PaymentVoucher, Purchase, Supplier, Transaction } from '../../../types.js';
 import { roundPaise } from '../../../indianGST.js';
+import { getExpenseLines } from '../../../utils/expenses.js';
 import { escapeXml } from '../../../utils/exportEscaping.js';
 import {
     isCompositionFirmId,
@@ -213,23 +214,72 @@ function buildPaymentVoucherSpec(v: PaymentVoucher): TallyVoucherSpec | null {
     return voucher;
 }
 
-function buildExpenseVoucher(e: Expense): TallyVoucherSpec | null {
+function buildExpenseVoucher(e: Expense, lookup?: Gstr3bLookupContext): TallyVoucherSpec | null {
     const amount = roundPaise(e.amount);
     if (amount <= 0) return null;
 
-    const expenseLedger = `Indirect Expenses - ${e.category}`;
-    const bankOrCash = ledgerNameForMethod(e.method);
+    const isCompFirm = Boolean(e.firmId && isCompositionFirmId(e.firmId, lookup));
+    const lines = getExpenseLines(e);
 
+    // Aggregate per-category Indirect Expenses debits and eligible Input GST debits.
+    const categoryDebits = new Map<string, number>();
+    let inputCgst = 0;
+    let inputSgst = 0;
+    let inputIgst = 0;
+
+    for (const line of lines) {
+        const ledger = `Indirect Expenses - ${line.category || e.category || 'Other'}`;
+        const canClaimItc = !isCompFirm && line.itcEligible && line.taxAmount > 0;
+        if (canClaimItc) {
+            categoryDebits.set(ledger, roundPaise((categoryDebits.get(ledger) ?? 0) + line.taxableValue));
+            inputCgst = roundPaise(inputCgst + line.cgstAmount);
+            inputSgst = roundPaise(inputSgst + line.sgstAmount);
+            inputIgst = roundPaise(inputIgst + line.igstAmount);
+        } else {
+            // Composition firms, non-GST lines, and ITC-ineligible lines book full cost to the expense ledger.
+            categoryDebits.set(ledger, roundPaise((categoryDebits.get(ledger) ?? 0) + line.lineTotal));
+        }
+    }
+
+    const entries: TallyLedgerEntry[] = [];
+    let totalDebits = 0;
+    for (const [ledgerName, debitAmount] of categoryDebits.entries()) {
+        const rounded = roundPaise(debitAmount);
+        if (rounded !== 0) {
+            entries.push({ ledgerName, amount: -rounded });
+            totalDebits = roundPaise(totalDebits + rounded);
+        }
+    }
+    if (inputCgst !== 0) {
+        entries.push({ ledgerName: 'Input CGST', amount: -inputCgst });
+        totalDebits = roundPaise(totalDebits + inputCgst);
+    }
+    if (inputSgst !== 0) {
+        entries.push({ ledgerName: 'Input SGST', amount: -inputSgst });
+        totalDebits = roundPaise(totalDebits + inputSgst);
+    }
+    if (inputIgst !== 0) {
+        entries.push({ ledgerName: 'Input IGST', amount: -inputIgst });
+        totalDebits = roundPaise(totalDebits + inputIgst);
+    }
+
+    // Reconcile any rounding delta against the first expense ledger so debit === credit to the paisa.
+    const creditTotal = roundPaise(totalDebits > 0 ? totalDebits : amount);
+    if (entries.length === 0) {
+        entries.push({ ledgerName: `Indirect Expenses - ${e.category || 'Other'}`, amount: -creditTotal });
+    }
+
+    const bankOrCash = ledgerNameForMethod(e.method);
+    entries.push({ ledgerName: bankOrCash, amount: creditTotal });
+
+    const firstLedger = entries[0].ledgerName;
     const voucher: TallyVoucherSpec = {
         voucherType: 'Payment',
         date: formatTallyDate(e.date),
-        voucherNumber: e.id,
-        partyLedgerName: expenseLedger,
+        voucherNumber: e.invoiceNumber || e.id,
+        partyLedgerName: e.vendorName || firstLedger,
         narration: e.description || `Expense (${e.category})`,
-        entries: [
-            { ledgerName: expenseLedger, amount: -amount },
-            { ledgerName: bankOrCash, amount: amount },
-        ],
+        entries,
     };
 
     validateVoucherBalance(voucher);
@@ -302,7 +352,7 @@ export function buildTallyPrimeXml(input: BuildTallyXmlInput): { xml: string; vo
         if (v) vouchers.push(v);
     }
     for (const e of input.expenses) {
-        const v = buildExpenseVoucher(e);
+        const v = buildExpenseVoucher(e, input.gstLookup);
         if (v) vouchers.push(v);
     }
 

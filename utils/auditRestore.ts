@@ -173,8 +173,34 @@ export function validateExpenseRestore(
             error: `Expense ${expense.id} already exists and cannot be restored twice.`,
         };
     }
-    if (typeof expense.amount !== 'number' || typeof expense.description !== 'string') {
+    if (typeof expense.amount !== 'number' || !Number.isFinite(expense.amount) || typeof expense.description !== 'string') {
         return { ok: false, error: 'Expense snapshot is missing required fields.' };
+    }
+    if (expense.items !== undefined) {
+        if (!Array.isArray(expense.items) || expense.items.length === 0) {
+            return { ok: false, error: 'Expense snapshot has invalid line items.' };
+        }
+        for (const item of expense.items) {
+            if (
+                !item
+                || typeof item !== 'object'
+                || typeof item.category !== 'string'
+                || typeof item.taxableValue !== 'number'
+                || !Number.isFinite(item.taxableValue)
+                || typeof item.gstRate !== 'number'
+                || !Number.isFinite(item.gstRate)
+                || typeof item.lineTotal !== 'number'
+                || !Number.isFinite(item.lineTotal)
+            ) {
+                return { ok: false, error: 'Expense snapshot contains a malformed line item.' };
+            }
+        }
+    }
+    if (expense.receipt !== undefined) {
+        const r = expense.receipt;
+        if (!r || typeof r !== 'object' || typeof r.id !== 'string' || typeof r.filename !== 'string' || typeof r.mimeType !== 'string') {
+            return { ok: false, error: 'Expense snapshot contains invalid receipt metadata.' };
+        }
     }
     return { ok: true };
 }

@@ -28,6 +28,7 @@ import {
     validateTransactionRestore,
     type RestoreValidationResult,
 } from '../../utils/auditRestore.js';
+import { receiptFileExists } from './receiptStorage.js';
 import {
     DomainValidationError,
     applyAddPurchase,
@@ -266,9 +267,14 @@ function restoreSnapshot(books: Books, input: Input) {
             break;
         }
         case 'Expense': {
-            const expense = parsed.data as unknown as Expense;
+            const rawExpense = parsed.data as unknown as Expense;
             const expenses = books.get('expenses');
-            assertRestorable(validateExpenseRestore(expense, expenses));
+            assertRestorable(validateExpenseRestore(rawExpense, expenses));
+            // Clean up orphaned receipt reference if the underlying file was already deleted.
+            const expense: Expense = rawExpense.receipt?.id
+                && !receiptFileExists(books.db.dataDir, books.db.getActiveWorkspace(), rawExpense.receipt.id)
+                ? { ...rawExpense, receipt: undefined }
+                : rawExpense;
             books.set('expenses', [expense, ...expenses]
                 .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
             label = `expense "${expense.description}" of ₹${expense.amount.toFixed(2)}`;

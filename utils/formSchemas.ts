@@ -157,16 +157,55 @@ export const supplierFormSchema = z.object({
 });
 export type SupplierFormValues = z.infer<typeof supplierFormSchema>;
 
-// ── 3. Expense Form (ExpenseForm) ─────────────────────────────────────────────
+// ── 3. Expense Form (ExpenseForm & ExpenseCategoryManager) ────────────────────
 
 export const expenseFormSchema = z.object({
     date: requiredString('Date'),
-    category: z.enum(['Rent', 'Salaries', 'Utilities', 'Marketing', 'Supplies', 'Other']),
+    category: requiredString('Category'),
     description: requiredString('Description'),
     amount: positiveCurrencyStringSchema('Amount'),
     method: z.enum(['Cash', 'UPI', 'Card', 'Bank Transfer']),
 });
 export type ExpenseFormValues = z.infer<typeof expenseFormSchema>;
+
+export const expenseLineItemSchema = z.object({
+    id: z.string(),
+    categoryId: z.string().optional(),
+    category: requiredString('Category'),
+    description: requiredString('Description'),
+    hsnSac: optionalHsnCodeSchema,
+    taxableValue: positiveCurrencyStringSchema('Taxable value'),
+    gstRate: z.coerce.number().refine(
+        val => Number.isFinite(val) && val >= 0 && val <= 28,
+        'GST rate must be between 0% and 28%.'
+    ),
+    itcEligible: z.boolean(),
+});
+
+export const expenseVoucherFormSchema = z.object({
+    date: requiredString('Date'),
+    firmId: z.string().optional(),
+    method: z.enum(['Cash', 'UPI', 'Card', 'Bank Transfer']),
+    vendorName: z.string().optional(),
+    vendorGstin: optionalGstinSchema,
+    invoiceNumber: z.string().optional(),
+    placeOfSupply: z.string().optional(),
+    isInterstate: z.boolean(),
+    notes: z.string().optional(),
+    items: z.array(expenseLineItemSchema).min(1, 'At least one expense line item is required.'),
+});
+export type ExpenseVoucherFormValues = z.infer<typeof expenseVoucherFormSchema>;
+
+export const expenseCategoryFormSchema = z.object({
+    name: requiredString('Category name').refine(val => val.length <= 60, 'Category name is too long.'),
+    defaultGstRate: z.coerce.number().refine(
+        val => Number.isFinite(val) && val >= 0 && val <= 28,
+        'GST rate must be between 0% and 28%.'
+    ),
+    defaultHsnSac: optionalHsnCodeSchema,
+    defaultItcEligible: z.boolean(),
+});
+export type ExpenseCategoryFormValues = z.infer<typeof expenseCategoryFormSchema>;
 
 // ── 4. Voucher Form (VoucherForm) ─────────────────────────────────────────────
 

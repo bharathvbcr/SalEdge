@@ -22,6 +22,7 @@ const DATA_KEY_TO_CACHE_DOMAINS: Record<string, SemanticCacheDomain[]> = {
     purchases: ['payables', 'inventory', 'actions'],
     purchaseInvoiceQueue: ['payables'],
     expenses: ['sales', 'actions'],
+    expenseCategories: ['sales', 'actions'],
     serviceJobs: ['sales', 'actions'],
     paymentVouchers: ['receivables', 'payables', 'actions'],
     customerProfiles: ['receivables', 'actions'],

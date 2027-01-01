@@ -265,8 +265,14 @@ export const ReportsPage: React.FC = () => {
     );
 
     const gstr3b = useMemo(
-        () => (isRegularFirm ? computeGstr3b(filteredTransactions, filteredPurchases, gstLookup) : null),
-        [isRegularFirm, filteredTransactions, filteredPurchases, gstLookup]
+        () => {
+            if (!isRegularFirm) return null;
+            const firmExpenses = selectedFirm
+                ? filteredExpenses.filter(e => e.firmId === selectedFirm.id)
+                : filteredExpenses;
+            return computeGstr3b(filteredTransactions, filteredPurchases, gstLookup, firmExpenses);
+        },
+        [isRegularFirm, selectedFirm, filteredTransactions, filteredPurchases, filteredExpenses, gstLookup]
     );
 
     const cmp08 = useMemo(

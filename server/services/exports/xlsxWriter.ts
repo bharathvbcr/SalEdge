@@ -1,6 +1,8 @@
 import zlib from 'zlib';
+import type { Expense, Firm } from '../../../types.js';
 import type { ProfitLossStatement } from '../../../utils/reports.js';
 import { roundPaise } from '../../../indianGST.js';
+import { getExpenseLines } from '../../../utils/expenses.js';
 import { escapeXml } from '../../../utils/exportEscaping.js';
 import {
     flattenGstr1Report,
@@ -238,7 +240,7 @@ export function buildXlsxBuffer(sheets: WorksheetSpec[]): Buffer {
 }
 
 // ---------------------------------------------------------------------------
-// 6-Sheet CA Accounting Pack Workbook Builder
+// 7-Sheet CA Accounting Pack Workbook Builder
 // ---------------------------------------------------------------------------
 
 export interface CaWorkbookInput {
@@ -250,6 +252,10 @@ export interface CaWorkbookInput {
     receivablesAging: PartyAgingReport;
     payablesAging: PartyAgingReport;
     stockValuation: StockValuationReport;
+    /** Optional itemized expenses for the Expense Register sheet. */
+    expenses?: Expense[];
+    /** Optional firms list for resolving firm names and Composition regime. */
+    firms?: Firm[];
 }
 
 export function buildCaWorkbookXlsx(input: CaWorkbookInput): Buffer {
@@ -463,6 +469,97 @@ export function buildCaWorkbookXlsx(input: CaWorkbookInput): Buffer {
         ],
     ];
 
+    // Sheet 7: Expense Register (Itemized)
+    const firmById = new Map((input.firms ?? []).map(f => [f.id, f]));
+    const expenseRows: CellValue[][] = [
+        [
+            'Date',
+            'Voucher ID',
+            'Invoice Ref',
+            'Firm',
+            'Vendor',
+            'Vendor GSTIN',
+            'Category',
+            'Description',
+            'HSN/SAC',
+            'Taxable Value',
+            'GST Rate (%)',
+            'CGST',
+            'SGST',
+            'IGST',
+            'Total',
+            'ITC Eligible',
+            'Payment Method',
+            'Receipt',
+        ],
+    ];
+    let expTaxableSum = 0;
+    let expCgstSum = 0;
+    let expSgstSum = 0;
+    let expIgstSum = 0;
+    let expTotalSum = 0;
+    for (const e of input.expenses ?? []) {
+        const firm = e.firmId ? firmById.get(e.firmId) : undefined;
+        const isComp = firm?.financials?.taxRegime === 'Composition';
+        const dateStr = (() => {
+            const d = new Date(e.date);
+            return Number.isNaN(d.getTime()) ? e.date : d.toISOString().split('T')[0];
+        })();
+        for (const line of getExpenseLines(e)) {
+            const taxable = roundPaise(line.taxableValue);
+            const cgst = roundPaise(line.cgstAmount);
+            const sgst = roundPaise(line.sgstAmount);
+            const igst = roundPaise(line.igstAmount);
+            const total = roundPaise(line.lineTotal);
+            const itcEligible = !isComp && line.itcEligible && line.taxAmount > 0;
+            expTaxableSum = roundPaise(expTaxableSum + taxable);
+            expCgstSum = roundPaise(expCgstSum + cgst);
+            expSgstSum = roundPaise(expSgstSum + sgst);
+            expIgstSum = roundPaise(expIgstSum + igst);
+            expTotalSum = roundPaise(expTotalSum + total);
+            expenseRows.push([
+                dateStr,
+                e.id,
+                e.invoiceNumber || '',
+                firm?.shopDetails.name || '',
+                e.vendorName || '',
+                e.vendorGstin || '',
+                line.category,
+                line.description,
+                line.hsnSac || '',
+                taxable,
+                line.gstRate,
+                cgst,
+                sgst,
+                igst,
+                total,
+                itcEligible ? 'Yes' : 'No',
+                e.method ?? 'Cash',
+                e.receipt?.filename || '',
+            ]);
+        }
+    }
+    expenseRows.push([
+        'Total',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        expTaxableSum,
+        '',
+        expCgstSum,
+        expSgstSum,
+        expIgstSum,
+        expTotalSum,
+        '',
+        '',
+        '',
+    ]);
+
     return buildXlsxBuffer([
         { name: 'P&L', rows: pnlRows },
         { name: 'GSTR-1', rows: gstr1SheetRows },
@@ -470,5 +567,6 @@ export function buildCaWorkbookXlsx(input: CaWorkbookInput): Buffer {
         { name: 'Receivables Aging', rows: receivablesRows },
         { name: 'Payables Aging', rows: payablesRows },
         { name: 'Stock Valuation', rows: stockRows },
+        { name: 'Expense Register', rows: expenseRows },
     ]);
 }

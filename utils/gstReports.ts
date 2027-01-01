@@ -1,5 +1,6 @@
-import { Firm, ProductType, Transaction, Purchase, Supplier } from '../types.js';
+import { Expense, Firm, ProductType, Transaction, Purchase, Supplier } from '../types.js';
 import { getStateCodeFromGSTIN, isInterstateTransaction, roundPaise, splitTaxAmount } from '../indianGST.js';
+import { getExpenseLines } from './expenses.js';
 import { resolveTransactionTaxLines } from './gstBackfill.js';
 import { computeHsnSummary, HsnSummaryRow } from './reports.js';
 import { resolvePurchaseSupply } from './gstCompliance.js';
@@ -124,10 +125,38 @@ export type Cmp08Summary = {
     returnCount: number;
 };
 
+/**
+ * Eligible Input Tax Credit on an expense voucher by head.
+ * Excludes Composition-regime firm vouchers (s.10(4) CGST Act), non-GST lines,
+ * and lines explicitly marked ITC-ineligible.
+ */
+export function resolveExpenseTaxSplit(
+    e: Expense,
+    lookup?: Gstr3bLookupContext
+): { cgst: number; sgst: number; igst: number; total: number } {
+    if (e.firmId && isCompositionFirmId(e.firmId, lookup)) {
+        return { cgst: 0, sgst: 0, igst: 0, total: 0 };
+    }
+    let cgst = 0;
+    let sgst = 0;
+    let igst = 0;
+    for (const line of getExpenseLines(e)) {
+        if (!line.itcEligible || (line.gstRate <= 0 && line.taxAmount <= 0)) continue;
+        cgst += line.cgstAmount ?? 0;
+        sgst += line.sgstAmount ?? 0;
+        igst += line.igstAmount ?? 0;
+    }
+    cgst = roundPaise(cgst);
+    sgst = roundPaise(sgst);
+    igst = roundPaise(igst);
+    return { cgst, sgst, igst, total: roundPaise(cgst + sgst + igst) };
+}
+
 export function computeGstr3b(
     transactions: Transaction[],
     purchases: Purchase[],
-    lookup?: Gstr3bLookupContext
+    lookup?: Gstr3bLookupContext,
+    expenses: Expense[] = []
 ): Gstr3bSummary {
     // Quotations never become supplies; Returns (credit notes) NET against
     // outward taxable supplies instead of being dropped entirely — dropping
@@ -167,6 +196,15 @@ export function computeGstr3b(
 
     receivedPurchases.forEach(p => {
         const split = resolvePurchaseTaxSplit(p, lookup);
+        itcCgst += split.cgst;
+        itcSgst += split.sgst;
+        itcIgst += split.igst;
+        inputTaxCredit += split.total;
+    });
+
+    // Eligible ITC from Regular-regime GST expense voucher lines.
+    expenses.forEach(e => {
+        const split = resolveExpenseTaxSplit(e, lookup);
         itcCgst += split.cgst;
         itcSgst += split.sgst;
         itcIgst += split.igst;

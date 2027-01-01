@@ -865,7 +865,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, [assertPeriodOpen, transactions, transactionsHandle, patchCollection, addAuditLog, userRole]);
 
     const addExpense = useCallback((newExpenseData: Omit<Expense, 'id'>): boolean => {
-        if (!assertPeriodOpen(newExpenseData.date, undefined, 'record expense')) {
+        if (!assertPeriodOpen(newExpenseData.date, newExpenseData.firmId, 'record expense')) {
             return false;
         }
         const newExpense: Expense = { id: `EXP${Date.now()}`, ...newExpenseData };
@@ -876,10 +876,10 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     const updateExpense = useCallback((updatedExpense: Expense): boolean => {
         const original = expenses.find(e => e.id === updatedExpense.id);
-        if (original && !assertPeriodOpen(original.date, undefined, 'edit expense')) {
+        if (original && !assertPeriodOpen(original.date, original.firmId, 'edit expense')) {
             return false;
         }
-        if (!assertPeriodOpen(updatedExpense.date, undefined, 'edit expense')) {
+        if (!assertPeriodOpen(updatedExpense.date, updatedExpense.firmId, 'edit expense')) {
             return false;
         }
         setExpenses(prev => prev.map(exp => exp.id === updatedExpense.id ? updatedExpense : exp));
@@ -893,7 +893,7 @@ export const AppDataProvider: React.FC<{ children: ReactNode }> = ({ children })
             addToast('Expense not found.', 'error');
             return false;
         }
-        if (!assertPeriodOpen(expense.date, undefined, 'delete expense')) return false;
+        if (!assertPeriodOpen(expense.date, expense.firmId, 'delete expense')) return false;
         const role: UserRole = userRole || 'staff';
         setExpenses(prev => prev.filter(exp => exp.id !== expenseId));
         addAuditLog({

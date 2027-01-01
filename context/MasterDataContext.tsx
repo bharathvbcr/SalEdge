@@ -1,11 +1,12 @@
 
 import React, { createContext, useContext, ReactNode, useCallback, useMemo } from 'react';
 import useApiStorage from '../hooks/useApiStorage.tsx';
-import { ProductType, Supplier, CustomerProfile, CustomerMaster } from '../types.ts';
+import { ProductType, Supplier, CustomerProfile, CustomerMaster, ExpenseCategoryMaster } from '../types.ts';
 import { useToast } from './ToastContext.tsx';
 import { useAuth } from './AuthContext.tsx';
 import { api } from '../utils/api.ts';
 import { findMatchingCustomer, generateCustomerId, isWalkInName, normalizeCustomerPhone } from '../utils/customerMigration.ts';
+import { DEFAULT_EXPENSE_CATEGORIES } from '../utils/expenses.ts';
 
 export type NewCustomerInput = Omit<CustomerMaster, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -31,6 +32,10 @@ interface MasterDataContextType {
     replaceCustomers: (nextCustomers: CustomerMaster[]) => void;
     customerProfiles: CustomerProfile[];
     getCustomerProfile: (id: string) => CustomerProfile | undefined;
+    expenseCategories: ExpenseCategoryMaster[];
+    addExpenseCategory: (category: Omit<ExpenseCategoryMaster, 'id'>) => ExpenseCategoryMaster;
+    updateExpenseCategory: (category: ExpenseCategoryMaster) => void;
+    toggleArchiveExpenseCategory: (categoryId: string) => void;
 }
 
 const MasterDataContext = createContext<MasterDataContextType | undefined>(undefined);
@@ -50,8 +55,13 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
     const customers = useMemo(() => customerRecords.filter(c => !c.deletedAt), [customerRecords]);
     // Pricing profiles of buyers who have no directory entry yet; new terms are saved on the entry itself.
     const [customerProfiles, , cpLoading] = useApiStorage<CustomerProfile[]>('customerProfiles', [], autoSaveForAdmin);
+    const [expenseCategories, setExpenseCategories, expCatLoading] = useApiStorage<ExpenseCategoryMaster[]>(
+        'expenseCategories',
+        DEFAULT_EXPENSE_CATEGORIES,
+        { disableAutoPut: !isAdmin, skipRemote: !isAdmin },
+    );
 
-    const isLoading = ptLoading || supLoading || custLoading || cpLoading;
+    const isLoading = ptLoading || supLoading || custLoading || cpLoading || expCatLoading;
 
     /** Staff may not overwrite whole collections, so their change is sent as a single operation. */
     const sendStaffCustomerChange = useCallback((send: () => ReturnType<typeof api.opsCreateCustomer>) => {
@@ -188,6 +198,49 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
         addToast('Supplier deleted!', 'warning');
     }, [setSuppliers, addToast]);
 
+    const addExpenseCategory = useCallback((input: Omit<ExpenseCategoryMaster, 'id'>): ExpenseCategoryMaster => {
+        const now = new Date().toISOString();
+        const created: ExpenseCategoryMaster = {
+            ...input,
+            id: `EXPCAT_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: input.name.trim(),
+            defaultGstRate: input.defaultGstRate ?? 0,
+            defaultHsnSac: input.defaultHsnSac?.trim() || undefined,
+            defaultItcEligible: input.defaultItcEligible ?? ((input.defaultGstRate ?? 0) > 0),
+            isArchived: false,
+            isSystem: false,
+            createdAt: now,
+            updatedAt: now,
+        };
+        setExpenseCategories(prev => [...prev, created]);
+        addToast(`Category "${created.name}" created!`, 'success');
+        return created;
+    }, [setExpenseCategories, addToast]);
+
+    const updateExpenseCategory = useCallback((updated: ExpenseCategoryMaster) => {
+        const now = new Date().toISOString();
+        const normalized: ExpenseCategoryMaster = {
+            ...updated,
+            name: updated.name.trim(),
+            defaultGstRate: updated.defaultGstRate ?? 0,
+            defaultHsnSac: updated.defaultHsnSac?.trim() || undefined,
+            defaultItcEligible: updated.defaultItcEligible ?? ((updated.defaultGstRate ?? 0) > 0),
+            updatedAt: now,
+        };
+        setExpenseCategories(prev => prev.map(c => c.id === normalized.id ? normalized : c));
+        addToast(`Category "${normalized.name}" updated!`, 'info');
+    }, [setExpenseCategories, addToast]);
+
+    const toggleArchiveExpenseCategory = useCallback((categoryId: string) => {
+        const now = new Date().toISOString();
+        setExpenseCategories(prev => prev.map(c => {
+            if (c.id !== categoryId) return c;
+            const nextArchived = !c.isArchived;
+            addToast(`Category "${c.name}" ${nextArchived ? 'archived' : 'restored'}.`, nextArchived ? 'warning' : 'success');
+            return { ...c, isArchived: nextArchived, updatedAt: now };
+        }));
+    }, [setExpenseCategories, addToast]);
+
     // Memoized context value: consumers only re-render when the underlying
     // collections actually change.
     const contextValue = useMemo(() => ({
@@ -196,12 +249,14 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
         suppliers, addSupplier, updateSupplier, deleteSupplier,
         customers, addCustomer, ensureCustomer, updateCustomer, deleteCustomer, getCustomerById, customerRecords, replaceCustomers,
         customerProfiles, getCustomerProfile,
+        expenseCategories, addExpenseCategory, updateExpenseCategory, toggleArchiveExpenseCategory,
     }), [
         isLoading,
         productTypes, addProductType, updateProductType, deleteProductType,
         suppliers, addSupplier, updateSupplier, deleteSupplier,
         customers, addCustomer, ensureCustomer, updateCustomer, deleteCustomer, getCustomerById, customerRecords, replaceCustomers,
         customerProfiles, getCustomerProfile,
+        expenseCategories, addExpenseCategory, updateExpenseCategory, toggleArchiveExpenseCategory,
     ]);
 
     return (

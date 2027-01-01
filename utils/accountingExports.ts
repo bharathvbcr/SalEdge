@@ -1,6 +1,6 @@
 import { legacyCustomerKey } from './customerMigration.js';
 import { outstandingOpening } from './openingBalance.js';
-import type { CustomerMaster, PaymentVoucher, Firm, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
+import type { CustomerMaster, Expense, PaymentVoucher, Firm, InventoryItem, ProductType, Purchase, Supplier, Transaction } from '../types.js';
 import { DEFAULT_BATTERY_HSN, roundPaise } from '../indianGST.js';
 import { AgingSummary, getAgingBucket } from './reports.js';
 import { toCsv } from './exportEscaping.js';
@@ -400,7 +400,8 @@ export function buildFirmGstReturns(
     transactions: Transaction[],
     purchases: Purchase[],
     productTypes: ProductType[],
-    lookup: Gstr3bLookupContext
+    lookup: Gstr3bLookupContext,
+    expenses: Expense[] = []
 ): FirmGstReturns {
     const header = { firmName: firm.shopDetails.name, gstin: firm.shopDetails.gstin || '' };
     if (firm.financials.taxRegime === 'Composition') {
@@ -412,7 +413,8 @@ export function buildFirmGstReturns(
         gstr3b: computeGstr3b(
             transactions.filter(t => t.firmId === firm.id),
             purchases.filter(p => p.firmId === firm.id),
-            lookup
+            lookup,
+            expenses.filter(e => e.firmId === firm.id)
         ),
     };
 }
