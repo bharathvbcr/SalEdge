@@ -320,6 +320,43 @@ describe('domainCommands: purchase lifecycle (stale-closure regression)', () => 
         assert.equal(checkFail.ok, false);
         assert.match(checkFail.error!, /partially sold/i);
     });
+
+    it('updatePurchase propagates supplierId changes to linked inventory items and blocks when stock was sold', () => {
+        const p1 = applyAddPurchase(
+            { purchases: [], inventory: [], inventoryLogs: [], productTypes: PRODUCT_TYPES },
+            makePurchase({ supplierId: 'SUP-OLD' }),
+            'PUR-SUP-1',
+        );
+        assert.deepEqual(p1.mutated.inventory!.map(i => i.supplierId), ['SUP-OLD', 'SUP-OLD']);
+
+        const updated = applyUpdatePurchase(
+            {
+                purchases: p1.mutated.purchases,
+                inventory: p1.mutated.inventory!,
+                inventoryLogs: p1.mutated.inventoryLogs!,
+                productTypes: PRODUCT_TYPES,
+            },
+            { ...p1.purchase, supplierId: 'SUP-NEW' },
+        );
+        assert.ok(updated.mutated.inventory);
+        assert.deepEqual(updated.mutated.inventory!.map(i => i.supplierId), ['SUP-NEW', 'SUP-NEW']);
+        assert.deepEqual(updated.mutated.inventory!.map(i => i.serialNumber).sort(), ['SN-A1', 'SN-A2']);
+
+        // Selling one unit blocks subsequent supplierId change via validatePurchaseRevert
+        const soldInv = updated.mutated.inventory!.map((item, idx) => (idx === 0 ? { ...item, stock: 0 } : item));
+        assert.throws(
+            () => applyUpdatePurchase(
+                {
+                    purchases: updated.mutated.purchases,
+                    inventory: soldInv,
+                    inventoryLogs: updated.mutated.inventoryLogs!,
+                    productTypes: PRODUCT_TYPES,
+                },
+                { ...updated.purchase, supplierId: 'SUP-ANOTHER' },
+            ),
+            DomainValidationError,
+        );
+    });
 });
 
 describe('domainCommands: sales lifecycle and reminder sync', () => {
