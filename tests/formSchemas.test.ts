@@ -298,6 +298,41 @@ describe('SalesForm schema and Step 3 -> Step 2 wizard routing', () => {
             assert.equal(getFirstSalesErrorStep(fields)?.step, 1);
         }
     });
+
+    it('accepts optional shipping and transport fields and maps them to Step 2 (index 1)', () => {
+        assert.equal(SALES_FIELD_TO_STEP.shippingAddress, 1);
+        assert.equal(SALES_FIELD_TO_STEP.transporterName, 1);
+        assert.equal(SALES_FIELD_TO_STEP.lrNumber, 1);
+        assert.equal(SALES_FIELD_TO_STEP.dispatchVehicleNumber, 1);
+
+        const base = {
+            saleDate: '2026-04-01',
+            invoiceNumber: 'INV-2026-001',
+            customerName: 'Apex Fleet Motors',
+            customerPhone: '9876543210',
+            customerGst: '07AAACA1234A1Z5',
+            placeOfSupply: '07',
+            billingAddress: 'Plot 22, Okhla Phase 3, New Delhi',
+            vehicleNumber: 'DL 01 AB 4321',
+            vehicleModel: 'Tata Ace',
+            saleCategory: 'Commercial',
+            paymentDueDate: '',
+            notes: '',
+        };
+
+        // Omitted shipping/transport fields remain valid
+        assert.equal(salesFormSchema.safeParse(base).success, true);
+
+        // Populated shipping/transport fields validate cleanly
+        const withShipping = salesFormSchema.safeParse({
+            ...base,
+            shippingAddress: 'Warehouse 8, Sector 63, Noida',
+            transporterName: 'VRL Logistics',
+            lrNumber: 'LR-2026-0412',
+            dispatchVehicleNumber: 'DL 01 GC 8842',
+        });
+        assert.equal(withShipping.success, true);
+    });
 });
 
 describe('Shop settings validation', () => {

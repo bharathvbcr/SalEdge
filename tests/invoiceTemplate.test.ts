@@ -11,11 +11,16 @@ import {
     buildInvoiceUpiLink,
     DEFAULT_INVOICE_TEMPLATE,
     formatPdfCurrency,
+    getInvoiceCopyLabel,
+    hasDistinctShippingAddress,
+    hasTransportDetails,
     normalizeInvoiceDocumentFromServiceJob,
     normalizeInvoiceDocumentFromTransaction,
     PAPER_SIZE_META,
+    resolveCopyTypes,
     resolveInvoiceTemplate,
     sanitizePdfText,
+    supportsGstCopyLabels,
 } from '../utils/invoiceTemplate.ts';
 import { generateInvoicePdf } from '../utils/invoicePdfGenerator.ts';
 
@@ -228,6 +233,9 @@ describe('Programmatic vector PDF generator', () => {
                     showItemDiscount: false,
                     showSerialNumbers: false,
                     showVehicleDetails: false,
+                    showShippingDetails: false,
+                    showTransportDetails: false,
+                    showCopyLabel: false,
                     showUpiQr: false,
                     showBankDetails: false,
                     showSignature: false,
@@ -376,5 +384,170 @@ describe('Invoice document money and tax correctness', () => {
         const pdf = generateInvoicePdf(doc, makeFirm(), undefined, { paperSize: 'a5' });
         const ys = extractPdfPageText(pdf).join('\n').match(/[\d.-]+ [\d.-]+ Td/g)!.map(s => Number(s.split(' ')[1]));
         assert.ok(Math.min(...ys) >= 0, 'no text may be drawn below the page edge');
+    });
+});
+
+describe('Shipping address, transport details, and CGST Rule 48 copy labels', () => {
+    it('defaults showShippingDetails, showTransportDetails, and showCopyLabel to true for legacy persisted templates', () => {
+        const resolved = resolveInvoiceTemplate({
+            theme: 'classic-gst',
+            fields: {
+                showLogo: true,
+                showHsnSac: true,
+                showItemDiscount: true,
+                showSerialNumbers: true,
+                showVehicleDetails: true,
+                showUpiQr: true,
+                showBankDetails: true,
+                showSignature: true,
+                showAmountInWords: true,
+                showTerms: true,
+            } as unknown as typeof DEFAULT_INVOICE_TEMPLATE.fields,
+        });
+        assert.equal(resolved.fields.showShippingDetails, true);
+        assert.equal(resolved.fields.showTransportDetails, true);
+        assert.equal(resolved.fields.showCopyLabel, true);
+    });
+
+    it('normalizes shipping and transport fields independently from warranty vehicleNumber', () => {
+        const firm = makeFirm();
+        const tx: Transaction = {
+            ...makeTransaction(1),
+            billingAddress: 'Plot 22, Okhla Phase 3, New Delhi',
+            shippingAddress: '  Warehouse 9, IMT Manesar, Gurugram  ',
+            transporterName: '  VRL Logistics  ',
+            lrNumber: '  LR-2026-9911 ',
+            dispatchVehicleNumber: '  HR 55 AB 7788 ',
+            vehicleNumber: 'DL 01 AB 4321',
+        };
+        const doc = normalizeInvoiceDocumentFromTransaction(tx, firm, [], undefined, 'original');
+        assert.equal(doc.shippingAddress, 'Warehouse 9, IMT Manesar, Gurugram');
+        assert.equal(doc.transporterName, 'VRL Logistics');
+        assert.equal(doc.lrNumber, 'LR-2026-9911');
+        assert.equal(doc.dispatchVehicleNumber, 'HR 55 AB 7788');
+        assert.equal(doc.vehicleNumber, 'DL 01 AB 4321');
+        assert.equal(doc.copyLabel, 'ORIGINAL FOR RECIPIENT');
+        assert.equal(hasDistinctShippingAddress(doc.billingAddress, doc.shippingAddress), true);
+        assert.equal(hasTransportDetails(doc), true);
+    });
+
+    it('detects matching or blank shipping addresses and empty transport metadata', () => {
+        assert.equal(hasDistinctShippingAddress('Plot 22, Delhi', ''), false);
+        assert.equal(hasDistinctShippingAddress('Plot 22, Delhi', '   '), false);
+        assert.equal(hasDistinctShippingAddress('Plot 22, Delhi', '  plot 22,   delhi '), false);
+        assert.equal(hasDistinctShippingAddress('Plot 22, Delhi', 'Warehouse 8, Noida'), true);
+        assert.equal(hasTransportDetails({}), false);
+        assert.equal(hasTransportDetails({ transporterName: '   ', lrNumber: '', dispatchVehicleNumber: undefined }), false);
+        assert.equal(hasTransportDetails({ lrNumber: 'LR-101' }), true);
+        assert.deepEqual(resolveCopyTypes('all'), ['original', 'duplicate', 'triplicate']);
+        assert.deepEqual(resolveCopyTypes('duplicate'), ['duplicate']);
+        assert.equal(getInvoiceCopyLabel('triplicate'), 'TRIPLICATE FOR SUPPLIER');
+    });
+
+    it('renders Shipped To, Transport & Dispatch, and GST copy badge on A4/A5 PDFs and omits them when empty or toggled off', () => {
+        const firm = makeFirm();
+        const tx: Transaction = {
+            ...makeTransaction(1),
+            shippingAddress: 'Warehouse 9, IMT Manesar, Gurugram',
+            transporterName: 'VRL Logistics',
+            lrNumber: 'LR-2026-9911',
+            dispatchVehicleNumber: 'HR 55 AB 7788',
+        };
+        const doc = normalizeInvoiceDocumentFromTransaction(tx, firm, [], undefined, 'original');
+        const pdf = generateInvoicePdf(doc, firm, undefined, { paperSize: 'a4' });
+        const fullText = extractPdfPageText(pdf).join('\n');
+        assert.ok(fullText.includes('ORIGINAL FOR RECIPIENT'));
+        assert.ok(fullText.includes('SHIPPED TO'));
+        assert.ok(fullText.includes('Warehouse 9, IMT Manesar, Gurugram'));
+        assert.ok(fullText.includes('TRANSPORT & DISPATCH'));
+        assert.ok(fullText.includes('VRL Logistics'));
+        assert.ok(fullText.includes('LR-2026-9911'));
+        assert.ok(fullText.includes('HR 55 AB 7788'));
+
+        // Same shipping as billing + blank transport => omit both blocks
+        const compactTx: Transaction = {
+            ...makeTransaction(1),
+            shippingAddress: 'Plot 22, Okhla Phase 3, New Delhi',
+        };
+        const compactDoc = normalizeInvoiceDocumentFromTransaction(compactTx, firm);
+        const compactPdf = generateInvoicePdf(compactDoc, firm, undefined, { paperSize: 'a4' });
+        const compactText = extractPdfPageText(compactPdf).join('\n');
+        assert.equal(compactText.includes('SHIPPED TO'), false);
+        assert.equal(compactText.includes('TRANSPORT & DISPATCH'), false);
+
+        // Visibility flags off => suppress all three
+        const hiddenPdf = generateInvoicePdf(doc, firm, {
+            fields: {
+                ...DEFAULT_INVOICE_TEMPLATE.fields,
+                showShippingDetails: false,
+                showTransportDetails: false,
+                showCopyLabel: false,
+            },
+        }, { paperSize: 'a4' });
+        const hiddenText = extractPdfPageText(hiddenPdf).join('\n');
+        assert.equal(hiddenText.includes('ORIGINAL FOR RECIPIENT'), false);
+        assert.equal(hiddenText.includes('SHIPPED TO'), false);
+        assert.equal(hiddenText.includes('TRANSPORT & DISPATCH'), false);
+    });
+
+    it('exports all 3 CGST Rule 48 copies into a single multi-page PDF', () => {
+        const firm = makeFirm();
+        const doc = normalizeInvoiceDocumentFromTransaction(makeTransaction(1), firm);
+        const pdf = generateInvoicePdf(doc, firm, undefined, {
+            paperSize: 'a4',
+            copyTypes: ['original', 'duplicate', 'triplicate'],
+        });
+        const pages = extractPdfPageText(pdf);
+        assert.equal(pages.length, 3);
+        assert.ok(pages[0].includes('ORIGINAL FOR RECIPIENT'));
+        assert.ok(pages[1].includes('DUPLICATE FOR TRANSPORTER'));
+        assert.ok(pages[2].includes('TRIPLICATE FOR SUPPLIER'));
+    });
+
+    it('hides GST copy labels on quotations, returns, service receipts, composition bills, and thermal receipts', () => {
+        const firm = makeFirm();
+        const quotationDoc = normalizeInvoiceDocumentFromTransaction({ ...makeTransaction(1), status: 'Quotation' }, firm, [], undefined, 'original');
+        const returnDoc = normalizeInvoiceDocumentFromTransaction({ ...makeTransaction(1), type: 'Return' }, firm, [], undefined, 'original');
+        const compDoc = normalizeInvoiceDocumentFromTransaction({ ...makeTransaction(1), taxRegime: 'Composition', taxAmount: 0 }, firm, [], undefined, 'original');
+        const serviceJob: ServiceJob = {
+            id: 'SRV-1',
+            customerName: 'Asha',
+            customerPhone: '9876543210',
+            vehicleDetails: 'Honda Activa',
+            issueDescription: 'Battery check',
+            receivedDate: '2026-04-15T10:00:00.000Z',
+            status: ServiceJobStatus.COMPLETED,
+            chargeAmount: 300,
+            priority: 'Medium',
+        };
+        const serviceDoc = normalizeInvoiceDocumentFromServiceJob(serviceJob, firm);
+        const regularDoc = normalizeInvoiceDocumentFromTransaction(makeTransaction(1), firm, [], undefined, 'original');
+
+        assert.equal(supportsGstCopyLabels(quotationDoc, 'a4'), false);
+        assert.equal(supportsGstCopyLabels(returnDoc, 'a4'), false);
+        assert.equal(supportsGstCopyLabels(compDoc, 'a4'), false);
+        assert.equal(supportsGstCopyLabels(serviceDoc, 'a4'), false);
+        assert.equal(supportsGstCopyLabels(regularDoc, 'thermal-80mm'), false);
+        assert.equal(supportsGstCopyLabels(regularDoc, 'thermal-58mm'), false);
+        assert.equal(supportsGstCopyLabels(regularDoc, 'a4'), true);
+        assert.equal(supportsGstCopyLabels(regularDoc, 'a5'), true);
+
+        for (const nonEligibleDoc of [quotationDoc, returnDoc, compDoc, serviceDoc]) {
+            const pdf = generateInvoicePdf(nonEligibleDoc, firm, undefined, {
+                paperSize: 'a4',
+                copyTypes: ['original', 'duplicate', 'triplicate'],
+            });
+            const pages = extractPdfPageText(pdf);
+            assert.equal(pages.length, 1);
+            assert.equal(pages[0].includes('ORIGINAL FOR RECIPIENT'), false);
+        }
+
+        const thermalPdf = generateInvoicePdf(regularDoc, firm, undefined, {
+            paperSize: 'thermal-80mm',
+            copyTypes: ['original', 'duplicate', 'triplicate'],
+        });
+        const thermalPages = extractPdfPageText(thermalPdf);
+        assert.equal(thermalPages.length, 1);
+        assert.equal(thermalPages[0].includes('ORIGINAL FOR RECIPIENT'), false);
     });
 });

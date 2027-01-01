@@ -1,6 +1,7 @@
 import {
     Firm,
     InvoiceBankDetails,
+    InvoiceCopyType,
     InvoiceFieldVisibility,
     InvoicePaperSize,
     InvoiceTemplateConfig,
@@ -8,6 +9,7 @@ import {
     LoyaltySettings,
     ProductType,
     ServiceJob,
+    SingleInvoiceCopyType,
     Transaction,
 } from '../types.ts';
 import { INDIAN_STATES, getGstRateForHsn, numberToIndianWords, resolveGstMetadata } from '../indianGST.ts';
@@ -34,12 +36,64 @@ export const DEFAULT_INVOICE_FIELDS: InvoiceFieldVisibility = {
     showItemDiscount: true,
     showSerialNumbers: true,
     showVehicleDetails: true,
+    showShippingDetails: true,
+    showTransportDetails: true,
+    showCopyLabel: true,
     showUpiQr: true,
     showBankDetails: true,
     showSignature: true,
     showAmountInWords: true,
     showTerms: true,
 };
+
+export const INVOICE_COPY_LABELS: Record<SingleInvoiceCopyType, string> = {
+    original: 'ORIGINAL FOR RECIPIENT',
+    duplicate: 'DUPLICATE FOR TRANSPORTER',
+    triplicate: 'TRIPLICATE FOR SUPPLIER',
+};
+
+export const INVOICE_COPY_OPTIONS: Array<{ id: InvoiceCopyType; label: string; shortLabel: string }> = [
+    { id: 'original', label: 'Original for Recipient', shortLabel: 'Original' },
+    { id: 'duplicate', label: 'Duplicate for Transporter', shortLabel: 'Duplicate' },
+    { id: 'triplicate', label: 'Triplicate for Supplier', shortLabel: 'Triplicate' },
+    { id: 'all', label: 'All 3 Copies (Original, Duplicate & Triplicate)', shortLabel: 'All 3 Copies' },
+];
+
+export function getInvoiceCopyLabel(copyType?: SingleInvoiceCopyType): string | undefined {
+    return copyType ? INVOICE_COPY_LABELS[copyType] : undefined;
+}
+
+export function resolveCopyTypes(copyType?: InvoiceCopyType): SingleInvoiceCopyType[] {
+    if (copyType === 'all') return ['original', 'duplicate', 'triplicate'];
+    if (copyType === 'duplicate' || copyType === 'triplicate') return [copyType];
+    return ['original'];
+}
+
+export function hasDistinctShippingAddress(billingAddress?: string, shippingAddress?: string): boolean {
+    const normalizedShipping = (shippingAddress || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!normalizedShipping) return false;
+    const normalizedBilling = (billingAddress || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    return normalizedShipping !== normalizedBilling;
+}
+
+export function hasTransportDetails(
+    doc: Pick<InvoiceDocumentData, 'transporterName' | 'lrNumber' | 'dispatchVehicleNumber'>
+): boolean {
+    return Boolean(
+        doc.transporterName?.trim() ||
+        doc.lrNumber?.trim() ||
+        doc.dispatchVehicleNumber?.trim()
+    );
+}
+
+/** CGST Rule 48(1) copy labels apply only to Regular GST tax invoices on sheet formats (A4/A5). */
+export function supportsGstCopyLabels(
+    doc: Pick<InvoiceDocumentData, 'kind' | 'taxRegime' | 'isMandatoryGstInvoice'>,
+    paperSize?: InvoicePaperSize
+): boolean {
+    if (paperSize && PAPER_SIZE_META[paperSize]?.isThermal) return false;
+    return doc.kind === 'sale' && doc.taxRegime === 'Regular' && doc.isMandatoryGstInvoice;
+}
 
 export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplateConfig = {
     theme: 'classic-gst',
@@ -229,6 +283,11 @@ export interface InvoiceDocumentData {
     customerPhone?: string;
     customerGst?: string;
     billingAddress?: string;
+    shippingAddress?: string;
+    transporterName?: string;
+    lrNumber?: string;
+    dispatchVehicleNumber?: string;
+    copyLabel?: string;
     vehicleNumber?: string;
     vehicleModel?: string;
     saleCategory?: string;
@@ -272,7 +331,8 @@ export function normalizeInvoiceDocumentFromTransaction(
     tx: Transaction,
     firm: Firm,
     productTypes: ProductType[] = [],
-    loyaltySettings?: LoyaltySettings
+    loyaltySettings?: LoyaltySettings,
+    copyType?: SingleInvoiceCopyType
 ): InvoiceDocumentData {
     const isQuotation = isQuotationTransaction(tx);
     const isReturn = tx.type === 'Return';
@@ -398,6 +458,11 @@ export function normalizeInvoiceDocumentFromTransaction(
 
     const compositionBill = isBillOfSupply(tx);
     const documentTitle = getReceiptDocumentTitle(tx);
+    const isMandatoryGstInvoice = !isQuotation && !isReturn && tx.taxRegime === 'Regular';
+    const shippingAddress = tx.shippingAddress?.trim() || undefined;
+    const transporterName = tx.transporterName?.trim() || undefined;
+    const lrNumber = tx.lrNumber?.trim() || undefined;
+    const dispatchVehicleNumber = tx.dispatchVehicleNumber?.trim() || undefined;
 
     return {
         kind: isQuotation ? 'quotation' : isReturn ? 'return' : 'sale',
@@ -408,6 +473,11 @@ export function normalizeInvoiceDocumentFromTransaction(
         customerPhone: tx.customerPhone,
         customerGst: tx.customerGst,
         billingAddress: tx.billingAddress,
+        shippingAddress,
+        transporterName,
+        lrNumber,
+        dispatchVehicleNumber,
+        copyLabel: isMandatoryGstInvoice && copyType ? INVOICE_COPY_LABELS[copyType] : undefined,
         vehicleNumber: tx.vehicleNumber,
         vehicleModel: tx.vehicleModel,
         saleCategory: tx.saleCategory,
@@ -442,7 +512,7 @@ export function normalizeInvoiceDocumentFromTransaction(
         paymentDueDate: tx.paymentDueDate,
         notes: tx.notes,
         estimatedProfit,
-        isMandatoryGstInvoice: !isQuotation && !isReturn && tx.taxRegime === 'Regular',
+        isMandatoryGstInvoice,
         isBillOfSupply: compositionBill,
         compositionDeclaration: compositionBill ? COMPOSITION_RULE_49_DECLARATION : undefined,
     };
@@ -547,6 +617,10 @@ export function buildSampleInvoiceDocument(firm: Firm): InvoiceDocumentData {
         customerPhone: '+91 98111 22334',
         customerGst: '07AABCS1429B1Z5',
         billingAddress: 'Plot 14, Industrial Area Phase 2, New Delhi',
+        shippingAddress: 'Warehouse 8, Sector 63, Noida, Uttar Pradesh',
+        transporterName: 'VRL Logistics',
+        lrNumber: 'LR-2026-0412',
+        dispatchVehicleNumber: 'DL 01 GC 8842',
         vehicleNumber: 'DL 01 CA 4821',
         vehicleModel: 'Maruti Swift Dzire',
         saleCategory: '4-Wheeler',
@@ -582,7 +656,7 @@ export function buildSampleInvoiceDocument(firm: Firm): InvoiceDocumentData {
         status: 'Due',
         notes: 'Warranty card handed over at delivery.',
     };
-    return normalizeInvoiceDocumentFromTransaction(sampleTx, firm);
+    return normalizeInvoiceDocumentFromTransaction(sampleTx, firm, [], undefined, isRegular ? 'original' : undefined);
 }
 
 export function buildSampleServiceReceiptDocument(firm: Firm): InvoiceDocumentData {

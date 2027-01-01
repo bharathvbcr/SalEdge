@@ -1,6 +1,6 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
-import { Customer, Firm, InvoicePaperSize, InvoiceTemplateConfig } from '../types.ts';
+import { Customer, Firm, InvoicePaperSize, InvoiceTemplateConfig, SingleInvoiceCopyType } from '../types.ts';
 import type { PartyLedgerEntry } from './partyLedger.ts';
 import { createInvoicePdfFile } from './invoicePdfGenerator.ts';
 import { hasUnsupportedPdfText, InvoiceDocumentData, PAPER_SIZE_META, sanitizePdfText } from './invoiceTemplate.ts';
@@ -172,7 +172,7 @@ export async function createReceiptPdfFile(
     doc: InvoiceDocumentData,
     firm: Firm,
     template: InvoiceTemplateConfig,
-    options: { paperSize: InvoicePaperSize; filename: string }
+    options: { paperSize: InvoicePaperSize; filename: string; copyTypes?: SingleInvoiceCopyType[] }
 ): Promise<GeneratedPdfResult> {
     if (hasUnsupportedPdfText({ doc, shopDetails: firm.shopDetails, template })) {
         const element = document.getElementById('receipt-content');

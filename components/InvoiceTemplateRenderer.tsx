@@ -4,10 +4,13 @@ import {
     buildInvoiceUpiLink,
     formatCancellationNote,
     hasBankDetails,
+    hasDistinctShippingAddress,
+    hasTransportDetails,
     InvoiceDocumentData,
     PAPER_SIZE_META,
     resolveEffectiveTheme,
     resolveInvoiceTemplate,
+    supportsGstCopyLabels,
 } from '../utils/invoiceTemplate.ts';
 import { generateUpiQrDataUrl } from '../utils/upiQr.ts';
 
@@ -74,6 +77,9 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
     const showVehicleBlock = fields.showVehicleDetails && Boolean(
         doc.vehicleNumber || doc.vehicleModel || doc.saleCategory || doc.vehicleSummary
     );
+    const showShippingBlock = fields.showShippingDetails && hasDistinctShippingAddress(doc.billingAddress, doc.shippingAddress);
+    const showTransportBlock = fields.showTransportDetails && hasTransportDetails(doc);
+    const showCopyBadge = fields.showCopyLabel && supportsGstCopyLabels(doc, paperSize) && Boolean(doc.copyLabel);
     const formattedDate = useMemo(() => {
         const parsed = new Date(doc.date);
         return Number.isNaN(parsed.getTime()) ? doc.date : parsed.toLocaleString('en-IN');
@@ -408,6 +414,13 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                 </div>
 
                 <div className="text-right w-2/5">
+                    {showCopyBadge && doc.copyLabel && (
+                        <div className="mb-1.5">
+                            <span className="inline-block px-2 py-0.5 border border-gray-400 rounded text-[9px] font-bold uppercase tracking-wider text-gray-700">
+                                {doc.copyLabel}
+                            </span>
+                        </div>
+                    )}
                     {isCompactModern ? (
                         <span
                             className="inline-block px-3 py-1 rounded-md text-white font-bold uppercase tracking-wider text-xs"
@@ -434,15 +447,38 @@ export const InvoiceTemplateRenderer: React.FC<InvoiceTemplateRendererProps> = (
                 </div>
             </div>
 
-            {/* Customer & Vehicle Info */}
-            <div className={`grid grid-cols-2 gap-6 ${isA5 ? 'mt-3' : 'mt-5'}`}>
+            {/* Customer, Shipping, Transport & Vehicle Info */}
+            <div className={`grid grid-cols-2 gap-4 ${isA5 ? 'mt-3' : 'mt-5'}`}>
                 <div className={isCompactModern ? 'bg-gray-50 rounded-lg p-3 border border-gray-100' : ''}>
                     <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Billed To</h4>
                     <p className={`${isA5 ? 'text-sm' : 'text-base'} font-bold text-black`}>{doc.customerName}</p>
                     {doc.customerPhone && <p className="text-gray-700">{doc.customerPhone}</p>}
-                    {doc.billingAddress && <p className="text-gray-600 mt-0.5">{doc.billingAddress}</p>}
+                    {doc.billingAddress && <p className="text-gray-600 mt-0.5 whitespace-pre-line">{doc.billingAddress}</p>}
                     {doc.customerGst && <p className="font-semibold text-gray-900 mt-1">GSTIN: {doc.customerGst}</p>}
                 </div>
+
+                {showShippingBlock && (
+                    <div className={isCompactModern ? 'bg-gray-50 rounded-lg p-3 border border-gray-100' : ''}>
+                        <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Shipped To</h4>
+                        <p className={`${isA5 ? 'text-sm' : 'text-base'} font-bold text-black`}>{doc.customerName}</p>
+                        {doc.shippingAddress && <p className="text-gray-600 mt-0.5 whitespace-pre-line">{doc.shippingAddress}</p>}
+                    </div>
+                )}
+
+                {showTransportBlock && (
+                    <div className={isCompactModern ? 'bg-gray-50 rounded-lg p-3 border border-gray-100' : ''}>
+                        <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Transport &amp; Dispatch</h4>
+                        {doc.transporterName && (
+                            <p className="text-gray-700"><span className="font-semibold text-gray-900">Transporter:</span> {doc.transporterName}</p>
+                        )}
+                        {doc.lrNumber && (
+                            <p className="text-gray-700"><span className="font-semibold text-gray-900">LR / GR No.:</span> {doc.lrNumber}</p>
+                        )}
+                        {doc.dispatchVehicleNumber && (
+                            <p className="text-gray-700"><span className="font-semibold text-gray-900">Dispatch Vehicle:</span> {doc.dispatchVehicleNumber}</p>
+                        )}
+                    </div>
+                )}
 
                 {showVehicleBlock && (
                     <div className={isCompactModern ? 'bg-gray-50 rounded-lg p-3 border border-gray-100' : ''}>

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { Transaction, Firm, EInvoiceComplianceRecord, EInvoiceErrorDetail, InvoicePaperSize } from '../types.ts';
+import { Transaction, Firm, EInvoiceComplianceRecord, EInvoiceErrorDetail, InvoiceCopyType, InvoicePaperSize } from '../types.ts';
 import { IconClock, IconDownload, IconPrint } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -29,11 +29,15 @@ import { InvoiceTemplateRenderer } from './InvoiceTemplateRenderer.tsx';
 import {
     applyDynamicPrintPageStyle,
     buildInvoiceUpiLink,
+    getInvoiceCopyLabel,
+    INVOICE_COPY_OPTIONS,
     normalizeInvoiceDocumentFromTransaction,
     PAPER_SIZE_META,
     PAPER_SIZE_ORDER,
     removeDynamicPrintPageStyle,
+    resolveCopyTypes,
     resolveInvoiceTemplate,
+    supportsGstCopyLabels,
 } from '../utils/invoiceTemplate.ts';
 import { createReceiptPdfFile } from '../utils/documentPdf.ts';
 import {
@@ -105,6 +109,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     const template = useMemo(() => resolveInvoiceTemplate(firm?.invoiceTemplate), [firm]);
 
     const [selectedPaperSize, setSelectedPaperSize] = useState<InvoicePaperSize>(template.paperSize);
+    const [selectedCopyType, setSelectedCopyType] = useState<InvoiceCopyType>('original');
 
     useEffect(() => {
         setSelectedPaperSize(template.paperSize);
@@ -120,6 +125,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
     const invoiceDoc = useMemo(
         () => normalizeInvoiceDocumentFromTransaction(tx, firm, productTypes, loyaltySettings),
         [tx, firm, productTypes, loyaltySettings]
+    );
+    const showCopySelector = supportsGstCopyLabels(invoiceDoc, selectedPaperSize) && template.fields.showCopyLabel;
+    const activeCopyTypes = useMemo(
+        () => (showCopySelector ? resolveCopyTypes(selectedCopyType) : []),
+        [showCopySelector, selectedCopyType]
     );
 
     const isQuotation = isQuotationTransaction(tx);
@@ -165,9 +175,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
         setIsGeneratingPdf(true);
         try {
             const prefix = isQuotation ? 'quotation' : (isBillOfSupply(tx) ? 'bill-of-supply' : 'invoice');
+            const copySuffix = showCopySelector && selectedCopyType === 'all' ? '-all-copies' : '';
             const { pdf, file, filename } = await createReceiptPdfFile(invoiceDoc, firm, template, {
                 paperSize: selectedPaperSize,
-                filename: `${prefix}-${tx.invoiceNumber || tx.id}.pdf`,
+                filename: `${prefix}-${tx.invoiceNumber || tx.id}${copySuffix}.pdf`,
+                copyTypes: showCopySelector ? activeCopyTypes : undefined,
             });
             if (mode === 'download') {
                 pdf.save(filename);
@@ -571,42 +583,93 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                 </div>
             )}
 
-            {/* One-click paper size override toolbar */}
-            <div className="print-hidden px-4 sm:px-6 py-2.5 bg-bg-tertiary/60 border-b border-border-color flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-text-secondary uppercase tracking-wide">Paper Format</span>
-                    <span className="text-xs text-text-muted hidden sm:inline">
-                        ({PAPER_SIZE_META[selectedPaperSize].label})
-                    </span>
+            {/* One-click paper size & GST copy override toolbar */}
+            <div className="print-hidden px-4 sm:px-6 py-2.5 bg-bg-tertiary/60 border-b border-border-color flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-text-secondary uppercase tracking-wide">Paper Format</span>
+                        <span className="text-xs text-text-muted hidden sm:inline">
+                            ({PAPER_SIZE_META[selectedPaperSize].label})
+                        </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Paper size override">
+                        {PAPER_SIZE_ORDER.map(size => (
+                            <button
+                                key={size}
+                                type="button"
+                                onClick={() => setSelectedPaperSize(size)}
+                                className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                                    selectedPaperSize === size
+                                        ? 'bg-brand-red text-white shadow-sm'
+                                        : 'bg-bg-secondary text-text-secondary border border-border-color hover:bg-bg-primary'
+                                }`}
+                                aria-pressed={selectedPaperSize === size}
+                            >
+                                {PAPER_SIZE_META[size].shortLabel}
+                            </button>
+                        ))}
+                    </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Paper size override">
-                    {PAPER_SIZE_ORDER.map(size => (
-                        <button
-                            key={size}
-                            type="button"
-                            onClick={() => setSelectedPaperSize(size)}
-                            className={`px-2.5 py-1 rounded text-xs font-medium transition ${
-                                selectedPaperSize === size
-                                    ? 'bg-brand-red text-white shadow-sm'
-                                    : 'bg-bg-secondary text-text-secondary border border-border-color hover:bg-bg-primary'
-                            }`}
-                            aria-pressed={selectedPaperSize === size}
-                        >
-                            {PAPER_SIZE_META[size].shortLabel}
-                        </button>
-                    ))}
-                </div>
+                {showCopySelector && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-color/60">
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-text-secondary uppercase tracking-wide">GST Copy</span>
+                            <span className="text-xs text-text-muted hidden sm:inline">
+                                (CGST Rule 48)
+                            </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5" role="group" aria-label="GST invoice copy selector">
+                            {INVOICE_COPY_OPTIONS.map(option => (
+                                <button
+                                    key={option.id}
+                                    type="button"
+                                    onClick={() => setSelectedCopyType(option.id)}
+                                    title={option.label}
+                                    className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                                        selectedCopyType === option.id
+                                            ? 'bg-brand-red text-white shadow-sm'
+                                            : 'bg-bg-secondary text-text-secondary border border-border-color hover:bg-bg-primary'
+                                    }`}
+                                    aria-pressed={selectedCopyType === option.id}
+                                >
+                                    {option.shortLabel}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-100/70 print:bg-white print:p-0 print:overflow-visible max-h-[70vh] space-y-4">
-                <InvoiceTemplateRenderer
-                    document={invoiceDoc}
-                    firm={firm}
-                    template={template}
-                    paperSizeOverride={selectedPaperSize}
-                    showInternalProfit
-                    className="shadow-sm print:shadow-none"
-                />
+                {activeCopyTypes.length > 1 ? (
+                    <div id="receipt-content" className="space-y-6 print:space-y-0">
+                        {activeCopyTypes.map((copyType, idx) => (
+                            <InvoiceTemplateRenderer
+                                key={copyType}
+                                id={`receipt-content-${copyType}`}
+                                document={{ ...invoiceDoc, copyLabel: getInvoiceCopyLabel(copyType) }}
+                                firm={firm}
+                                template={template}
+                                paperSizeOverride={selectedPaperSize}
+                                showInternalProfit
+                                className={`shadow-sm print:shadow-none ${idx < activeCopyTypes.length - 1 ? 'print:break-after-page' : ''}`}
+                            />
+                        ))}
+                    </div>
+                ) : (
+                    <InvoiceTemplateRenderer
+                        document={
+                            activeCopyTypes.length === 1
+                                ? { ...invoiceDoc, copyLabel: getInvoiceCopyLabel(activeCopyTypes[0]) }
+                                : invoiceDoc
+                        }
+                        firm={firm}
+                        template={template}
+                        paperSizeOverride={selectedPaperSize}
+                        showInternalProfit
+                        className="shadow-sm print:shadow-none"
+                    />
+                )}
 
                 {/* E-Invoice / E-Way Bill compliance block (screen-only) */}
                 {showCompliance && (
