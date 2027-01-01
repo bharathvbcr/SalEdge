@@ -1,6 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeSaleTotals, extractGstFromFinalMulti, buildGstRateBuckets, extractGstFromFinal } from '../utils/salePricing.ts';
+import {
+    computeSaleTotals,
+    computeBaseBeforeOverallDiscount,
+    computeItemDiscountAmount,
+    extractGstFromFinalMulti,
+    buildGstRateBuckets,
+    buildReceiptGstRows,
+    extractGstFromFinal,
+} from '../utils/salePricing.ts';
 import { CartItem } from '../components/sales/types.ts';
 
 function cartItem(partial: Partial<CartItem>): CartItem {
@@ -36,6 +44,44 @@ describe('buildGstRateBuckets', () => {
         ], 25, 28);
         const net = buckets.find(b => b.rate === 28)!.net;
         assert.equal(net, 200 + 40 + 25);
+    });
+
+    it('flips fixed item discount signs in return mode and for negative line prices', () => {
+        const explicitReturn = buildGstRateBuckets([
+            cartItem({ itemId: 'a', gstRate: 28, price: -1000, quantity: 2, discount: { type: 'fixed', value: 200 } }),
+            cartItem({ itemId: 'b', gstRate: 18, price: -500, quantity: 1, discount: { type: 'percentage', value: 10 } }),
+        ], 0, 18, 18, true);
+        assert.deepEqual(explicitReturn.sort((a, b) => a.rate - b.rate), [
+            { rate: 18, net: -450 },
+            { rate: 28, net: -1600 },
+        ]);
+
+        // Without passing isReturnMode (e.g. buildReceiptGstRows), negative itemGross still flips fixed discounts.
+        const inferredReturn = buildGstRateBuckets([
+            cartItem({ itemId: 'a', gstRate: 28, price: -1000, quantity: 2, discount: { type: 'fixed', value: 200 } }),
+            cartItem({ itemId: 'b', gstRate: 18, price: -500, quantity: 1, discount: { type: 'percentage', value: 10 } }),
+        ], 0, 18);
+        assert.deepEqual(inferredReturn.sort((a, b) => a.rate - b.rate), [
+            { rate: 18, net: -450 },
+            { rate: 28, net: -1600 },
+        ]);
+    });
+});
+
+describe('computeItemDiscountAmount', () => {
+    it('handles forward sales, return mode, already-negative discounts, and zero-priced return lines', () => {
+        assert.equal(computeItemDiscountAmount(1000, 1, { type: 'fixed', value: 200 }, false), 200);
+        assert.equal(computeItemDiscountAmount(-1000, 1, { type: 'fixed', value: 200 }, true), -200);
+        assert.equal(computeItemDiscountAmount(-1000, 3, { type: 'fixed', value: 200 }, true), -600);
+        // Never double-negate an already-negative fixed discount in return mode.
+        assert.equal(computeItemDiscountAmount(-1000, 2, { type: 'fixed', value: -200 }, true), -400);
+        // Zero-priced return line still uses the explicit isReturnMode flag.
+        assert.equal(computeItemDiscountAmount(0, 1, { type: 'fixed', value: 50 }, true), -50);
+        // Percentage discount inherits sign from itemGross.
+        assert.equal(computeItemDiscountAmount(-1000, 1, { type: 'percentage', value: 15 }, true), -150);
+        // Zero quantity or missing/zero discount returns 0 (never -0).
+        assert.equal(Object.is(computeItemDiscountAmount(-1000, 0, { type: 'fixed', value: 200 }, true), 0), true);
+        assert.equal(computeItemDiscountAmount(-1000, 1, undefined, true), 0);
     });
 });
 
@@ -212,5 +258,123 @@ describe('computeSaleTotals end-to-end', () => {
     it('unstamped items fall back to the firm rate (back-compat)', () => {
         const totals = computeSaleTotals(params([cartItem({ itemId: 'a', price: 11800 })]));
         assert.equal(totals.taxAmount, 1800); // 18% inclusive extraction, unchanged
+    });
+
+    it('return mode with fixed item discount reduces refund instead of inflating it', () => {
+        const forward = computeSaleTotals(params([
+            cartItem({ itemId: 'a', price: 1000, quantity: 1, gstRate: 18, discount: { type: 'fixed', value: 200 } }),
+        ]));
+        const ret = computeSaleTotals(params(
+            [cartItem({ itemId: 'a', price: -1000, quantity: 1, gstRate: 18, discount: { type: 'fixed', value: 200 } })],
+            { isReturnMode: true },
+        ));
+
+        assert.equal(forward.total, 800);
+        assert.equal(ret.total, -800);
+        assert.equal(ret.totalItemDiscount, -200);
+        assert.equal(ret.subtotal, -800);
+        assert.equal(ret.taxAmount, -forward.taxAmount);
+        assert.equal(ret.taxableAmount, -forward.taxableAmount);
+        assert.equal(ret.totalCgst, -forward.totalCgst!);
+        assert.equal(ret.totalSgst, -forward.totalSgst!);
+        assert.equal(ret.lineBreakdowns![0].lineTotal, -800);
+        assert.equal(ret.lineBreakdowns![0].taxableValue, -forward.lineBreakdowns![0].taxableValue);
+    });
+
+    it('return mode with percentage item discount mirrors forward sale magnitude', () => {
+        const forward = computeSaleTotals(params([
+            cartItem({ itemId: 'a', price: 1000, quantity: 2, gstRate: 18, discount: { type: 'percentage', value: 10 } }),
+        ]));
+        const ret = computeSaleTotals(params(
+            [cartItem({ itemId: 'a', price: -1000, quantity: 2, gstRate: 18, discount: { type: 'percentage', value: 10 } })],
+            { isReturnMode: true },
+        ));
+
+        assert.equal(forward.total, 1800);
+        assert.equal(ret.total, -1800);
+        assert.equal(ret.totalItemDiscount, -200);
+        assert.equal(ret.taxAmount, -forward.taxAmount);
+        assert.equal(ret.lineBreakdowns![0].lineTotal, -1800);
+    });
+
+    it('return mode with multi-quantity fixed item discount mirrors forward sale magnitude', () => {
+        const forward = computeSaleTotals(params([
+            cartItem({ itemId: 'a', price: 2500, quantity: 3, gstRate: 28, discount: { type: 'fixed', value: 300 } }),
+        ]));
+        const ret = computeSaleTotals(params(
+            [cartItem({ itemId: 'a', price: -2500, quantity: 3, gstRate: 28, discount: { type: 'fixed', value: 300 } })],
+            { isReturnMode: true },
+        ));
+
+        assert.equal(forward.total, 6600);
+        assert.equal(ret.total, -6600);
+        assert.equal(ret.totalItemDiscount, -900);
+        assert.equal(ret.taxAmount, -forward.taxAmount);
+        assert.equal(ret.lineBreakdowns![0].lineTotal, -6600);
+    });
+
+    it('return mode with mixed GST rates and fixed item discounts allocates per-rate buckets accurately', () => {
+        const forwardCart = [
+            cartItem({ itemId: 'a', price: 12000, quantity: 1, gstRate: 28, discount: { type: 'fixed', value: 2000 } }),
+            cartItem({ itemId: 'b', price: 2500, quantity: 2, gstRate: 18, discount: { type: 'fixed', value: 500 } }),
+        ];
+        const returnCart = forwardCart.map(item => ({ ...item, price: -Math.abs(item.price) }));
+
+        const forward = computeSaleTotals(params(forwardCart));
+        const ret = computeSaleTotals(params(returnCart, { isReturnMode: true }));
+
+        assert.equal(forward.total, 14000);
+        assert.equal(ret.total, -14000);
+        assert.equal(ret.taxAmount, -forward.taxAmount);
+        assert.equal(ret.taxBuckets!.length, 2);
+        for (const fb of forward.taxBuckets!) {
+            const rb = ret.taxBuckets!.find(b => b.rate === fb.rate)!;
+            assert.equal(rb.lineTotal, -fb.lineTotal);
+            assert.equal(rb.taxableValue, -fb.taxableValue);
+            assert.equal(rb.taxAmount, -fb.taxAmount);
+        }
+        assert.equal(ret.lineBreakdowns![0].lineTotal, -10000);
+        assert.equal(ret.lineBreakdowns![1].lineTotal, -4000);
+
+        // buildReceiptGstRows without passing isReturnMode still derives matching return GST splits.
+        const receiptRows = buildReceiptGstRows({
+            items: returnCart,
+            total: ret.total,
+            taxAmount: ret.taxAmount,
+            taxRegime: 'Regular',
+            fallbackGstRate: 18,
+            isInterstate: false,
+        });
+        const receiptTaxSum = Math.round(receiptRows.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+        assert.equal(receiptTaxSum, ret.taxAmount);
+    });
+
+    it('return mode with combined fixed item discount and fixed overall discount matches forward sale', () => {
+        const forward = computeSaleTotals(params(
+            [cartItem({ itemId: 'a', price: 1000, quantity: 2, gstRate: 18, discount: { type: 'fixed', value: 150 } })],
+            { overallDiscount: { type: 'fixed', value: 200 } },
+        ));
+        const ret = computeSaleTotals(params(
+            [cartItem({ itemId: 'a', price: -1000, quantity: 2, gstRate: 18, discount: { type: 'fixed', value: 150 } })],
+            { overallDiscount: { type: 'fixed', value: 200 }, isReturnMode: true },
+        ));
+
+        assert.equal(forward.total, 1500);
+        assert.equal(ret.total, -1500);
+        assert.equal(ret.totalItemDiscount, -300);
+        assert.equal(ret.overallDiscountAmount, -200);
+        assert.equal(ret.taxAmount, -forward.taxAmount);
+        assert.equal(ret.lineBreakdowns![0].lineTotal, -1500);
+
+        // computeBaseBeforeOverallDiscount with isReturnMode produces the same base for final-drives overrides.
+        const base = computeBaseBeforeOverallDiscount(
+            [cartItem({ itemId: 'a', price: -1000, quantity: 2, gstRate: 18, discount: { type: 'fixed', value: 150 } })],
+            { amount: 0 },
+            0,
+            0,
+            true,
+        );
+        assert.equal(base.baseBeforeDisc, -1700);
+        assert.equal(base.totalItemDiscount, -300);
     });
 });

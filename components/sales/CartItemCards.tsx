@@ -3,6 +3,7 @@ import { IconTrash, IconChevronDown, IconAlertTriangle } from '../icons.tsx';
 import { CartItem } from './types.ts';
 import { FormField, FormInput } from '../FormField.tsx';
 import { useTerminology } from '../../context/TerminologyContext.tsx';
+import { computeItemDiscountAmount } from '../../utils/salePricing.ts';
 
 export const CartItemCard: React.FC<{
     item: CartItem;
@@ -31,14 +32,9 @@ export const CartItemCard: React.FC<{
 
     const lineNet = useMemo(() => {
         const totalSell = item.price * item.quantity;
-        let totalDiscount = 0;
-        if (item.discount.type === 'percentage') {
-            totalDiscount = totalSell * (item.discount.value / 100);
-        } else {
-            totalDiscount = item.discount.value * item.quantity;
-        }
+        const totalDiscount = computeItemDiscountAmount(totalSell, item.quantity, item.discount, isReturnMode);
         return totalSell - totalDiscount;
-    }, [item]);
+    }, [item, isReturnMode]);
 
     const profit = useMemo(() => {
         if (item.isBuyback || item.isCustom || item.purchasePrice === undefined) return null;
