@@ -8,6 +8,8 @@ export interface CartItem {
     purchasePrice?: number;
     maxStock?: number;
     serialNumbers: string[];
+    availableReturnSerials?: string[];
+    returnDisposition?: 'restock' | 'scrap';
     isSerialUnit?: boolean;
     isBuyback?: boolean;
     buybackBrand?: string;

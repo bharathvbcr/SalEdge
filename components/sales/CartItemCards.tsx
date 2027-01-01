@@ -15,14 +15,29 @@ export const CartItemCard: React.FC<{
     isReturnMode: boolean;
 }> = ({ item, onUpdate, onRemove, currencySymbol, gstRate, readOnly, showValidation, isReturnMode }) => {
     const { formatTechnology } = useTerminology();
+    const availableReturnSerials = item.availableReturnSerials ?? [];
+    const useReturnSerialCheckboxes = isReturnMode && !item.isCustom && availableReturnSerials.length > 0;
     const serialsEntered = useMemo(() => item.serialNumbers.filter(s => s.trim() !== '').length, [item.serialNumbers]);
-    const hasSerialError = showValidation && !item.isCustom && item.serialNumbers.some(s => !s.trim());
+    const hasSerialError = showValidation && !item.isCustom && (
+        useReturnSerialCheckboxes
+            ? item.serialNumbers.length === 0
+            : item.serialNumbers.some(s => !s.trim())
+    );
 
     const handleSerialNumberChange = (index: number, value: string) => {
         if (item.isSerialUnit) return;
         const newSerials = [...item.serialNumbers];
         newSerials[index] = value;
         onUpdate(item.itemId, 'serialNumbers', newSerials);
+    };
+
+    const handleToggleReturnSerial = (serial: string) => {
+        if (readOnly) return;
+        const currentlySelected = item.serialNumbers.includes(serial);
+        const nextSerials = currentlySelected
+            ? item.serialNumbers.filter(s => s !== serial)
+            : availableReturnSerials.filter(s => s === serial || item.serialNumbers.includes(s));
+        onUpdate(item.itemId, 'serialNumbers', nextSerials);
     };
 
     const handleSpecChange = (field: string, value: string) => {
@@ -95,14 +110,20 @@ export const CartItemCard: React.FC<{
             <div className="grid grid-cols-1 md:grid-cols-5 gap-4 mt-2">
                 <FormField label={isReturnMode ? 'Return Qty' : 'Qty'} className="flex flex-col" labelClassName="text-xs font-semibold text-text-muted mb-1">
                     <FormInput
-                        disabled={readOnly || item.isSerialUnit}
+                        disabled={readOnly || item.isSerialUnit || useReturnSerialCheckboxes}
                         type="number"
                         value={item.quantity}
-                        min="1"
+                        min={useReturnSerialCheckboxes ? '0' : '1'}
                         max={isReturnMode ? item.maxStock : (item.maxStock || 1000)}
                         onChange={e => onUpdate(item.itemId, 'quantity', parseInt(e.target.value, 10) || 1)}
                         className="text-center"
-                        title={item.isSerialUnit ? 'One cart line per battery serial' : undefined}
+                        title={
+                            useReturnSerialCheckboxes
+                                ? 'Return quantity is determined by checked serial numbers'
+                                : item.isSerialUnit
+                                    ? 'One cart line per battery serial'
+                                    : undefined
+                        }
                     />
                 </FormField>
                 <FormField label="Final Price (Incl. GST)" className="flex flex-col" labelClassName="text-xs font-semibold text-text-muted mb-1">
@@ -131,29 +152,99 @@ export const CartItemCard: React.FC<{
                 </div>
             </div>
 
+            {isReturnMode && !item.isCustom && !item.isBuyback && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border-color/60">
+                    <span className="text-xs font-semibold text-text-muted">Return Disposition</span>
+                    <div className="flex items-center gap-2" role="group" aria-label={`Return disposition for ${item.name}`}>
+                        <button
+                            type="button"
+                            disabled={readOnly}
+                            aria-pressed={(item.returnDisposition ?? 'restock') === 'restock'}
+                            onClick={() => onUpdate(item.itemId, 'returnDisposition', 'restock')}
+                            className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
+                                (item.returnDisposition ?? 'restock') === 'restock'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                    : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                            }`}
+                        >
+                            Restock to Sellable
+                        </button>
+                        <button
+                            type="button"
+                            disabled={readOnly}
+                            aria-pressed={item.returnDisposition === 'scrap'}
+                            onClick={() => onUpdate(item.itemId, 'returnDisposition', 'scrap')}
+                            className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
+                                item.returnDisposition === 'scrap'
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                    : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                            }`}
+                        >
+                            Route to Scrap
+                        </button>
+                    </div>
+                    {item.returnDisposition === 'scrap' && (
+                        <p className="w-full text-xs text-amber-700 dark:text-amber-300">
+                            Defective unit will be logged in Scrap / Old Batteries and will not be added back to sellable stock.
+                        </p>
+                    )}
+                </div>
+            )}
+
             {!item.isCustom && (
                 <details open className="mt-3 group">
                     <summary className={`text-xs font-semibold cursor-pointer flex items-center justify-between list-none ${hasSerialError ? 'text-negative' : 'text-text-muted'}`}>
                         <span className="flex items-center gap-2">
-                            Serial Numbers ({serialsEntered}/{item.quantity})
+                            {useReturnSerialCheckboxes
+                                ? `Select Serials to Return (${item.serialNumbers.length}/${availableReturnSerials.length})`
+                                : `Serial Numbers (${serialsEntered}/${item.quantity})`}
                             {hasSerialError && <IconAlertTriangle className="h-4 w-4" />}
                         </span>
                         <IconChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
                     </summary>
-                    <div className="mt-2 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
-                        {item.serialNumbers.map((serial, index) => (
-                            <input
-                                key={index}
-                                type="text"
-                                disabled={readOnly || item.isSerialUnit}
-                                placeholder={`Serial #${index + 1} ${showValidation ? '(Required)' : ''}`}
-                                value={serial}
-                                onChange={e => handleSerialNumberChange(index, e.target.value)}
-                                className={`form-input text-sm ${showValidation && !serial.trim() ? 'has-error' : ''}`}
-                                title={item.isSerialUnit ? 'Serial number is locked to the selected inventory unit' : undefined}
-                            />
-                        ))}
-                    </div>
+                    {useReturnSerialCheckboxes ? (
+                        <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+                            {availableReturnSerials.map(serial => {
+                                const isChecked = item.serialNumbers.includes(serial);
+                                return (
+                                    <label
+                                        key={serial}
+                                        className={`flex items-center gap-2 px-3 py-2 rounded-md border text-sm transition-colors ${
+                                            readOnly ? 'cursor-default opacity-75' : 'cursor-pointer'
+                                        } ${
+                                            isChecked
+                                                ? 'border-brand-red/50 bg-brand-red/5 text-text-primary'
+                                                : 'border-border-color bg-bg-secondary/40 text-text-muted'
+                                        }`}
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            disabled={readOnly}
+                                            checked={isChecked}
+                                            onChange={() => handleToggleReturnSerial(serial)}
+                                            className="rounded border-border-color text-brand-red focus:ring-brand-red"
+                                        />
+                                        <span className="font-mono text-xs truncate">{serial}</span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                    ) : (
+                        <div className="mt-2 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+                            {item.serialNumbers.map((serial, index) => (
+                                <input
+                                    key={index}
+                                    type="text"
+                                    disabled={readOnly || item.isSerialUnit}
+                                    placeholder={`Serial #${index + 1} ${showValidation ? '(Required)' : ''}`}
+                                    value={serial}
+                                    onChange={e => handleSerialNumberChange(index, e.target.value)}
+                                    className={`form-input text-sm ${showValidation && !serial.trim() ? 'has-error' : ''}`}
+                                    title={item.isSerialUnit ? 'Serial number is locked to the selected inventory unit' : undefined}
+                                />
+                            ))}
+                        </div>
+                    )}
                 </details>
             )}
             {!item.isBuyback && (

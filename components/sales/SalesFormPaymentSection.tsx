@@ -37,6 +37,9 @@ interface SalesFormPaymentSectionProps {
     onSetFullPayment: (id: number) => void;
     isCreditMode: boolean;
     onToggleCreditMode: () => void;
+    returnSettlementMode?: 'ledger' | 'refund';
+    onReturnSettlementModeChange?: (mode: 'ledger' | 'refund') => void;
+    customerName?: string;
     saleDate: string;
     firmUpiId?: string;
     firmName: string;
@@ -74,7 +77,9 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
     overallDiscount, setOverallDiscount, pointsToRedeem, setPointsToRedeem,
     selectedCustomerData, loyaltySettings, taxRegime, notes, setNotes,
     payments, onAddPayment, onRemovePayment, onUpdatePayment, onSetFullPayment,
-    isCreditMode, onToggleCreditMode, saleDate, firmUpiId, firmName, invoiceNote,
+    isCreditMode, onToggleCreditMode,
+    returnSettlementMode = 'ledger', onReturnSettlementModeChange, customerName,
+    saleDate, firmUpiId, firmName, invoiceNote,
     paymentDueDate, setPaymentDueDate, amountDue, totalPaid, totals, additionalCharges,
     setAdditionalCharges, currencySymbol, viewMode, isReturnMode, paymentDueDateError,
     focusField, onFocusHandled,
@@ -244,7 +249,7 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                 </FormField>
                 <div>
                     <div className="flex items-center justify-between mb-2">
-                        <span className="font-medium text-text-secondary">{isReturnMode ? 'Refund Details' : 'Payments'}</span>
+                        <span className="font-medium text-text-secondary">{isReturnMode ? 'Refund Settlement' : 'Payments'}</span>
                         {!isReturnMode && !viewMode && (
                             <button
                                 type="button"
@@ -260,40 +265,81 @@ export const SalesFormPaymentSection: React.FC<SalesFormPaymentSectionProps> = (
                             </button>
                         )}
                     </div>
-                    <div className="space-y-2">
-                        {payments.map(payment => (
-                            <div key={payment.id} className="space-y-1.5">
-                                <div className="grid grid-cols-12 gap-2 items-center">
-                                    <select aria-label="Payment method" value={payment.method} onChange={e => onUpdatePayment(payment.id, 'method', e.target.value as Payment['method'])} className="form-input col-span-4">
-                                        <option value="Cash">Cash</option>
-                                        <option value="Card">Card</option>
-                                        <option value="UPI">UPI</option>
-                                        <option value="Bank Transfer">Bank Transfer</option>
-                                        <option value="Cheque">Cheque</option>
-                                    </select>
-                                    <input aria-label="Payment amount" type="number" placeholder="0.00" value={payment.amount} onChange={e => onUpdatePayment(payment.id, 'amount', e.target.value ? parseFloat(e.target.value) : '')} className="form-input col-span-5 text-right" />
-                                    {!viewMode && (
-                                        <div className="col-span-3 flex justify-end gap-1">
-                                            <button type="button" onClick={() => onSetFullPayment(payment.id)} title="Set Full Amount" className="px-2 py-1 badge badge-green text-xs hover:opacity-80">Full</button>
-                                            <button type="button" onClick={() => onRemovePayment(payment.id)} className="btn-icon text-negative hover:opacity-80 disabled:opacity-50" disabled={payments.length <= 1} aria-label="Remove payment"><IconTrash /></button>
-                                        </div>
-                                    )}
-                                </div>
-                                {METHODS_WITH_REF.has(payment.method) && (
-                                    <input
-                                        type="text"
-                                        value={payment.referenceNumber ?? ''}
-                                        onChange={e => onUpdatePayment(payment.id, 'referenceNumber', e.target.value)}
-                                        placeholder={getRefPlaceholder(payment.method)}
-                                        className="form-input text-xs py-1.5"
-                                        aria-label={`${payment.method} reference number`}
-                                    />
-                                )}
+                    {isReturnMode && (
+                        <div className="mb-3 space-y-2">
+                            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Return settlement mode">
+                                <button
+                                    type="button"
+                                    disabled={viewMode}
+                                    aria-pressed={returnSettlementMode === 'ledger'}
+                                    onClick={() => onReturnSettlementModeChange?.('ledger')}
+                                    className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors text-center ${
+                                        returnSettlementMode === 'ledger'
+                                            ? 'bg-brand-red/10 text-brand-red border-brand-red/50'
+                                            : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                                    }`}
+                                >
+                                    Adjust in Party Ledger
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={viewMode}
+                                    aria-pressed={returnSettlementMode === 'refund'}
+                                    onClick={() => onReturnSettlementModeChange?.('refund')}
+                                    className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors text-center ${
+                                        returnSettlementMode === 'refund'
+                                            ? 'bg-brand-red/10 text-brand-red border-brand-red/50'
+                                            : 'bg-bg-tertiary text-text-secondary border-border-color hover:border-text-muted'
+                                    }`}
+                                >
+                                    Immediate Refund
+                                </button>
                             </div>
-                        ))}
-                    </div>
-                    {!viewMode && (
-                        <button type="button" onClick={onAddPayment} className="btn-link-danger text-sm font-semibold mt-2 flex items-center gap-1"><IconPlus /> Add Payment Method</button>
+                            {returnSettlementMode === 'ledger' && (
+                                <p className="text-xs text-text-secondary bg-bg-tertiary/70 border border-border-color rounded-lg px-3 py-2">
+                                    Zero cash payout — {currencySymbol}{Math.abs(total).toFixed(2)} will be credited to {customerName?.trim() || 'the customer'}&apos;s party ledger balance.
+                                </p>
+                            )}
+                        </div>
+                    )}
+                    {(!isReturnMode || returnSettlementMode === 'refund') && (
+                        <>
+                            <div className="space-y-2">
+                                {payments.map(payment => (
+                                    <div key={payment.id} className="space-y-1.5">
+                                        <div className="grid grid-cols-12 gap-2 items-center">
+                                            <select aria-label="Payment method" value={payment.method} onChange={e => onUpdatePayment(payment.id, 'method', e.target.value as Payment['method'])} className="form-input col-span-4">
+                                                <option value="Cash">Cash</option>
+                                                <option value="Card">Card</option>
+                                                <option value="UPI">UPI</option>
+                                                <option value="Bank Transfer">Bank Transfer</option>
+                                                <option value="Cheque">Cheque</option>
+                                            </select>
+                                            <input aria-label="Payment amount" type="number" placeholder="0.00" value={payment.amount} onChange={e => onUpdatePayment(payment.id, 'amount', e.target.value ? parseFloat(e.target.value) : '')} className="form-input col-span-5 text-right" />
+                                            {!viewMode && (
+                                                <div className="col-span-3 flex justify-end gap-1">
+                                                    <button type="button" onClick={() => onSetFullPayment(payment.id)} title="Set Full Amount" className="px-2 py-1 badge badge-green text-xs hover:opacity-80">Full</button>
+                                                    <button type="button" onClick={() => onRemovePayment(payment.id)} className="btn-icon text-negative hover:opacity-80 disabled:opacity-50" disabled={payments.length <= 1} aria-label="Remove payment"><IconTrash /></button>
+                                                </div>
+                                            )}
+                                        </div>
+                                        {METHODS_WITH_REF.has(payment.method) && (
+                                            <input
+                                                type="text"
+                                                value={payment.referenceNumber ?? ''}
+                                                onChange={e => onUpdatePayment(payment.id, 'referenceNumber', e.target.value)}
+                                                placeholder={getRefPlaceholder(payment.method)}
+                                                className="form-input text-xs py-1.5"
+                                                aria-label={`${payment.method} reference number`}
+                                            />
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                            {!viewMode && (
+                                <button type="button" onClick={onAddPayment} className="btn-link-danger text-sm font-semibold mt-2 flex items-center gap-1"><IconPlus /> {isReturnMode ? 'Add Refund Method' : 'Add Payment Method'}</button>
+                            )}
+                        </>
                     )}
                     {hasPositiveUpi && (
                         trimmedUpiId ? (

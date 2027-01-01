@@ -9,6 +9,7 @@ import { TransactionsLog } from './TransactionsLog.tsx';
 import { SalesForm } from './SalesForm.tsx';
 import { TransactionDetailModal } from './TransactionDetailModal.tsx';
 import { HeldBillsDrawer } from './sales/HeldBillsDrawer.tsx';
+import { ReturnInvoicePickerModal } from './sales/ReturnInvoicePickerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { IconPlus, IconScan, IconClock } from './icons.tsx';
@@ -49,6 +50,7 @@ export const SalesPage: React.FC = () => {
     const [quotationToRevise, setQuotationToRevise] = useState<Transaction | null>(null);
     const [heldBillToResume, setHeldBillToResume] = useState<HeldBill | null>(null);
     const [isHeldBillsOpen, setIsHeldBillsOpen] = useState(false);
+    const [isReturnPickerOpen, setIsReturnPickerOpen] = useState(false);
     const [quotationStatusFilter, setQuotationStatusFilter] = useState<QuotationFilter>('all');
     const [isViewMode, setIsViewMode] = useState(false);
     const [activeTab, setActiveTab] = useState<ActiveTab>('sales');
@@ -434,7 +436,11 @@ export const SalesPage: React.FC = () => {
                             </span>
                         )}
                     </button>
-                    {activeTab !== 'returns' && (
+                    {activeTab === 'returns' ? (
+                        <button type="button" onClick={() => setIsReturnPickerOpen(true)} className="btn-primary flex-shrink-0">
+                            <IconPlus className="h-4 w-4" /> New Credit Note
+                        </button>
+                    ) : (
                         <button type="button" onClick={tryOpenNewSale} className="btn-primary flex-shrink-0">
                             <IconPlus className="h-4 w-4" /> New Sale
                         </button>
@@ -490,6 +496,7 @@ export const SalesPage: React.FC = () => {
                 onCancel={handleCancelTransaction}
                 onDelete={handleDeleteTransaction}
                 onAddTransaction={tryOpenNewSale}
+                onNewReturn={() => setIsReturnPickerOpen(true)}
                 searchQuery={searchQuery}
                 setSearchQuery={setSearchQuery}
                 dateRange={dateRange}
@@ -539,6 +546,18 @@ export const SalesPage: React.FC = () => {
                     onConvertQuotation={handleConvertQuotationSubmit}
                     onClose={closeForm}
                     onViewReceipt={handleViewReceiptManual}
+                />
+            )}
+
+            {isReturnPickerOpen && (
+                <ReturnInvoicePickerModal
+                    transactions={transactions}
+                    currencySymbol={currencySymbol}
+                    onSelectSale={(sale) => {
+                        setIsReturnPickerOpen(false);
+                        handleReturnClick(sale);
+                    }}
+                    onClose={() => setIsReturnPickerOpen(false)}
                 />
             )}
 

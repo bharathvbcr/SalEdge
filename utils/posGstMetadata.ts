@@ -2,9 +2,9 @@ import { CartItem, SaleTotals } from '../components/sales/types.ts';
 import { InventoryItem, ProductType, Transaction } from '../types.ts';
 import { getGstRateForHsn, resolveGstMetadata } from '../indianGST.ts';
 import { computeSaleTotals } from './salePricing.ts';
-import { isSerialTrackedItem, parseTransactionSerials, serialsForQuantity } from './serialNumbers.ts';
+import { isSerialTrackedItem, normalizeSerial, parseTransactionSerials, serialsForQuantity } from './serialNumbers.ts';
 import { computeEditableMaxStock } from './quotationLifecycle.ts';
-import { isQuotationTransaction } from './transactionStatus.ts';
+import { isFinalizedSaleStatus, isQuotationTransaction } from './transactionStatus.ts';
 
 export interface RestoreCartItemsParams {
     sourceTransaction: Transaction;
@@ -12,6 +12,54 @@ export interface RestoreCartItemsParams {
     isQuotationSource?: boolean;
     inventory: InventoryItem[];
     productTypes: ProductType[];
+    existingTransactions?: Transaction[];
+}
+
+function getActiveReturnTracking(sourceTransactionId: string, existingTransactions: Transaction[]) {
+    const activeReturns = existingTransactions.filter(
+        t => t.type === 'Return' && t.originalTransactionId === sourceTransactionId && isFinalizedSaleStatus(t.status),
+    );
+    const returnedQtyById = new Map<string, number>();
+    const returnedSerialsLower = new Set<string>();
+    for (const ret of activeReturns) {
+        for (const item of ret.items) {
+            if (item.isCustom || item.isBuyback) continue;
+            returnedQtyById.set(item.id, (returnedQtyById.get(item.id) ?? 0) + item.quantity);
+            for (const sn of parseTransactionSerials(item.serialNumbers)) {
+                returnedSerialsLower.add(normalizeSerial(sn).toLowerCase());
+            }
+        }
+    }
+    return { returnedQtyById, returnedSerialsLower };
+}
+
+/**
+ * Computes total remaining returnable unit quantity for a finalized sale
+ * after subtracting active (non-cancelled) credit notes.
+ */
+export function getReturnableQuantityForSale(
+    sale: Transaction,
+    existingTransactions: Transaction[],
+): number {
+    if (sale.type !== 'Sale' || !isFinalizedSaleStatus(sale.status)) return 0;
+    const { returnedQtyById, returnedSerialsLower } = getActiveReturnTracking(sale.id, existingTransactions);
+    const remainingToConsume = new Map(returnedQtyById);
+    let totalRemaining = 0;
+
+    for (const item of sale.items) {
+        if (item.isCustom || item.isBuyback) continue;
+        const serials = parseTransactionSerials(item.serialNumbers);
+        if (serials.length > 0) {
+            const unreturnedSerials = serials.filter(sn => !returnedSerialsLower.has(normalizeSerial(sn).toLowerCase()));
+            totalRemaining += unreturnedSerials.length;
+        } else {
+            const alreadyReturned = remainingToConsume.get(item.id) ?? 0;
+            const consumed = Math.min(item.quantity, alreadyReturned);
+            remainingToConsume.set(item.id, alreadyReturned - consumed);
+            totalRemaining += Math.max(0, item.quantity - consumed);
+        }
+    }
+    return totalRemaining;
 }
 
 function findProductTypeForTransactionItem(
@@ -37,8 +85,14 @@ export function restoreCartItemsFromTransaction({
     isQuotationSource,
     inventory,
     productTypes,
+    existingTransactions = [],
 }: RestoreCartItemsParams): CartItem[] {
     const quotationSource = isQuotationSource ?? isQuotationTransaction(sourceTransaction);
+    const { returnedQtyById, returnedSerialsLower } = isReturnMode
+        ? getActiveReturnTracking(sourceTransaction.id, existingTransactions)
+        : { returnedQtyById: new Map<string, number>(), returnedSerialsLower: new Set<string>() };
+    const remainingToConsume = new Map(returnedQtyById);
+
     return sourceTransaction.items.flatMap(item => {
         if (isReturnMode && (item.isBuyback || item.isCustom)) return [];
         const invItem = inventory.find(i => i.id === item.id);
@@ -51,13 +105,56 @@ export function restoreCartItemsFromTransaction({
         const serialUnit = invItem ? isSerialTrackedItem(invItem) : serials.length === 1;
 
         if (isReturnMode) {
+            if (serials.length > 0) {
+                const availableSerials = serials.filter(
+                    sn => !returnedSerialsLower.has(normalizeSerial(sn).toLowerCase()),
+                );
+                const alreadyReturned = remainingToConsume.get(item.id) ?? 0;
+                const consumed = Math.min(item.quantity, alreadyReturned);
+                remainingToConsume.set(item.id, alreadyReturned - consumed);
+                const maxByQty = Math.max(0, item.quantity - consumed);
+                const cappedAvailable = availableSerials.slice(0, maxByQty);
+                if (cappedAvailable.length === 0) return [];
+                return [{
+                    itemId: item.id,
+                    name: item.name,
+                    quantity: cappedAvailable.length,
+                    price: item.price,
+                    purchasePrice: item.purchasePrice,
+                    serialNumbers: [...cappedAvailable],
+                    availableReturnSerials: [...cappedAvailable],
+                    returnDisposition: 'restock' as const,
+                    isBuyback: item.isBuyback,
+                    buybackBrand: item.buybackBrand,
+                    buybackCapacity: item.buybackCapacity,
+                    buybackSerialNumber: item.buybackSerialNumber,
+                    isCustom: item.isCustom,
+                    guaranteePeriodMonths: item.guaranteePeriodMonths,
+                    warrantyPeriodMonths: item.warrantyPeriodMonths,
+                    maxStock: cappedAvailable.length,
+                    isSerialUnit: serialUnit,
+                    discount: item.discount || { type: 'fixed', value: 0 },
+                    specifications: item.specifications || {},
+                    notes: item.notes || '',
+                    hsnCode,
+                    gstRate,
+                }];
+            }
+
+            const alreadyReturned = remainingToConsume.get(item.id) ?? 0;
+            const consumed = Math.min(item.quantity, alreadyReturned);
+            remainingToConsume.set(item.id, alreadyReturned - consumed);
+            const remainingQty = Math.max(0, item.quantity - consumed);
+            if (remainingQty <= 0) return [];
+
             return [{
                 itemId: item.id,
                 name: item.name,
-                quantity: 1,
+                quantity: remainingQty,
                 price: item.price,
                 purchasePrice: item.purchasePrice,
-                serialNumbers: serials.length > 0 ? serials : [''],
+                serialNumbers: serialsForQuantity(remainingQty),
+                returnDisposition: 'restock' as const,
                 isBuyback: item.isBuyback,
                 buybackBrand: item.buybackBrand,
                 buybackCapacity: item.buybackCapacity,
@@ -65,7 +162,7 @@ export function restoreCartItemsFromTransaction({
                 isCustom: item.isCustom,
                 guaranteePeriodMonths: item.guaranteePeriodMonths,
                 warrantyPeriodMonths: item.warrantyPeriodMonths,
-                maxStock: serials.length || item.quantity,
+                maxStock: remainingQty,
                 isSerialUnit: serialUnit,
                 discount: item.discount || { type: 'fixed', value: 0 },
                 specifications: item.specifications || {},
