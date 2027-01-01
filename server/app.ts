@@ -13,6 +13,7 @@ import { createUsersRoutes } from './routes/users.js';
 import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createAiRoutes, type AiRouteDeps } from './routes/ai.js';
 import { createExportRoutes } from './routes/exports.js';
+import { createReceiptRoutes } from './routes/receipts.js';
 import { createDataEventsHandler } from './routes/events.js';
 import { createCloseRoutes } from './routes/closes.js';
 import { createCheckoutHandler } from './routes/checkout.js';
@@ -103,6 +104,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         resolveDns: options.resolveDns,
     });
     const exportRoutes = createExportRoutes(db);
+    const receiptRoutes = createReceiptRoutes(db);
     const closeRoutes = createCloseRoutes(db);
     const commandRoutes = createCommandRoutes(db);
     const saleQueueRoutes = createSaleQueueRoutes(db);
@@ -321,6 +323,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     app.get('/api/exports/stock-valuation', auth.authMiddleware, auth.adminMiddleware, exportRoutes.stockValuationHandler);
     app.get('/api/exports/aging', auth.authMiddleware, auth.adminMiddleware, exportRoutes.agingExportHandler);
     app.get('/api/exports/ca-pack', auth.authMiddleware, auth.adminMiddleware, exportRoutes.caPackExportHandler);
+
+    // Server-side expense receipt file storage (admin-only).
+    app.post('/api/expenses/receipts', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, receiptRoutes.uploadReceiptHandler);
+    app.get('/api/expenses/receipts/:id', auth.authMiddleware, auth.adminMiddleware, receiptRoutes.downloadReceiptHandler);
+    app.delete('/api/expenses/receipts/:id', auth.authMiddleware, auth.adminMiddleware, workspaceGuard, receiptRoutes.deleteReceiptHandler);
 
     if (serveFrontend && fs.existsSync(distPath)) {
         app.use(express.static(distPath));

@@ -363,10 +363,11 @@ export function createExportRoutes(db: DbStore = getDefaultDb()) {
         const firmTransactions = firmId === 'all' ? allTransactions : allTransactions.filter(t => t.firmId === firmId);
         const firmPurchases = firmId === 'all' ? allPurchases : allPurchases.filter(p => p.firmId === firmId);
         const firmVouchers = firmId === 'all' ? allVouchers : allVouchers.filter(v => v.firmId === firmId);
+        const firmExpenses = firmId === 'all' ? allExpenses : allExpenses.filter(e => !e.firmId || e.firmId === firmId);
 
         const periodTransactions = filterByDateRange(firmTransactions, range);
         const periodPurchases = filterByDateRange(firmPurchases, range);
-        const periodExpenses = filterByDateRange(allExpenses, range);
+        const periodExpenses = filterByDateRange(firmExpenses, range);
         const periodVouchers = filterByDateRange(firmVouchers, range);
 
         const gstLookup = buildGstLookup(firms, suppliers);
@@ -377,7 +378,7 @@ export function createExportRoutes(db: DbStore = getDefaultDb()) {
             const profitLoss = computeProfitLoss(periodTransactions, periodExpenses);
             const gstReturns = firms
                 .filter(f => firmId === 'all' || f.id === firmId)
-                .map(f => buildFirmGstReturns(f, periodTransactions, periodPurchases, productTypes, gstLookup));
+                .map(f => buildFirmGstReturns(f, periodTransactions, periodPurchases, productTypes, gstLookup, periodExpenses));
             const receivablesAging = computePartyReceivablesAging(
                 firmTransactions,
                 undefined,
@@ -400,6 +401,8 @@ export function createExportRoutes(db: DbStore = getDefaultDb()) {
                 receivablesAging,
                 payablesAging,
                 stockValuation,
+                expenses: periodExpenses,
+                firms,
             });
 
             res.setHeader(

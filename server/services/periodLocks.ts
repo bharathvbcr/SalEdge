@@ -33,7 +33,7 @@ export function findCollectionPeriodLock(db: PeriodCloseLookup, key: string, pre
 
     const prevItems = Array.isArray(prevValue) ? prevValue : [];
     const nextItems = Array.isArray(nextValue) ? nextValue : [];
-    const isFirmScoped = key !== 'expenses';
+    const isFirmScoped = true;
 
     const toRecord = (item: unknown): Record<string, unknown> | null =>
         item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null;

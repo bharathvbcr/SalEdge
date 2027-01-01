@@ -14,6 +14,8 @@ import { purgeSecrets, readConfigGeminiKey, stripConfigSecrets } from './securit
 import { ensureSecureDir, ensureSecureFile } from './security/fileModes.js';
 import { backfillLegacyDefaults } from './legacyDefaults.js';
 import { CLOSE_COLLECTION_TYPES, LEDGER_SCHEMA, createLedgerStore, type LedgerStore } from './ledgerStore.js';
+import { DEFAULT_EXPENSE_CATEGORIES, migrateLegacyExpenses } from '../utils/expenses.js';
+import type { Expense } from '../types.js';
 
 export { computeFileSha256, verifySqliteFile } from './backups.js';
 export {
@@ -531,6 +533,29 @@ export function createDb(options: DbOptions = {}): DbStore {
         }
     }
 
+    /**
+     * One-time idempotent migration that converts legacy flat Expense records
+     * into single-line non-GST vouchers and seeds default Expense Categories
+     * across both workspaces without losing historical dates, amounts, or methods.
+     */
+    function migrateExpensesToVouchers(): void {
+        for (const ws of ['live', 'demo'] as const) {
+            const expKey = `${ws}:expenses`;
+            const rawExpenses = getDataRaw(expKey);
+            if (Array.isArray(rawExpenses) && rawExpenses.length > 0) {
+                const { expenses: migrated, migratedCount } = migrateLegacyExpenses(rawExpenses as Expense[]);
+                if (migratedCount > 0) {
+                    storeApi.setData(expKey, migrated);
+                }
+            }
+            const catKey = `${ws}:expenseCategories`;
+            const rawCats = getDataRaw(catKey);
+            if (!Array.isArray(rawCats) || rawCats.length === 0) {
+                storeApi.setData(catKey, DEFAULT_EXPENSE_CATEGORIES);
+            }
+        }
+    }
+
     function writeAuditArchiveForBackup(backupBasePath: string): { archivePath: string; manifestPath: string } {
         const archivePath = `${backupBasePath}.audit.jsonl`;
         const manifestPath = `${backupBasePath}.audit.sha256.json`;
@@ -706,6 +731,7 @@ export function createDb(options: DbOptions = {}): DbStore {
             migrateFromLegacyJson();
             migrateToWorkspaces();
             ledgerStore.migrateLegacyCloseCollections();
+            migrateExpensesToVouchers();
 
             if (appliedRestore) {
                 // Everyone signs in again: the copy may hold sessions revoked since.

@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { purgeSecrets } from './security/configSecrets.js';
 import { ensureSecureDir, ensureSecureFile } from './security/fileModes.js';
+import { getReceiptsRootDir } from './services/receiptStorage.js';
 
 export type BackupTier = 'manual' | 'scheduled' | 'shutdown' | 'pre-restore';
 
@@ -225,8 +226,24 @@ export interface BackupStoreDeps {
 export function createBackupStore(deps: BackupStoreDeps) {
     const { dataDir, dbPath } = deps;
     const backupDir = path.join(dataDir, 'backups');
+    const receiptsRootDir = getReceiptsRootDir(dataDir);
     const manifestPath = path.join(backupDir, 'manifest.json');
     const pendingRestorePath = path.join(dataDir, 'pending-restore.json');
+
+    function copyReceiptsSnapshot(targetDir: string): void {
+        if (!fs.existsSync(receiptsRootDir)) return;
+        fs.rmSync(targetDir, { recursive: true, force: true });
+        fs.cpSync(receiptsRootDir, targetDir, { recursive: true });
+    }
+
+    function restoreReceiptsSnapshot(sourceDir: string): void {
+        if (!fs.existsSync(sourceDir)) return;
+        const tmpReceiptsDir = path.join(dataDir, `.receipts.restoring.${process.pid}.tmp`);
+        fs.rmSync(tmpReceiptsDir, { recursive: true, force: true });
+        fs.cpSync(sourceDir, tmpReceiptsDir, { recursive: true });
+        fs.rmSync(receiptsRootDir, { recursive: true, force: true });
+        fs.renameSync(tmpReceiptsDir, receiptsRootDir);
+    }
 
     let lastBackupTimestampMs = 0;
 
@@ -393,7 +410,9 @@ export function createBackupStore(deps: BackupStoreDeps) {
             const sha256 = computeFileSha256(tmpPath);
             const stat = fs.statSync(tmpPath);
             fs.renameSync(tmpPath, dest);
-            deps.writeAuditArchive(dest.slice(0, -'.sqlite'.length));
+            const backupStem = dest.slice(0, -'.sqlite'.length);
+            deps.writeAuditArchive(backupStem);
+            copyReceiptsSnapshot(`${backupStem}.receipts`);
 
             const manifest = readBackupManifest();
             const verifiedAt = new Date().toISOString();
@@ -467,6 +486,7 @@ export function createBackupStore(deps: BackupStoreDeps) {
                 for (const file of [old.name, `${stem}.audit.jsonl`, `${stem}.audit.sha256.json`]) {
                     try { fs.unlinkSync(path.join(backupDir, file)); } catch { /* best effort */ }
                 }
+                try { fs.rmSync(path.join(backupDir, `${stem}.receipts`), { recursive: true, force: true }); } catch { /* best effort */ }
                 delete manifest.entries[old.name];
             }
         }
@@ -609,6 +629,7 @@ export function createBackupStore(deps: BackupStoreDeps) {
 
         fs.copyFileSync(dbPath, dest);
         ensureSecureFile(dest);
+        try { copyReceiptsSnapshot(`${dest.slice(0, -'.sqlite'.length)}.receipts`); } catch { /* best effort */ }
 
         try {
             scrubBackupFile(dest);
@@ -701,6 +722,7 @@ export function createBackupStore(deps: BackupStoreDeps) {
 
             ensureSecureFile(tmpRestorePath);
             fs.renameSync(tmpRestorePath, dbPath);
+            restoreReceiptsSnapshot(`${resolved.slice(0, -'.sqlite'.length)}.receipts`);
             fs.unlinkSync(pendingRestorePath);
             console.log(
                 `[restore] Applied staged cold restore from "${marker.backupName}"`

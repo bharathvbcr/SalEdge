@@ -561,13 +561,72 @@ export interface Customer extends CustomerMaster {
     serviceJobIds: string[];
 }
 
+export type ExpenseReceiptMimeType = 'image/jpeg' | 'image/png' | 'application/pdf';
+
+export interface ExpenseCategoryMaster {
+    id: string;
+    name: string;
+    defaultGstRate?: number;
+    defaultHsnSac?: string;
+    defaultItcEligible?: boolean;
+    isArchived?: boolean;
+    isSystem?: boolean;
+    createdAt?: string;
+    updatedAt?: string;
+}
+
+export interface ExpenseLineItem {
+    id: string;
+    categoryId?: string;
+    category: string;
+    description: string;
+    hsnSac?: string;
+    taxableValue: number;
+    gstRate: number;
+    cgstAmount: number;
+    sgstAmount: number;
+    igstAmount: number;
+    taxAmount: number;
+    lineTotal: number;
+    itcEligible: boolean;
+}
+
+export interface ExpenseReceiptAttachment {
+    id: string;
+    filename: string;
+    mimeType: ExpenseReceiptMimeType;
+    sizeBytes: number;
+    uploadedAt: string;
+    sha256?: string;
+}
+
 export interface Expense {
     id: string;
     date: string;
-    category: 'Rent' | 'Salaries' | 'Utilities' | 'Marketing' | 'Supplies' | 'Other';
+    /** Primary category label (first line item's category or legacy flat category). */
+    category: string;
+    /** Voucher summary description. */
     description: string;
+    /** Grand total paid across all lines (taxable + GST); equals flat amount for legacy expenses. */
     amount: number;
     method?: PaymentMethod;
+    /** Firm this expense voucher belongs to (used for Regular vs Composition ITC & firm filtering). */
+    firmId?: string;
+    vendorName?: string;
+    vendorGstin?: string;
+    supplierId?: string;
+    invoiceNumber?: string;
+    isGst?: boolean;
+    placeOfSupply?: string;
+    isInterstate?: boolean;
+    items?: ExpenseLineItem[];
+    subtotal?: number;
+    taxAmount?: number;
+    totalCgst?: number;
+    totalSgst?: number;
+    totalIgst?: number;
+    receipt?: ExpenseReceiptAttachment;
+    notes?: string;
 }
 
 export interface PeriodSummarySnapshot {

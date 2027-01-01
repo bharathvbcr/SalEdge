@@ -2,6 +2,7 @@ import { Transaction, Purchase, Expense, InventoryItem, InventoryLog, ProductTyp
 import { legacyCustomerKey } from './customerMigration.js';
 import { outstandingOpening } from './openingBalance.js';
 import { roundPaise } from '../indianGST.js';
+import { getExpenseLines } from './expenses.js';
 import { resolveTransactionTaxLines } from './gstBackfill.js';
 import { isExcludedFromTotals, isFinalizedSaleTransaction } from './transactionStatus.js';
 
@@ -272,7 +273,9 @@ export function computeProfitLoss(
 
     const expenseByCategory: Record<string, number> = {};
     expenses.forEach(e => {
-        expenseByCategory[e.category] = (expenseByCategory[e.category] || 0) + e.amount;
+        for (const line of getExpenseLines(e)) {
+            expenseByCategory[line.category] = (expenseByCategory[line.category] || 0) + line.lineTotal;
+        }
     });
     for (const category of Object.keys(expenseByCategory)) {
         expenseByCategory[category] = roundPaise(expenseByCategory[category]);

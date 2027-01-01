@@ -61,6 +61,7 @@ export const ALLOWED_KEYS = new Set([
     'warrantyLogs',
     'warrantyClaims',
     'expenses',
+    'expenseCategories',
     'inventoryLogs',
     'purchases',
     'purchaseInvoiceQueue',
