@@ -95,6 +95,7 @@ export const CustomerDetailModal: React.FC<{
 
     // Pricing & Credit form state
     const [creditLimit, setCreditLimit] = useState(customer.creditLimit?.toString() || '');
+    const [defaultPaymentTermsDays, setDefaultPaymentTermsDays] = useState(customer.defaultPaymentTermsDays?.toString() ?? '');
     const [openingBalance, setOpeningBalance] = useState(customer.openingBalance?.toString() || '');
     const [openingBalanceDate, setOpeningBalanceDate] = useState(customer.openingBalanceDate || todayIso());
     const [customPrices, setCustomPrices] = useState<Record<string, string>>(() => {
@@ -115,6 +116,7 @@ export const CustomerDetailModal: React.FC<{
         setProfileSaleCategory(customer.saleCategory || '');
         setProfileNotes(customer.notes || '');
         setCreditLimit(customer.creditLimit?.toString() || '');
+        setDefaultPaymentTermsDays(customer.defaultPaymentTermsDays?.toString() ?? '');
         setOpeningBalance(customer.openingBalance?.toString() || '');
         setOpeningBalanceDate(customer.openingBalanceDate || todayIso());
         const map: Record<string, string> = {};
@@ -141,6 +143,8 @@ export const CustomerDetailModal: React.FC<{
     const isPricingDirty = useMemo(() => {
         const initialCredit = customer.creditLimit?.toString() || '';
         if (creditLimit !== initialCredit) return true;
+        const initialTerms = customer.defaultPaymentTermsDays?.toString() ?? '';
+        if (defaultPaymentTermsDays.trim() !== initialTerms) return true;
         if (Number(openingBalance || 0) !== (customer.openingBalance ?? 0)) return true;
         if (Number(openingBalance || 0) !== 0 && openingBalanceDate !== (customer.openingBalanceDate || todayIso())) return true;
         const initialMap: Record<string, string> = {};
@@ -150,7 +154,7 @@ export const CustomerDetailModal: React.FC<{
             if ((customPrices[key] || '') !== (initialMap[key] || '')) return true;
         }
         return false;
-    }, [creditLimit, openingBalance, openingBalanceDate, customPrices, customer]);
+    }, [creditLimit, defaultPaymentTermsDays, openingBalance, openingBalanceDate, customPrices, customer]);
 
     const isDirty = isProfileDirty || isPricingDirty;
 
@@ -164,6 +168,7 @@ export const CustomerDetailModal: React.FC<{
         vehicleModel: customer.vehicleModel,
         saleCategory: customer.saleCategory,
         creditLimit: customer.creditLimit,
+        defaultPaymentTermsDays: customer.defaultPaymentTermsDays,
         openingBalance: customer.openingBalance,
         openingBalanceDate: customer.openingBalanceDate,
         customPrices: customer.customPrices,
@@ -206,8 +211,15 @@ export const CustomerDetailModal: React.FC<{
     };
 
     const handleSavePricing = () => {
+        const trimmedTerms = defaultPaymentTermsDays.trim();
+        const parsedTerms = trimmedTerms !== '' ? Number(trimmedTerms) : undefined;
+        if (parsedTerms !== undefined && (!Number.isInteger(parsedTerms) || parsedTerms < 0)) {
+            addToast('Default payment terms must be a whole number of days (0 or greater).', 'warning');
+            return;
+        }
         updateCustomer(buildUpdatedMaster({
             creditLimit: creditLimit ? Number(creditLimit) : undefined,
+            defaultPaymentTermsDays: parsedTerms,
             ...openingBalanceFields(openingBalance, openingBalanceDate),
             customPrices: Object.entries(customPrices)
                 .filter(([, v]) => v && Number(v) > 0)
@@ -809,19 +821,36 @@ export const CustomerDetailModal: React.FC<{
 
                     {activeTab === 'pricing' && (
                         <div className="space-y-4 max-w-lg">
-                            <FormField
-                                label="Credit Limit (₹)"
-                                labelClassName="text-sm font-semibold text-text-primary"
-                                hint="Sales on credit will warn when this limit is exceeded."
-                            >
-                                <FormInput
-                                    type="number"
-                                    value={creditLimit}
-                                    onChange={e => setCreditLimit(e.target.value)}
-                                    className="form-input"
-                                    placeholder="Leave empty for no limit"
-                                />
-                            </FormField>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <FormField
+                                    label="Credit Limit (₹)"
+                                    labelClassName="text-sm font-semibold text-text-primary"
+                                    hint="Sales on credit will warn when this limit is exceeded."
+                                >
+                                    <FormInput
+                                        type="number"
+                                        value={creditLimit}
+                                        onChange={e => setCreditLimit(e.target.value)}
+                                        className="form-input"
+                                        placeholder="Leave empty for no limit"
+                                    />
+                                </FormField>
+                                <FormField
+                                    label="Default Payment Terms (Days)"
+                                    labelClassName="text-sm font-semibold text-text-primary"
+                                    hint="Auto-fills due date on credit sales (0 = due on receipt)."
+                                >
+                                    <FormInput
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        value={defaultPaymentTermsDays}
+                                        onChange={e => setDefaultPaymentTermsDays(e.target.value)}
+                                        className="form-input"
+                                        placeholder="e.g. 15"
+                                    />
+                                </FormField>
+                            </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <FormField
                                     label="Opening Balance (₹)"

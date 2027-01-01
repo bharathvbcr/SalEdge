@@ -154,6 +154,7 @@ const AddCustomerModal: React.FC<{
     const [vehicleModel, setVehicleModel] = useState('');
     const [saleCategory, setSaleCategory] = useState('');
     const [creditLimit, setCreditLimit] = useState('');
+    const [defaultPaymentTermsDays, setDefaultPaymentTermsDays] = useState('');
     const [openingBalance, setOpeningBalance] = useState('');
     const [openingBalanceDate, setOpeningBalanceDate] = useState(todayIso);
     const [notes, setNotes] = useState('');
@@ -161,7 +162,7 @@ const AddCustomerModal: React.FC<{
 
     const isDirty = Boolean(
         name.trim() || phone.trim() || address.trim() || gstin.trim() ||
-        vehicleNumber.trim() || vehicleModel.trim() || saleCategory || creditLimit.trim() || openingBalance.trim() || notes.trim()
+        vehicleNumber.trim() || vehicleModel.trim() || saleCategory || creditLimit.trim() || defaultPaymentTermsDays.trim() || openingBalance.trim() || notes.trim()
     );
 
     const handleSubmit = (e: React.FormEvent) => {
@@ -184,6 +185,12 @@ const AddCustomerModal: React.FC<{
             }
         }
         setPhoneError('');
+        const trimmedTerms = defaultPaymentTermsDays.trim();
+        const parsedTerms = trimmedTerms !== '' ? Number(trimmedTerms) : undefined;
+        if (parsedTerms !== undefined && (!Number.isInteger(parsedTerms) || parsedTerms < 0)) {
+            addToast('Default payment terms must be a whole number of days (0 or greater).', 'warning');
+            return;
+        }
         const created = addCustomer({
             name: trimmedName,
             phone: normalizedPhone,
@@ -193,6 +200,7 @@ const AddCustomerModal: React.FC<{
             vehicleModel: vehicleModel.trim() || undefined,
             saleCategory: saleCategory || undefined,
             creditLimit: creditLimit ? Number(creditLimit) : undefined,
+            defaultPaymentTermsDays: parsedTerms,
             ...openingBalanceFields(openingBalance, openingBalanceDate),
             notes: notes.trim() || undefined,
         });
@@ -247,7 +255,7 @@ const AddCustomerModal: React.FC<{
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div>
                             <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-gstin">
                                 GSTIN (Optional)
@@ -274,6 +282,21 @@ const AddCustomerModal: React.FC<{
                                 onChange={e => setCreditLimit(e.target.value)}
                                 className="form-input"
                                 placeholder="Leave empty for no limit"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-text-muted mb-1" htmlFor="new-cust-payment-terms">
+                                Payment Terms (Days)
+                            </label>
+                            <input
+                                id="new-cust-payment-terms"
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={defaultPaymentTermsDays}
+                                onChange={e => setDefaultPaymentTermsDays(e.target.value)}
+                                className="form-input"
+                                placeholder="e.g. 15 (0 = due on receipt)"
                             />
                         </div>
                     </div>

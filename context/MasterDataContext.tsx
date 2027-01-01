@@ -141,6 +141,7 @@ export const MasterDataProvider: React.FC<{ children: ReactNode }> = ({ children
                 name: master.name,
                 phone: master.phone,
                 creditLimit: master.creditLimit,
+                defaultPaymentTermsDays: master.defaultPaymentTermsDays,
                 customPrices: master.customPrices,
                 notes: master.notes,
             };

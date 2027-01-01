@@ -32,7 +32,7 @@ import {
 import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { consumeSaleCustomerPrefill, consumeProRataSalePrefill, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
-import { addDaysToDateKey, todayKeyLocal } from '../utils/localDate.ts';
+import { resolveDefaultDueDate } from '../utils/localDate.ts';
 import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { MobileScanModal } from './MobileScanModal.tsx';
@@ -169,6 +169,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         updateField('paymentDueDate', v);
         if (v) clearErrors('paymentDueDate');
     }, [updateField, clearErrors]);
+    const setPaymentDueDateFromUser = useCallback((v: string) => {
+        dueDateTouchedRef.current = true;
+        setPaymentDueDate(v);
+    }, [setPaymentDueDate]);
     const setNotes = useCallback((v: string) => updateField('notes', v), [updateField]);
     const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>(undefined);
     const [customerSearchQuery, setCustomerSearchQuery] = useState('');
@@ -207,6 +211,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     // Set the moment the user (or a restored draft) deliberately chooses a
     // payment amount, so total changes stop snapping it back to full.
     const paymentTouchedRef = useRef(false);
+    // Set when the user edits paymentDueDate manually or when editing a saved bill.
+    const dueDateTouchedRef = useRef(false);
 
     const customerIndex = useMemo(() => buildCustomerIndex(transactions, customers), [transactions, customers]);
     const customerSuggestions = useMemo(
@@ -248,6 +254,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             if (transactionToEdit) {
                 setSaleDate(new Date(sourceTransaction.date).toISOString().split('T')[0]);
                 setInvoiceNumber(sourceTransaction.invoiceNumber || '');
+                dueDateTouchedRef.current = true;
                 setPaymentDueDate(sourceTransaction.paymentDueDate || '');
                 setValidUntil(sourceTransaction.validUntil ? sourceTransaction.validUntil.slice(0, 10) : defaultValidUntilDate(sourceTransaction.date));
                 setPointsToRedeem(sourceTransaction.redeemedPoints || 0);
@@ -496,7 +503,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 const loyaltyPoints = Math.max(0, financials.loyaltyPoints + (transactionToEdit?.redeemedPoints ?? 0));
                 const tier = getCustomerTier(financials.totalSpent, loyaltySettings.tiers);
                 const tierDiscountPercent = getTierDiscountPercent(tier, loyaltySettings);
-                setSelectedCustomerData({ totalSpent: financials.totalSpent, totalDue: financials.totalDue, lastSeen, loyaltyPoints, tier, creditLimit: profile?.creditLimit, tierDiscountPercent });
+                setSelectedCustomerData({ totalSpent: financials.totalSpent, totalDue: financials.totalDue, lastSeen, loyaltyPoints, tier, creditLimit: profile?.creditLimit, defaultPaymentTermsDays: profile?.defaultPaymentTermsDays, tierDiscountPercent });
                 if (tierDiscountPercent > 0 && !transactionToEdit && overallDiscount.value === 0 && !finalPriceLocked) {
                     setOverallDiscount({ type: 'percentage', value: tierDiscountPercent });
                 }
@@ -553,6 +560,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             } else setCreditLimitWarning(null);
         } else setCreditLimitWarning(null);
     }, [selectedCustomerData, amountDue]);
+
+    useEffect(() => {
+        if (transactionToEdit || viewMode || isReturnMode) return;
+        if (amountDue <= 0.01) return;
+        if (dueDateTouchedRef.current) return;
+        const resolved = resolveDefaultDueDate(saleDate, selectedCustomerData?.defaultPaymentTermsDays, 15);
+        if (resolved && resolved !== paymentDueDate) {
+            setPaymentDueDate(resolved);
+        }
+    }, [transactionToEdit, viewMode, isReturnMode, amountDue, saleDate, selectedCustomerData?.defaultPaymentTermsDays, paymentDueDate, setPaymentDueDate]);
 
     const availableInventory = useMemo(() => {
         const cartItemIds = cart.map(item => item.itemId);
@@ -961,8 +978,8 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     ? [{ ...prev[0], amount: 0 }]
                     : [{ id: Date.now(), method: getLastPaymentMethod(), amount: 0 }]
             );
-            if (!paymentDueDate) {
-                setPaymentDueDate(addDaysToDateKey(saleDate || todayKeyLocal(), 15));
+            if (!dueDateTouchedRef.current || !paymentDueDate) {
+                setPaymentDueDate(resolveDefaultDueDate(saleDate, selectedCustomerData?.defaultPaymentTermsDays, 15));
             }
         }
     };
@@ -1331,7 +1348,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             saleDate={saleDate} firmUpiId={activeFirm.financials.upiId}
             firmName={activeFirm.shopDetails.name}
             invoiceNote={invoiceNumber.trim() ? `Invoice ${invoiceNumber.trim()}` : 'POS Sale'}
-            paymentDueDate={paymentDueDate} setPaymentDueDate={setPaymentDueDate}
+            paymentDueDate={paymentDueDate} setPaymentDueDate={setPaymentDueDateFromUser}
             amountDue={amountDue} totalPaid={totalPaid} totals={totals}
             additionalCharges={additionalCharges} setAdditionalCharges={setAdditionalCharges}
             currencySymbol={currencySymbol} viewMode={viewMode} isReturnMode={isReturnMode}
