@@ -1,8 +1,10 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useAppData } from '../context/AppDataContext.tsx';
+import { useMasterData } from '../context/MasterDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
-import { IconBuildingBank, IconWallet, IconPlus, IconTrash } from './icons.tsx';
+import { IconBuildingBank, IconDownload, IconPrint, IconWallet, IconPlus, IconTrash } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { PageHeader } from './PageHeader.tsx';
@@ -12,6 +14,10 @@ import { PaymentVoucher } from '../types.ts';
 import { computeBalances } from '../utils/bankingBalances.ts';
 import { consumeOpenVoucherFormRequest } from '../utils/pageActions.ts';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
+import { formatVoucherAllocationSummary } from '../utils/voucherAllocations.ts';
+import { createPaymentReceiptPdf } from '../utils/documentPdf.ts';
+import { buildPaymentReceiptWhatsAppMessage, openWhatsApp } from '../utils/whatsappShare.ts';
+import { legacyCustomerKey } from '../utils/customerMigration.ts';
 
 const StatCard: React.FC<{ label: string; value: string; icon: React.ReactElement; colorClass?: string }> = ({ label, value, icon, colorClass = 'text-text-primary' }) => (
     <div className="bg-bg-secondary p-4 rounded-xl shadow-lg border border-border-color flex items-center gap-4">
@@ -26,10 +32,12 @@ const StatCard: React.FC<{ label: string; value: string; icon: React.ReactElemen
 );
 
 export const BankingPage: React.FC = () => {
-    const { paymentVouchers, deletePaymentVoucher, transactions, expenses, purchases } = useAppData();
-    const { defaultFirm } = useConfig();
-    const { addPaymentVoucher } = useAppData();
+    const { paymentVouchers, addPaymentVoucher, deletePaymentVoucher, transactions, expenses, purchases } = useAppData();
+    const { customers, suppliers } = useMasterData();
+    const { config, defaultFirm } = useConfig();
+    const { addToast } = useToast();
     const { t, subtitle } = useTerminology();
+    const currencySymbol = defaultFirm?.financials.currencySymbol || '₹';
     
     const [voucherType, setVoucherType] = useState<'Receipt' | 'Payment' | null>(null);
     const [voucherPrefill, setVoucherPrefill] = useState<ReturnType<typeof consumeOpenVoucherFormRequest>>(null);
@@ -53,6 +61,57 @@ export const BankingPage: React.FC = () => {
     );
 
     const sortedVouchers = useMemo(() => [...paymentVouchers].sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime()), [paymentVouchers]);
+
+    const resolvePartyContact = useCallback((v: PaymentVoucher) => {
+        if (v.partyType === 'Supplier') {
+            const sup = suppliers.find(s => s.id === v.partyId);
+            return { phone: sup?.phone, address: sup?.address, gstin: sup?.gstin };
+        }
+        if (v.partyType === 'Customer') {
+            const cust = customers.find(c =>
+                c.id === v.partyId ||
+                (v.partyId && legacyCustomerKey(c.name, c.phone) === v.partyId.toLowerCase().trim()),
+            );
+            return { phone: cust?.phone, address: cust?.address, gstin: cust?.gstin };
+        }
+        return {};
+    }, [customers, suppliers]);
+
+    const handleDownloadVoucherPdf = useCallback((v: PaymentVoucher) => {
+        const firm = config.firms.find(f => f.id === v.firmId) || defaultFirm;
+        const contact = resolvePartyContact(v);
+        const generated = createPaymentReceiptPdf(v, firm, {
+            partyPhone: contact.phone,
+            partyAddress: contact.address,
+            partyGstin: contact.gstin,
+        });
+        generated.pdf.save(generated.filename);
+        addToast('Payment receipt PDF downloaded.', 'success');
+    }, [config.firms, defaultFirm, resolvePartyContact, addToast]);
+
+    const handlePrintVoucher = useCallback((v: PaymentVoucher) => {
+        const firm = config.firms.find(f => f.id === v.firmId) || defaultFirm;
+        const contact = resolvePartyContact(v);
+        const generated = createPaymentReceiptPdf(v, firm, {
+            partyPhone: contact.phone,
+            partyAddress: contact.address,
+            partyGstin: contact.gstin,
+        });
+        generated.pdf.autoPrint();
+        const blobUrl = generated.pdf.output('bloburl');
+        const win = window.open(String(blobUrl), '_blank', 'noopener,noreferrer');
+        if (!win) {
+            generated.pdf.save(generated.filename);
+            addToast('Popup blocked — downloaded receipt PDF instead.', 'info');
+        }
+    }, [config.firms, defaultFirm, resolvePartyContact, addToast]);
+
+    const handleShareVoucherWhatsApp = useCallback((v: PaymentVoucher) => {
+        const firm = config.firms.find(f => f.id === v.firmId) || defaultFirm;
+        const contact = resolvePartyContact(v);
+        const message = buildPaymentReceiptWhatsAppMessage(v, firm, config.preferences.whatsappTemplates);
+        openWhatsApp(contact.phone, message);
+    }, [config.firms, config.preferences.whatsappTemplates, defaultFirm, resolvePartyContact]);
 
     const filteredVouchers = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
@@ -145,6 +204,11 @@ export const BankingPage: React.FC = () => {
                                                 Deposit Applied{v.serviceJobId ? ` · ${v.serviceJobId}` : ''}
                                             </span>
                                         )}
+                                        {v.allocations && v.allocations.length > 0 && (
+                                            <div className="text-xs text-text-secondary mt-0.5">
+                                                {formatVoucherAllocationSummary(v, currencySymbol)}
+                                            </div>
+                                        )}
                                         {v.notes && <div className="text-xs text-text-muted mt-0.5">{v.notes}</div>}
                                     </td>
                                     <td>
@@ -158,7 +222,40 @@ export const BankingPage: React.FC = () => {
                                         {v.type === 'Receipt' ? v.amount.toFixed(2) : '-'}
                                     </td>
                                     <td className="text-center">
-                                        <button type="button" onClick={() => setVoucherToDelete(v)} className="btn-icon text-negative hover:opacity-80" aria-label="Delete voucher"><IconTrash/></button>
+                                        <div className="inline-flex items-center justify-center gap-1">
+                                            {v.type !== 'Contra' && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handlePrintVoucher(v)}
+                                                        className="btn-icon text-text-secondary hover:text-text-primary"
+                                                        aria-label={`Print receipt for ${v.partyName}`}
+                                                        title="Print receipt"
+                                                    >
+                                                        <IconPrint className="h-4 w-4" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDownloadVoucherPdf(v)}
+                                                        className="btn-icon text-text-secondary hover:text-text-primary"
+                                                        aria-label={`Download PDF receipt for ${v.partyName}`}
+                                                        title="Download PDF"
+                                                    >
+                                                        <IconDownload className="h-4 w-4" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleShareVoucherWhatsApp(v)}
+                                                        className="px-2 py-0.5 text-[11px] font-semibold rounded bg-status-green-bg text-positive hover:opacity-80"
+                                                        aria-label={`Share WhatsApp receipt with ${v.partyName}`}
+                                                        title="Share on WhatsApp"
+                                                    >
+                                                        WA
+                                                    </button>
+                                                </>
+                                            )}
+                                            <button type="button" onClick={() => setVoucherToDelete(v)} className="btn-icon text-negative hover:opacity-80" aria-label="Delete voucher"><IconTrash/></button>
+                                        </div>
                                     </td>
                                 </tr>
                             )) : sortedVouchers.length === 0 ? (
@@ -205,7 +302,7 @@ export const BankingPage: React.FC = () => {
                     key={voucherPrefill?.intentId != null ? `intent-${voucherPrefill.intentId}` : `manual-${voucherType}`}
                     type={voucherType}
                     initialData={voucherPrefill ?? undefined}
-                    onSave={voucher => Boolean(addPaymentVoucher(voucher))}
+                    onSave={voucher => addPaymentVoucher(voucher)}
                     onClose={() => { setVoucherType(null); setVoucherPrefill(null); }}
                 />
             )}

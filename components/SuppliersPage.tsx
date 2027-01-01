@@ -18,7 +18,7 @@ import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 import { SupplierDetailModal } from './SupplierDetailModal.tsx';
 import { computeSupplierSummary } from '../utils/partyLedger.ts';
 import { supplierFormSchema, SupplierFormValues } from '../utils/formSchemas.ts';
-import { requestOpenMigrationWizard } from '../utils/pageActions.ts';
+import { requestOpenMigrationWizard, requestOpenVoucherForm } from '../utils/pageActions.ts';
 import { openingBalanceFields, todayIso } from '../utils/openingBalance.ts';
 
 const SupplierForm: React.FC<{
@@ -244,6 +244,16 @@ export const SuppliersView: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     purchases={purchases}
                     paymentVouchers={paymentVouchers}
                     onClose={() => setSelectedSupplier(null)}
+                    onMakePayment={onNavigate ? (supplier, suggestedAmount) => {
+                        requestOpenVoucherForm('Payment', {
+                            partyType: 'Supplier',
+                            partyId: supplier.id,
+                            partyName: supplier.name,
+                            amount: suggestedAmount,
+                        });
+                        setSelectedSupplier(null);
+                        onNavigate('Banking');
+                    } : undefined}
                 />
             )}
             {supplierToDelete && (

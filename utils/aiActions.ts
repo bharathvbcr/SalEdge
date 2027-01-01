@@ -42,7 +42,7 @@ export interface AiActionDeps {
     customers?: CustomerMaster[];
     transactions: Transaction[];
     addExpense: (expense: Omit<Expense, 'id'>) => boolean | void;
-    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => boolean | void;
+    addPaymentVoucher: (voucher: Omit<PaymentVoucher, 'id'>) => boolean | void | Promise<unknown>;
 }
 
 function normalizeName(name: string): string {

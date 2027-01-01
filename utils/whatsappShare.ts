@@ -1,4 +1,5 @@
-import { WhatsAppTemplateKey, WhatsAppTemplatePreset, WhatsAppTemplatesConfig } from '../types.ts';
+import { Firm, PaymentVoucher, WhatsAppTemplateKey, WhatsAppTemplatePreset, WhatsAppTemplatesConfig } from '../types.ts';
+import { formatVoucherAllocationSummary } from './voucherAllocations.ts';
 
 export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppTemplatePreset, WhatsAppTemplatesConfig> = {
     english: {
@@ -9,6 +10,8 @@ export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppTemplatePreset, WhatsApp
             'Hello {customerName},\nHere is your quotation #{invoiceNumber} from {shopName} ({date}).\nItems: {itemsSummary}\nEstimated Total: {totalAmount}\n\nPlease reply to confirm your order. Thank you!',
         paymentReminder:
             'Hello {customerName},\nThis is a friendly payment reminder from {shopName}.\nInvoice: #{invoiceNumber} | Overdue: {overdueDays}\nAmount Due: {amountDue}\nPay via UPI: {upiLink}\n\nPlease ignore if already paid. Thank you!',
+        paymentReceipt:
+            'Hello {customerName},\nThank you! Here is your payment receipt from {shopName}.\nVoucher: #{voucherNumber} | Date: {date}\nAmount: {amountPaid} ({paymentMethod})\nReference: {referenceNumber}\nSettled Against: {allocationsSummary}\n\nThank you for your business!',
         ledgerStatement:
             'Hello {customerName},\nHere is your account statement summary from {shopName} as of {date}.\n{ledgerSummary}\nClosing Balance Due: {amountDue}\nPay via UPI: {upiLink}\n\nThank you!',
         serviceReceipt:
@@ -22,6 +25,8 @@ export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppTemplatePreset, WhatsApp
             'Namaste {customerName} ji,\n{shopName} ki taraf se aapka Quotation #{invoiceNumber} ({date}).\nItems: {itemsSummary}\nEstimate Total: {totalAmount}\n\nOrder confirm karne ke liye reply karein. Dhanyavaad!',
         paymentReminder:
             'Namaste {customerName} ji,\n{shopName} ki taraf se vinamra payment reminder.\nBill: #{invoiceNumber} | Pending: {overdueDays}\nBaki Rashi: {amountDue}\nUPI Link: {upiLink}\n\nAgar payment ho chuka hai to kripya ignore karein. Dhanyavaad!',
+        paymentReceipt:
+            'Namaste {customerName} ji,\n{shopName} ki taraf se aapki payment receipt:\nVoucher: #{voucherNumber} | Date: {date}\nRashi: {amountPaid} ({paymentMethod})\nReference: {referenceNumber}\nBill Settlement: {allocationsSummary}\n\nDhanyavaad!',
         ledgerStatement:
             'Namaste {customerName} ji,\n{shopName} ka aapka khata statement ({date} tak):\n{ledgerSummary}\nKul Baki Rashi: {amountDue}\nUPI se pay karein: {upiLink}\n\nDhanyavaad!',
         serviceReceipt:
@@ -36,15 +41,20 @@ export interface TemplatePlaceholderMeta {
 }
 
 export const TEMPLATE_PLACEHOLDERS: TemplatePlaceholderMeta[] = [
-    { token: '{customerName}', label: 'Customer Name', templates: ['invoice', 'quotation', 'paymentReminder', 'ledgerStatement', 'serviceReceipt'] },
-    { token: '{shopName}', label: 'Shop Name', templates: ['invoice', 'quotation', 'paymentReminder', 'ledgerStatement', 'serviceReceipt'] },
-    { token: '{shopPhone}', label: 'Shop Phone', templates: ['invoice', 'quotation', 'paymentReminder', 'ledgerStatement', 'serviceReceipt'] },
+    { token: '{customerName}', label: 'Customer Name', templates: ['invoice', 'quotation', 'paymentReminder', 'paymentReceipt', 'ledgerStatement', 'serviceReceipt'] },
+    { token: '{shopName}', label: 'Shop Name', templates: ['invoice', 'quotation', 'paymentReminder', 'paymentReceipt', 'ledgerStatement', 'serviceReceipt'] },
+    { token: '{shopPhone}', label: 'Shop Phone', templates: ['invoice', 'quotation', 'paymentReminder', 'paymentReceipt', 'ledgerStatement', 'serviceReceipt'] },
     { token: '{invoiceNumber}', label: 'Invoice / Quote #', templates: ['invoice', 'quotation', 'paymentReminder'] },
     { token: '{documentType}', label: 'Document Type', templates: ['invoice'] },
-    { token: '{date}', label: 'Date', templates: ['invoice', 'quotation', 'paymentReminder', 'ledgerStatement', 'serviceReceipt'] },
+    { token: '{date}', label: 'Date', templates: ['invoice', 'quotation', 'paymentReminder', 'paymentReceipt', 'ledgerStatement', 'serviceReceipt'] },
     { token: '{dueDate}', label: 'Due Date', templates: ['invoice', 'paymentReminder'] },
     { token: '{totalAmount}', label: 'Total Amount', templates: ['invoice', 'quotation', 'serviceReceipt'] },
     { token: '{amountDue}', label: 'Amount Due', templates: ['invoice', 'paymentReminder', 'ledgerStatement'] },
+    { token: '{voucherNumber}', label: 'Voucher #', templates: ['paymentReceipt'] },
+    { token: '{amountPaid}', label: 'Amount Paid', templates: ['paymentReceipt'] },
+    { token: '{paymentMethod}', label: 'Payment Method', templates: ['paymentReceipt'] },
+    { token: '{referenceNumber}', label: 'Reference No.', templates: ['paymentReceipt'] },
+    { token: '{allocationsSummary}', label: 'Settled Bills', templates: ['paymentReceipt'] },
     { token: '{overdueDays}', label: 'Overdue Aging', templates: ['paymentReminder'] },
     { token: '{itemsSummary}', label: 'Items Summary', templates: ['invoice', 'quotation'] },
     { token: '{ledgerSummary}', label: 'Ledger Summary', templates: ['ledgerStatement'] },
@@ -65,6 +75,7 @@ export function mergeWhatsAppTemplates(
         invoice: saved?.invoice !== undefined ? saved.invoice : fallback.invoice,
         quotation: saved?.quotation !== undefined ? saved.quotation : fallback.quotation,
         paymentReminder: saved?.paymentReminder !== undefined ? saved.paymentReminder : fallback.paymentReminder,
+        paymentReceipt: saved?.paymentReceipt !== undefined ? saved.paymentReceipt : fallback.paymentReceipt,
         ledgerStatement: saved?.ledgerStatement !== undefined ? saved.ledgerStatement : fallback.ledgerStatement,
         serviceReceipt: saved?.serviceReceipt !== undefined ? saved.serviceReceipt : fallback.serviceReceipt,
     };
@@ -155,6 +166,29 @@ export function renderWhatsAppTemplate(
         .join('\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+}
+
+export function buildPaymentReceiptWhatsAppMessage(
+    voucher: PaymentVoucher,
+    firm?: Firm,
+    savedTemplates?: Partial<WhatsAppTemplatesConfig> | null,
+): string {
+    const templates = mergeWhatsAppTemplates(savedTemplates);
+    const currency = firm?.financials.currencySymbol || '₹';
+    const formattedDate = Number.isNaN(Date.parse(voucher.date))
+        ? voucher.date
+        : new Date(voucher.date).toLocaleDateString('en-IN');
+    return renderWhatsAppTemplate(templates.paymentReceipt, {
+        customerName: voucher.partyName,
+        shopName: firm?.shopDetails.name || 'SalEdge',
+        shopPhone: firm?.shopDetails.phone || '',
+        voucherNumber: voucher.id,
+        date: formattedDate,
+        amountPaid: `${currency}${voucher.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        paymentMethod: voucher.method,
+        referenceNumber: voucher.referenceNumber || '',
+        allocationsSummary: formatVoucherAllocationSummary(voucher, currency),
+    });
 }
 
 export function buildWhatsAppUrl(phone: string | undefined | null, message: string): string {

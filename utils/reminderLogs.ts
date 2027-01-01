@@ -1,4 +1,4 @@
-import { Customer, ReminderLog, Transaction } from '../types.js';
+import { Customer, PaymentVoucher, ReminderLog, Transaction } from '../types.js';
 import { computeTransactionBalanceDue } from './transactionStatus.js';
 
 export const MAX_REMINDER_LOGS = 2000;
@@ -120,14 +120,15 @@ export interface CustomerOverdueMeta {
 export function computeCustomerOverdueMeta(
     customer: Pick<Customer, 'transactionIds' | 'totalDue'>,
     transactions: Transaction[],
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    paymentVouchers?: readonly PaymentVoucher[],
 ): CustomerOverdueMeta {
     if (customer.totalDue <= 0) {
         return { overdueDays: 0, oldestDueDate: null, dueInvoiceCount: 0 };
     }
 
     const txIdSet = new Set(customer.transactionIds);
-    const dueSales = transactions.filter(t => txIdSet.has(t.id) && computeTransactionBalanceDue(t) > 0);
+    const dueSales = transactions.filter(t => txIdSet.has(t.id) && computeTransactionBalanceDue(t, paymentVouchers) > 0);
 
     if (dueSales.length === 0) {
         return { overdueDays: 0, oldestDueDate: null, dueInvoiceCount: 0 };

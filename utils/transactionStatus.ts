@@ -1,4 +1,5 @@
-import type { Transaction } from '../types.js';
+import type { PaymentVoucher, Transaction } from '../types.js';
+import { getAllocatedAmountForBill } from './voucherAllocations.js';
 
 export type TransactionStatus = Transaction['status'];
 export type EffectiveQuotationStatus = 'Open' | 'Converted' | 'Expired';
@@ -54,11 +55,15 @@ export function isFinalizedSaleTransaction(t: Pick<Transaction, 'status'>): bool
  * and any other non-billable status, so reminders and UPI links never ask for it.
  */
 export function computeTransactionBalanceDue(
-    t: Pick<Transaction, 'status' | 'type' | 'total' | 'payments'>
+    t: Pick<Transaction, 'status' | 'type' | 'total' | 'payments'> & { id?: string },
+    paymentVouchers?: readonly PaymentVoucher[],
 ): number {
     if (!isFinalizedSaleTransaction(t) || t.type === 'Return') return 0;
     const paid = t.payments.reduce((sum, p) => sum + p.amount, 0);
-    return Math.max(0, Math.round((t.total - paid) * 100) / 100);
+    const allocated = t.id && paymentVouchers?.length
+        ? getAllocatedAmountForBill('Sale', t.id, paymentVouchers)
+        : 0;
+    return Math.max(0, Math.round((t.total - paid - allocated) * 100) / 100);
 }
 
 /** Formats a Date as local YYYY-MM-DD for timezone-safe date-only comparison. */

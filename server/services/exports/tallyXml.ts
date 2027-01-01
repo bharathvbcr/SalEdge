@@ -10,10 +10,18 @@ import {
 import { parseDateValue } from '../../../utils/partyLedger.js';
 import { isExcludedFromTotals, toLocalDateKey } from '../../../utils/transactionStatus.js';
 
+export interface TallyBillAllocation {
+    name: string;
+    billType: 'Agst Ref' | 'Advance' | 'On Account';
+    /** Matches the parent party ledger entry sign convention. */
+    amount: number;
+}
+
 export interface TallyLedgerEntry {
     ledgerName: string;
     /** TallyPrime sign convention: negative = Debit (ISDEEMEDPOSITIVE=Yes), positive = Credit (ISDEEMEDPOSITIVE=No). */
     amount: number;
+    billAllocations?: TallyBillAllocation[];
 }
 
 export interface TallyVoucherSpec {
@@ -57,19 +65,29 @@ function buildSettlementVoucher(
     amount: number,
     method: string | undefined,
     partyLedger: string,
-    meta: Pick<TallyVoucherSpec, 'date' | 'voucherNumber' | 'narration'>
+    meta: Pick<TallyVoucherSpec, 'date' | 'voucherNumber' | 'narration'>,
+    partyBillAllocations?: TallyBillAllocation[],
 ): TallyVoucherSpec | null {
     const value = roundPaise(amount);
     if (value <= 0) return null;
     const moneyLedger = ledgerNameForMethod(method);
     const [debit, credit] = voucherType === 'Receipt' ? [moneyLedger, partyLedger] : [partyLedger, moneyLedger];
+    const hasAllocations = Boolean(partyBillAllocations && partyBillAllocations.length > 0);
     const voucher: TallyVoucherSpec = {
         ...meta,
         voucherType,
         partyLedgerName: partyLedger,
         entries: [
-            { ledgerName: debit, amount: -value },
-            { ledgerName: credit, amount: value },
+            {
+                ledgerName: debit,
+                amount: -value,
+                ...(hasAllocations && debit === partyLedger ? { billAllocations: partyBillAllocations } : {}),
+            },
+            {
+                ledgerName: credit,
+                amount: value,
+                ...(hasAllocations && credit === partyLedger ? { billAllocations: partyBillAllocations } : {}),
+            },
         ],
     };
     validateVoucherBalance(voucher);
@@ -190,7 +208,36 @@ function buildPaymentVoucherSpec(v: PaymentVoucher): TallyVoucherSpec | null {
         narration: [v.notes, v.referenceNumber ? `Ref: ${v.referenceNumber}` : ''].filter(Boolean).join(' | ') || `${v.type} Voucher`,
     };
     if (v.type !== 'Contra') {
-        return buildSettlementVoucher(v.type, v.amount, v.method, v.partyName || 'Suspense Account', meta);
+        // Party ledger sign: Receipt credits party (+), Payment debits party (-).
+        const partySign = v.type === 'Receipt' ? 1 : -1;
+        const billAllocations: TallyBillAllocation[] | undefined =
+            Array.isArray(v.allocations) && v.allocations.length > 0
+                ? v.allocations
+                    .filter(a => Number.isFinite(a.amount) && a.amount > 0)
+                    .map(a => {
+                        const signedAmount = roundPaise(a.amount) * partySign;
+                        if (a.type === 'Against Bill') {
+                            return {
+                                name: a.billNumber || a.billId || v.id,
+                                billType: 'Agst Ref' as const,
+                                amount: signedAmount,
+                            };
+                        }
+                        if (a.type === 'Advance') {
+                            return {
+                                name: v.referenceNumber || v.id,
+                                billType: 'Advance' as const,
+                                amount: signedAmount,
+                            };
+                        }
+                        return {
+                            name: '',
+                            billType: 'On Account' as const,
+                            amount: signedAmount,
+                        };
+                    })
+                : undefined;
+        return buildSettlementVoucher(v.type, v.amount, v.method, v.partyName || 'Suspense Account', meta, billAllocations);
     }
 
     const amount = roundPaise(v.amount);
@@ -240,11 +287,22 @@ function serializeVoucher(v: TallyVoucherSpec): string {
     const entriesXml = v.entries
         .map(entry => {
             const isDeemedPositive = entry.amount < 0 ? 'Yes' : 'No';
+            const billsXml = entry.billAllocations?.length
+                ? '\n' + entry.billAllocations
+                    .map(b =>
+                        `            <BILLALLOCATIONS.LIST>\n` +
+                        (b.name ? `              <NAME>${escapeXml(b.name)}</NAME>\n` : '') +
+                        `              <BILLTYPE>${escapeXml(b.billType)}</BILLTYPE>\n` +
+                        `              <AMOUNT>${b.amount.toFixed(2)}</AMOUNT>\n` +
+                        `            </BILLALLOCATIONS.LIST>`
+                    )
+                    .join('\n')
+                : '';
             return (
                 `          <ALLLEDGERENTRIES.LIST>\n` +
                 `            <LEDGERNAME>${escapeXml(entry.ledgerName)}</LEDGERNAME>\n` +
                 `            <ISDEEMEDPOSITIVE>${isDeemedPositive}</ISDEEMEDPOSITIVE>\n` +
-                `            <AMOUNT>${entry.amount.toFixed(2)}</AMOUNT>\n` +
+                `            <AMOUNT>${entry.amount.toFixed(2)}</AMOUNT>${billsXml}\n` +
                 `          </ALLLEDGERENTRIES.LIST>`
             );
         })

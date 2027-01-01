@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Customer, CustomerMaster, Transaction, ServiceJob, ServiceJobStatus, WarrantyLog, PaymentVoucher } from '../types.ts';
-import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales, IconTrash, IconDownload, IconClock } from './icons.tsx';
+import { IconPrint, IconBox, IconTool, IconShieldCheck, IconSales, IconTrash, IconDownload, IconClock, IconWallet } from './icons.tsx';
 import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
 import { TabBar } from './TabBar.tsx';
 import { FormField, FormInput } from './FormField.tsx';
@@ -55,7 +55,8 @@ export const CustomerDetailModal: React.FC<{
     paymentVouchers?: PaymentVoucher[];
     onClose: () => void;
     onStartSale?: (customer: Customer) => void;
-}> = ({ customer, transactions, serviceJobs, warrantyLogs, paymentVouchers = [], onClose, onStartSale }) => {
+    onReceivePayment?: (customer: Customer) => void;
+}> = ({ customer, transactions, serviceJobs, warrantyLogs, paymentVouchers = [], onClose, onStartSale, onReceivePayment }) => {
     const { config, defaultFirm } = useConfig();
     const { productTypes, customers, updateCustomer, deleteCustomer } = useMasterData();
     const { reminderLogs, logReminder } = useAppData();
@@ -74,8 +75,8 @@ export const CustomerDetailModal: React.FC<{
     );
     const inReminderCooldown = isWithinCooldown(latestReminder);
     const overdueMeta = useMemo(
-        () => computeCustomerOverdueMeta(customer, transactions),
-        [customer, transactions]
+        () => computeCustomerOverdueMeta(customer, transactions, Date.now(), paymentVouchers),
+        [customer, transactions, paymentVouchers]
     );
     const saleCategories = config.preferences.saleCategories ?? [];
 
@@ -885,6 +886,15 @@ export const CustomerDetailModal: React.FC<{
                             className="btn-primary flex items-center gap-2"
                         >
                             <IconSales className="h-4 w-4" /> Start Sale
+                        </button>
+                    )}
+                    {onReceivePayment && userRole === 'admin' && (
+                        <button
+                            type="button"
+                            onClick={() => onReceivePayment(customer)}
+                            className="btn-success flex items-center gap-2"
+                        >
+                            <IconWallet className="h-4 w-4" /> Receive Payment
                         </button>
                     )}
                     {customer.totalDue > 0 && (

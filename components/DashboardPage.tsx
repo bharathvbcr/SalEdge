@@ -10,8 +10,8 @@ import { AiInsightsWidget } from './AiInsightsWidget.tsx';
 import { IconDownload, IconAlertTriangle, IconTrendingUp, IconTrendingDown, IconChevronDown, IconStar, IconClock, IconWallet, IconBuildingBank, IconBox, IconReceipt, IconChevronRight, IconSales, IconScan, IconCharging, IconShieldCheck, IconPrint } from './icons.tsx';
 import { requestOpenSale } from '../utils/mobileSaleQueue.ts';
 import { requestOpenServiceJob, requestWarrantySearch, requestInventorySearch, requestViewReceipt } from '../utils/pageActions.ts';
-import { Transaction, Expense, Purchase, Page } from '../types.ts';
-import { isExcludedFromTotals } from '../utils/transactionStatus.ts';
+import { Transaction, Expense, Purchase, PaymentVoucher, Page } from '../types.ts';
+import { computeTransactionBalanceDue, isExcludedFromTotals } from '../utils/transactionStatus.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useWorkspace } from '../context/WorkspaceContext.tsx';
@@ -236,7 +236,7 @@ const WarrantyExpiryWidget: React.FC = () => {
     );
 };
 
-const OverduePaymentsSection: React.FC<{ transactions: Transaction[] }> = ({ transactions }) => {
+const OverduePaymentsSection: React.FC<{ transactions: Transaction[]; paymentVouchers: PaymentVoucher[] }> = ({ transactions, paymentVouchers }) => {
     const { config } = useConfig();
     
     const overdueItems = useMemo(() => {
@@ -245,8 +245,7 @@ const OverduePaymentsSection: React.FC<{ transactions: Transaction[] }> = ({ tra
         return transactions
             .filter(t => t.status === 'Due')
             .map(t => {
-                const totalPaid = t.payments.reduce((sum, p) => sum + p.amount, 0);
-                const dueAmount = t.total - totalPaid;
+                const dueAmount = computeTransactionBalanceDue(t, paymentVouchers);
                 const dueDate = new Date(t.paymentDueDate || t.date);
                 dueDate.setHours(0, 0, 0, 0);
                 const daysOverdue = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
@@ -262,7 +261,7 @@ const OverduePaymentsSection: React.FC<{ transactions: Transaction[] }> = ({ tra
             })
             .filter(item => item.dueAmount > 0.01 && item.daysOverdue > 0)
             .sort((a, b) => b.daysOverdue - a.daysOverdue);
-    }, [transactions, config.firms]);
+    }, [transactions, paymentVouchers, config.firms]);
 
     if (overdueItems.length === 0) return null;
 
@@ -832,8 +831,7 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
         return transactions
             .filter(t => t.status === 'Due')
             .map(t => {
-                const paid = t.payments.reduce((sum, p) => sum + p.amount, 0);
-                const dueAmount = t.total - paid;
+                const dueAmount = computeTransactionBalanceDue(t, paymentVouchers);
                 const dueDate = new Date(t.paymentDueDate || t.date);
                 dueDate.setHours(0, 0, 0, 0);
                 const daysOverdue = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
@@ -841,7 +839,7 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
             })
             .filter(item => item.dueAmount > 0.01 && item.daysOverdue > 0)
             .sort((a, b) => b.daysOverdue - a.daysOverdue);
-    }, [transactions]);
+    }, [transactions, paymentVouchers]);
 
     const handleExport = () => {
         // ... (existing export logic)
@@ -1025,7 +1023,7 @@ export const DashboardPage: React.FC<{ onNavigate?: (page: Page) => void }> = ({
                     
                     <AlertsWidget lowStockItems={lowStockItems} overdueTransactions={overdueTransactions} onNavigate={onNavigate} />
                     <UpcomingDuesSection isAdmin={isAdmin} />
-                    <OverduePaymentsSection transactions={transactions} />
+                    <OverduePaymentsSection transactions={transactions} paymentVouchers={paymentVouchers} />
                     
                     <div className="card-section-padded">
                          <h3 className="text-lg font-bold text-text-primary mb-4">{isAdmin ? 'Financial Summary' : 'Sales Summary'}</h3>
