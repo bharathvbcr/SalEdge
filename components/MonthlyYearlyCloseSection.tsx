@@ -5,7 +5,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { FormField, FormTextarea } from './FormField.tsx';
-import { Modal } from './Modal.tsx';
+import { Modal, ModalCloseButton } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { IconLock } from './icons.tsx';
 import { computeMonthlyBreakdownForYear, computePeriodSummary } from '../utils/periodSummary.ts';
@@ -273,7 +273,14 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
             )}
 
             {showMonthModal && (
-                <Modal onClose={() => setShowMonthModal(false)} ariaLabel="Month-end close" size="md">
+                <Modal
+                    onClose={() => setShowMonthModal(false)}
+                    ariaLabel="Month-end close"
+                    size="md"
+                    isDirty={closeForm.formState.isDirty}
+                    dirtyTitle="Discard Month-End Close Notes?"
+                    dirtyMessage="You have unsaved notes for this month-end close. Closing will discard them."
+                >
                     <form onSubmit={closeForm.handleSubmit(handleMonthClose)} className="p-6" noValidate>
                         <h3 className="text-lg font-bold text-text-primary mb-1">
                             {existingMonthClose ? 'Update Month Close' : 'Close Month'}
@@ -295,7 +302,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                             <FormTextarea {...closeForm.register('notes')} className="form-input min-h-[72px]" rows={2} />
                         </FormField>
                         <div className="flex justify-end gap-2 mt-6">
-                            <button type="button" onClick={() => setShowMonthModal(false)} className="btn-secondary">Cancel</button>
+                            <ModalCloseButton onFallbackClose={() => setShowMonthModal(false)} className="btn-secondary">Cancel</ModalCloseButton>
                             <button type="submit" className="btn-primary">
                                 {existingMonthClose ? 'Update Close' : 'Confirm Close'}
                             </button>
@@ -305,7 +312,14 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
             )}
 
             {showYearModal && (
-                <Modal onClose={() => setShowYearModal(false)} ariaLabel="Year-end close" size="md">
+                <Modal
+                    onClose={() => setShowYearModal(false)}
+                    ariaLabel="Year-end close"
+                    size="md"
+                    isDirty={closeForm.formState.isDirty}
+                    dirtyTitle="Discard Year-End Close Notes?"
+                    dirtyMessage="You have unsaved notes for this year-end close. Closing will discard them."
+                >
                     <form onSubmit={closeForm.handleSubmit(handleYearClose)} className="p-6" noValidate>
                         <h3 className="text-lg font-bold text-text-primary mb-1">
                             {existingYearClose ? 'Update Year Close' : 'Close Year'}
@@ -325,7 +339,7 @@ export const MonthlyYearlyCloseSection: React.FC<MonthlyYearlyCloseSectionProps>
                             <FormTextarea {...closeForm.register('notes')} className="form-input min-h-[72px]" rows={2} />
                         </FormField>
                         <div className="flex justify-end gap-2 mt-6">
-                            <button type="button" onClick={() => setShowYearModal(false)} className="btn-secondary">Cancel</button>
+                            <ModalCloseButton onFallbackClose={() => setShowYearModal(false)} className="btn-secondary">Cancel</ModalCloseButton>
                             <button type="submit" className="btn-primary">
                                 {existingYearClose ? 'Update Close' : 'Confirm Close'}
                             </button>

@@ -33,6 +33,9 @@ export const MobileScanModal: React.FC<MobileScanModalProps> = ({ onScan, onClos
             overlayClassName="!z-[60] !p-0 !items-stretch !justify-stretch"
             closeOnBackdrop={false}
             ariaLabel={title}
+            isDirty={manualCode.trim().length > 0}
+            dirtyTitle="Discard Entered Serial?"
+            dirtyMessage="You have typed a serial or barcode that has not been submitted yet. Closing will discard it."
         >
             <ModalHeader title={title} onClose={onClose} className="flex-shrink-0" />
             <div className="flex-1 p-4 flex flex-col gap-4 overflow-y-auto max-w-xl w-full mx-auto">

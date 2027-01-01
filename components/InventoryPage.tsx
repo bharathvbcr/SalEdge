@@ -21,7 +21,10 @@ import { PageHeader } from './PageHeader.tsx';
 import { TabBar } from './TabBar.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { PaginationBar } from './PaginationBar.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
+import { DraftRestoreBanner } from './DraftRestoreBanner.tsx';
+import { useModalDraft } from '../hooks/useModalDraft.ts';
+import { computeRecordVersion } from '../utils/modalDraft.ts';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
@@ -51,7 +54,8 @@ const ProductFormModal: React.FC<{
         register,
         handleSubmit,
         watch,
-        formState: { errors },
+        reset,
+        formState: { errors, isDirty },
     } = useForm<ProductFormValues>({
         resolver: zodResolver(productFormSchema),
         mode: 'onBlur',
@@ -70,6 +74,34 @@ const ProductFormModal: React.FC<{
             defaultWarrantyMonths: String(product?.defaultWarrantyMonths ?? 0),
         },
     });
+
+    const [restoredFromDraft, setRestoredFromDraft] = useState(false);
+    const watchedValues = watch();
+    const modalIsDirty = isDirty || restoredFromDraft;
+    const recordVersion = useMemo(() => (product ? computeRecordVersion(product) : undefined), [product]);
+
+    const {
+        hasDraft,
+        savedAt: draftSavedAt,
+        isStale: isDraftStale,
+        staleReason: draftStaleReason,
+        restoreDraft,
+        discardDraft,
+        clearDraft,
+    } = useModalDraft<ProductFormValues>({
+        modalId: 'product-form',
+        entityId: product?.id ?? 'new',
+        data: watchedValues,
+        isDirty: modalIsDirty,
+        recordVersion,
+    });
+
+    const handleRestoreDraft = () => {
+        const d = restoreDraft();
+        if (!d) return;
+        reset(d, { keepDefaultValues: true });
+        setRestoredFromDraft(true);
+    };
 
     const onValid = (values: ProductFormValues) => {
         const saveData = {
@@ -90,6 +122,7 @@ const ProductFormModal: React.FC<{
         };
         const openAddStock = openAddStockOnSubmitRef.current;
         openAddStockOnSubmitRef.current = false;
+        clearDraft();
         onSave(product ? { ...saveData, id: product.id } : saveData, { openAddStock });
     };
 
@@ -100,9 +133,27 @@ const ProductFormModal: React.FC<{
     const specsRequired = isBatterySpecRequired(watch('category'));
 
     return (
-        <Modal onClose={onClose} size="lg" ariaLabel={product ? 'Edit Product Type' : 'Add New Product Type'}>
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel={product ? 'Edit Product Type' : 'Add New Product Type'}
+            isDirty={modalIsDirty}
+            dirtyTitle={product ? 'Discard Product Changes?' : 'Discard New Product?'}
+            dirtyMessage="You have unsaved product details. Closing will discard them."
+            onDiscard={clearDraft}
+        >
             <ModalHeader title={product ? 'Edit Product Type' : 'Add New Product Type'} onClose={onClose} />
                 <form onSubmit={handleSubmit(onValid)} className="p-6 max-h-[70vh] overflow-y-auto" noValidate>
+                    {hasDraft && (
+                        <DraftRestoreBanner
+                            savedAt={draftSavedAt}
+                            isStale={isDraftStale}
+                            staleReason={draftStaleReason}
+                            onRestore={handleRestoreDraft}
+                            onDiscard={discardDraft}
+                            className="mb-4"
+                        />
+                    )}
                     <div className="space-y-4">
                         <h4 className="text-base font-semibold text-text-primary">Basic Information</h4>
                         <div className="grid grid-cols-2 gap-4">
@@ -176,7 +227,7 @@ const ProductFormModal: React.FC<{
 
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
-                            <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                            <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                             <button
                                 type="submit"
                                 onClick={() => { openAddStockOnSubmitRef.current = false; }}

@@ -6,7 +6,10 @@ import { useConfig } from '../context/ConfigContext.tsx';
 import { StandbyReturnInput, useAppData } from '../context/AppDataContext.tsx';
 import { generateWarrantyClaimPdf } from '../utils/warrantyClaimPdf.ts';
 import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
+import { DraftRestoreBanner } from './DraftRestoreBanner.tsx';
+import { useModalDraft } from '../hooks/useModalDraft.ts';
+import { computeRecordVersion } from '../utils/modalDraft.ts';
 import { StandbyReturnModal } from './StandbyReturnModal.tsx';
 import {
     getAvailableStandbyBatteries,
@@ -31,6 +34,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
     const currency = defaultFirm?.financials.currencySymbol || '₹';
     const { transactions, warrantyLogs, warrantyClaims, standbyBatteries, serviceJobs, assignStandbyToJob, settleStandbyReturn } = useAppData();
     const [isEditing, setIsEditing] = useState(false);
+    const [baselineJob, setBaselineJob] = useState<ServiceJob>(job);
     const [formData, setFormData] = useState<ServiceJob>(job);
     const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
     const [chargeAmountInput, setChargeAmountInput] = useState<string>(
@@ -69,6 +73,62 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
         ? transactions.find(t => t.id === formData.transactionId)
         : undefined;
     const billingFirm = (formData.firmId ? config.firms.find(f => f.id === formData.firmId) : undefined) || defaultFirm;
+
+    const baselineChargeInput =
+        baselineJob.chargeAmount !== undefined && baselineJob.chargeAmount !== null
+            ? String(baselineJob.chargeAmount)
+            : '';
+
+    const isDirty = useMemo(() => {
+        if (!isEditing) return false;
+        return (
+            JSON.stringify(formData) !== JSON.stringify(baselineJob) ||
+            chargeAmountInput !== baselineChargeInput ||
+            Boolean(assignStandbyId)
+        );
+    }, [isEditing, formData, baselineJob, chargeAmountInput, baselineChargeInput, assignStandbyId]);
+
+    const draftPayload = useMemo(() => ({
+        formData,
+        chargeAmountInput,
+        assignStandbyId,
+        assignDeposit,
+        assignDailyRate,
+        assignMethod,
+        assignExpectedReturn,
+    }), [formData, chargeAmountInput, assignStandbyId, assignDeposit, assignDailyRate, assignMethod, assignExpectedReturn]);
+
+    const recordVersion = useMemo(() => computeRecordVersion(job), [job]);
+
+    const {
+        hasDraft,
+        savedAt: draftSavedAt,
+        isStale: isDraftStale,
+        staleReason: draftStaleReason,
+        restoreDraft,
+        discardDraft,
+        clearDraft,
+    } = useModalDraft({
+        modalId: 'service-job-detail',
+        entityId: job.id,
+        firmId: billingFirm?.id,
+        data: draftPayload,
+        isDirty,
+        recordVersion,
+    });
+
+    const handleRestoreDraft = () => {
+        const restored = restoreDraft();
+        if (!restored) return;
+        if (restored.formData) setFormData(restored.formData);
+        if (typeof restored.chargeAmountInput === 'string') setChargeAmountInput(restored.chargeAmountInput);
+        if (typeof restored.assignStandbyId === 'string') setAssignStandbyId(restored.assignStandbyId);
+        if (typeof restored.assignDeposit === 'string') setAssignDeposit(restored.assignDeposit);
+        if (typeof restored.assignDailyRate === 'string') setAssignDailyRate(restored.assignDailyRate);
+        if (restored.assignMethod) setAssignMethod(restored.assignMethod);
+        if (typeof restored.assignExpectedReturn === 'string') setAssignExpectedReturn(restored.assignExpectedReturn);
+        setIsEditing(true);
+    };
 
     const clearFieldError = (field: keyof ServiceJobValidationErrors) => {
         setErrors(prev => {
@@ -132,6 +192,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                 : ''
         );
         if (!(await onUpdate(updatedJob))) return;
+        let finalJob = updatedJob;
         if (!updatedJob.standbyLoaner && assignStandbyId && updatedJob.status !== ServiceJobStatus.DELIVERED) {
             const assigned = await assignStandbyToJob(updatedJob.id, {
                 standbyBatteryId: assignStandbyId,
@@ -141,10 +202,13 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                 dailyRentalRate: Math.max(0, Number(assignDailyRate) || 0),
             });
             if (assigned) {
+                finalJob = assigned;
                 setFormData(assigned);
                 setAssignStandbyId('');
             }
         }
+        setBaselineJob(finalJob);
+        clearDraft();
         setIsEditing(false);
     });
 
@@ -184,10 +248,27 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
 
     return (
         <>
-        <Modal onClose={onClose} size="lg" ariaLabel={`Job Details: ${job.id}`}>
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel={`Job Details: ${job.id}`}
+            isDirty={isDirty}
+            dirtyTitle="Discard Service Job Edits?"
+            dirtyMessage="You have unsaved changes to this service job. Closing will discard them."
+            onDiscard={clearDraft}
+        >
             <ModalHeader title={`Job Details: ${job.id}`} onClose={onClose} />
 
                 <div className="flex-1 overflow-y-auto p-6 space-y-4 max-h-[60vh]">
+                    {hasDraft && (
+                        <DraftRestoreBanner
+                            savedAt={draftSavedAt}
+                            isStale={isDraftStale}
+                            staleReason={draftStaleReason}
+                            onRestore={handleRestoreDraft}
+                            onDiscard={discardDraft}
+                        />
+                    )}
                     {isEditing ? (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <FormField label="Customer Name" required error={errors.customerName}>
@@ -644,7 +725,7 @@ export const ServiceJobDetailModal: React.FC<ServiceJobDetailModalProps> = ({ jo
                         )}
                     </div>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Close</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Close</ModalCloseButton>
                         {isEditing ? (
                             <button type="button" onClick={() => void handleSave()} disabled={busy} className="btn-primary">Save Changes</button>
                         ) : (

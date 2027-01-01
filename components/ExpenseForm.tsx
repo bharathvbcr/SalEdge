@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Expense, PaymentMethod } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { expenseFormSchema, ExpenseFormValues } from '../utils/formSchemas.ts';
 import type { ExpenseFormPrefill } from '../utils/pageActions.ts';
@@ -40,7 +40,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({ expense, initialData, 
         register,
         handleSubmit,
         reset,
-        formState: { errors },
+        formState: { errors, isDirty },
     } = useForm<ExpenseFormValues>({
         resolver: zodResolver(expenseFormSchema),
         mode: 'onBlur',
@@ -69,7 +69,14 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({ expense, initialData, 
     const paymentMethods: PaymentMethod[] = ['Cash', 'UPI', 'Card', 'Bank Transfer'];
 
     return (
-        <Modal onClose={onClose} size="md" ariaLabel={expense ? 'Edit Expense' : 'Log New Expense'}>
+        <Modal
+            onClose={onClose}
+            size="md"
+            ariaLabel={expense ? 'Edit Expense' : 'Log New Expense'}
+            isDirty={isDirty}
+            dirtyTitle={expense ? 'Discard Expense Changes?' : 'Discard New Expense?'}
+            dirtyMessage="You have unsaved expense details. Closing will discard them."
+        >
             <ModalHeader title={expense ? 'Edit Expense' : 'Log New Expense'} onClose={onClose} />
             <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                 <div className="grid grid-cols-2 gap-4">
@@ -95,7 +102,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({ expense, initialData, 
                 </FormField>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                         <button type="submit" className="btn-primary">Save Expense</button>
                     </div>
                 </ModalFooter>

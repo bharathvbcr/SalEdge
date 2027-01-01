@@ -18,7 +18,7 @@ import { consumeViewReceiptRequest, ProRataSalePrefill } from '../utils/pageActi
 import { clearSaleDraft } from '../utils/saleDraft.ts';
 import { getEffectiveQuotationStatus, isNonSaleTransaction, isQuotationTransaction, EffectiveQuotationStatus } from '../utils/transactionStatus.ts';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
-import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
+import { Modal, ModalFooter, ModalHeader, ModalCloseButton } from './Modal.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { TabBar } from './TabBar.tsx';
 import { usePageIntent } from '../hooks/usePageIntent.ts';
@@ -598,6 +598,9 @@ export const SalesPage: React.FC = () => {
                     onClose={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
                     size="sm"
                     ariaLabel="Cancel Invoice"
+                    isDirty={cancelReason.trim().length > 0}
+                    dirtyTitle="Discard Cancellation Reason?"
+                    dirtyMessage="You have entered a cancellation reason. Closing will discard it."
                 >
                     <ModalHeader
                         title={`Cancel ${transactionToCancel.type === 'Return' ? 'Return' : 'Invoice'} ${transactionToCancel.invoiceNumber || transactionToCancel.id}`}
@@ -631,13 +634,12 @@ export const SalesPage: React.FC = () => {
                         </div>
                     </div>
                     <ModalFooter>
-                        <button
-                            type="button"
-                            onClick={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
+                        <ModalCloseButton
+                            onFallbackClose={() => { setTransactionToCancel(null); setCancelReason(''); setCancelStockWarnings(null); }}
                             className="btn-secondary"
                         >
                             Keep Invoice
-                        </button>
+                        </ModalCloseButton>
                         <button
                             type="button"
                             onClick={confirmCancelTransaction}

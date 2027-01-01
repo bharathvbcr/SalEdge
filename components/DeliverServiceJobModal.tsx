@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ServiceJob } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import {
     computeServiceTaxBreakdown,
     DEFAULT_SERVICE_SAC,
@@ -32,14 +32,24 @@ export const DeliverServiceJobModal: React.FC<DeliverServiceJobModalProps> = ({
     const { transactions } = useAppData();
 
     const initialFirmId = job.firmId || defaultFirm?.id || config.firms[0]?.id || '';
-    const [chargeAmountStr, setChargeAmountStr] = useState<string>(
-        job.chargeAmount !== undefined && job.chargeAmount !== null ? String(job.chargeAmount) : '0'
-    );
+    const initialChargeStr = job.chargeAmount !== undefined && job.chargeAmount !== null ? String(job.chargeAmount) : '0';
+    const [chargeAmountStr, setChargeAmountStr] = useState<string>(initialChargeStr);
     const [firmId, setFirmId] = useState<string>(initialFirmId);
     const [paymentStatus, setPaymentStatus] = useState<ServicePaymentStatus>(job.paymentStatus || 'Paid');
     const [paymentMethod, setPaymentMethod] = useState<ServicePaymentMethod>(job.paymentMethod || 'Cash');
     const [paymentDueDate, setPaymentDueDate] = useState<string>('');
     const [sacCode, setSacCode] = useState<string>(job.sacCode ?? DEFAULT_SERVICE_SAC);
+
+    const isDirty = useMemo(() => {
+        return (
+            chargeAmountStr !== initialChargeStr ||
+            firmId !== initialFirmId ||
+            paymentStatus !== (job.paymentStatus || 'Paid') ||
+            paymentMethod !== (job.paymentMethod || 'Cash') ||
+            paymentDueDate !== '' ||
+            sacCode !== (job.sacCode ?? DEFAULT_SERVICE_SAC)
+        );
+    }, [chargeAmountStr, initialChargeStr, firmId, initialFirmId, paymentStatus, job.paymentStatus, paymentMethod, job.paymentMethod, paymentDueDate, sacCode, job.sacCode]);
 
     const selectedFirm = useMemo(
         () => config.firms.find(f => f.id === firmId) || defaultFirm || config.firms[0],
@@ -80,7 +90,14 @@ export const DeliverServiceJobModal: React.FC<DeliverServiceJobModalProps> = ({
     };
 
     return (
-        <Modal onClose={onClose} size="md" ariaLabel={`Deliver Service Job ${job.id}`}>
+        <Modal
+            onClose={onClose}
+            size="md"
+            ariaLabel={`Deliver Service Job ${job.id}`}
+            isDirty={isDirty}
+            dirtyTitle="Discard Delivery Details?"
+            dirtyMessage="You have modified delivery charge or payment details. Closing will discard them."
+        >
             <ModalHeader title={`Deliver Service Job — ${job.id}`} onClose={onClose} />
             <form onSubmit={handleSubmit} className="p-6 space-y-4">
                 <div className="p-3 rounded-lg bg-bg-tertiary border border-border-color/60 text-sm space-y-1">
@@ -258,7 +275,7 @@ export const DeliverServiceJobModal: React.FC<DeliverServiceJobModalProps> = ({
 
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                         <button type="submit" className="btn-success">
                             {hasExistingTransaction
                                 ? 'Mark Delivered & Reprint'

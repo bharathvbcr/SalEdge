@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { api, ApiUser } from '../utils/api.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { LoadingSpinner } from './LoadingSpinner.tsx';
@@ -166,8 +166,15 @@ export const UserManagement: React.FC = () => {
             </ul>
 
             {resetUser && (
-                <Modal onClose={() => setResetUser(null)} size="sm" ariaLabel={`Reset password for ${resetUser.username}`}>
-                    <ModalHeader title={`Reset Password — ${resetUser.username}`} onClose={() => setResetUser(null)} />
+                <Modal
+                    onClose={() => { setResetUser(null); resetForm.reset(); }}
+                    size="sm"
+                    ariaLabel={`Reset password for ${resetUser.username}`}
+                    isDirty={resetForm.formState.isDirty}
+                    dirtyTitle="Discard Password Reset?"
+                    dirtyMessage="You have entered a new password that has not been saved yet. Closing will discard it."
+                >
+                    <ModalHeader title={`Reset Password — ${resetUser.username}`} onClose={() => { setResetUser(null); resetForm.reset(); }} />
                     <form onSubmit={resetForm.handleSubmit(onResetValid)} className="p-4 space-y-4" noValidate>
                         <FormField
                             label="New password (min 6 chars)"
@@ -183,7 +190,7 @@ export const UserManagement: React.FC = () => {
                         </FormField>
                         <ModalFooter>
                             <div className="flex gap-3 ml-auto w-full">
-                                <button type="button" onClick={() => setResetUser(null)} className="btn-secondary flex-1">Cancel</button>
+                                <ModalCloseButton onFallbackClose={() => { setResetUser(null); resetForm.reset(); }} className="btn-secondary flex-1">Cancel</ModalCloseButton>
                                 <button type="submit" disabled={resetForm.formState.isSubmitting} className="btn-primary flex-1 disabled:opacity-50">
                                     Update Password
                                 </button>

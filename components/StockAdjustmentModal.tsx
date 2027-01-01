@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { InventoryItem, ProductType } from '../types.ts';
 import { useAppData } from '../context/AppDataContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
 import { isSerialTrackedItem } from '../utils/serialNumbers.ts';
 import { createStockAdjustmentSchema, StockAdjustmentFormValues } from '../utils/formSchemas.ts';
@@ -22,7 +22,7 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
     const {
         register,
         handleSubmit,
-        formState: { errors },
+        formState: { errors, isDirty },
     } = useForm<StockAdjustmentFormValues>({
         resolver: zodResolver(schema),
         mode: 'onBlur',
@@ -38,7 +38,14 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
     };
 
     return (
-        <Modal onClose={onClose} size="md" ariaLabel="Adjust Stock">
+        <Modal
+            onClose={onClose}
+            size="md"
+            ariaLabel="Adjust Stock"
+            isDirty={isDirty}
+            dirtyTitle="Discard Stock Adjustment?"
+            dirtyMessage="You have unsaved stock quantity or reason changes. Closing will discard them."
+        >
             <ModalHeader title="Adjust Stock" onClose={onClose} />
             <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                 <div>
@@ -73,7 +80,7 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({ item
                 </FormField>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                         <button type="submit" className="btn-primary">Save Adjustment</button>
                     </div>
                 </ModalFooter>

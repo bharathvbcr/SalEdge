@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Supplier, Purchase, PaymentVoucher } from '../types.ts';
 import { IconDownload, IconShoppingBag, IconWallet, IconTruck } from './icons.tsx';
-import { Modal, ModalFooter, ModalHeader } from './Modal.tsx';
+import { Modal, ModalFooter, ModalHeader, ModalCloseButton } from './Modal.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
@@ -117,7 +117,15 @@ export const SupplierDetailModal: React.FC<{
         .join(' • ');
 
     return (
-        <Modal onClose={onClose} size="xl" overlayClassName="!z-[110]" ariaLabel={`Supplier: ${supplier.name}`}>
+        <Modal
+            onClose={onClose}
+            size="xl"
+            overlayClassName="!z-[110]"
+            ariaLabel={`Supplier: ${supplier.name}`}
+            isDirty={Boolean(fromDate || toDate)}
+            dirtyTitle="Close Supplier Statement?"
+            dirtyMessage="You have selected a custom statement date range. Closing will clear your filter."
+        >
             <ModalHeader title={supplier.name} subtitle={subtitleParts} onClose={onClose} />
 
             <div className="p-6 grid grid-cols-2 md:grid-cols-4 gap-4 border-b border-border-color">
@@ -366,9 +374,9 @@ export const SupplierDetailModal: React.FC<{
                         <IconTruck className="h-4 w-4" /> Call Supplier
                     </a>
                 )}
-                <button type="button" onClick={onClose} className="btn-secondary ml-auto">
+                <ModalCloseButton onFallbackClose={onClose} className="btn-secondary ml-auto">
                     Close
-                </button>
+                </ModalCloseButton>
             </ModalFooter>
         </Modal>
     );

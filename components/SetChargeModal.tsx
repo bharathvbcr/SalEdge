@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ServiceJob } from '../types.ts';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 import { setChargeSchema, SetChargeFormValues } from '../utils/formSchemas.ts';
 import { hasChargeAmount } from '../utils/serviceJobGuards.ts';
@@ -19,7 +19,7 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
     const {
         register,
         handleSubmit,
-        formState: { errors },
+        formState: { errors, isDirty },
     } = useForm<SetChargeFormValues>({
         resolver: zodResolver(setChargeSchema),
         mode: 'onBlur',
@@ -41,7 +41,14 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
     };
 
     return (
-        <Modal onClose={onClose} size="md" ariaLabel="Set Service Charge">
+        <Modal
+            onClose={onClose}
+            size="md"
+            ariaLabel="Set Service Charge"
+            isDirty={isDirty}
+            dirtyTitle="Discard Service Charge?"
+            dirtyMessage="You have unsaved charge amount or notes. Closing will discard them."
+        >
             <ModalHeader title={`Set Service Charge — ${job.id}`} onClose={onClose} />
             <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                 <FormField
@@ -68,7 +75,7 @@ export const SetChargeModal: React.FC<SetChargeModalProps> = ({ job, onClose, on
                 </FormField>
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                         <button type="submit" className="btn-primary">Save</button>
                     </div>
                 </ModalFooter>
