@@ -422,6 +422,42 @@ function buildBuybackScrap(transaction: Transaction, existing: ScrapItem[]): Scr
     return buildBuybackScrapItems(transaction).map(item => ({ ...item, id: `SCRAP${uniqueSuffix()}` }));
 }
 
+/**
+ * Scrap entries for defective return lines routed to scrap. Skipped if this
+ * credit note already has scrap records attached.
+ */
+function buildReturnScrap(
+    transaction: Transaction,
+    existing: ScrapItem[],
+    productTypes: ProductType[],
+    inventory: InventoryItem[],
+): ScrapItem[] {
+    if (transaction.type !== 'Return' || isNonSaleStatus(transaction.status)) return [];
+    if (existing.some(s => s.sourceTransactionId === transaction.id)) return [];
+    const invById = new Map(inventory.map(i => [i.id, i]));
+    const ptById = new Map(productTypes.map(pt => [pt.id, pt]));
+    return transaction.items
+        .filter(item => !item.isCustom && !item.isBuyback && item.returnDisposition === 'scrap')
+        .map(item => {
+            const inv = invById.get(item.id);
+            const pt = inv ? ptById.get(inv.productTypeId) : undefined;
+            const serials = parseTransactionSerials(item.serialNumbers);
+            const serialSuffix = serials.length > 0 ? ` (SN: ${serials.join(', ')})` : '';
+            const refLabel = transaction.invoiceNumber || transaction.id;
+            return {
+                id: `SCRAP${uniqueSuffix()}`,
+                date: transaction.date,
+                sourceTransactionId: transaction.id,
+                productName: `${item.name}${serialSuffix}`.trim(),
+                category: pt?.category || 'Battery',
+                quantity: item.quantity,
+                purchasePrice: item.purchasePrice ?? Math.abs(item.price),
+                status: 'In Stock' as const,
+                notes: `Defective return (${refLabel}) from ${transaction.customerName}`,
+            };
+        });
+}
+
 /** The serial recorded on a sale line is always the one of the unit leaving stock. */
 function withCanonicalSerials(items: Transaction['items'], inventory: InventoryItem[]): Transaction['items'] {
     const byId = new Map(inventory.map(inv => [inv.id, inv]));
@@ -480,6 +516,7 @@ export function applyAddTransaction(
             if (typeof item.quantity !== 'number' || !Number.isFinite(item.quantity) || item.quantity <= 0) {
                 throw new DomainValidationError(`Invalid quantity for item ${item.name || item.id}.`);
             }
+            if (isReturn && item.returnDisposition === 'scrap') continue;
             const existing = qtyByItemId.get(item.id);
             if (existing) {
                 existing.quantity += item.quantity;
@@ -525,14 +562,16 @@ export function applyAddTransaction(
 
         if (isReturn && newTransaction.originalTransactionId) {
             const returnedSerials = new Set(
-                newTransaction.items.flatMap(item => parseTransactionSerials(item.serialNumbers)),
+                newTransaction.items
+                    .flatMap(item => parseTransactionSerials(item.serialNumbers))
+                    .map(s => normalizeSerial(s).toLowerCase()),
             );
             if (returnedSerials.size > 0) {
                 mutated.warrantyLogs = state.warrantyLogs.filter(
                     log =>
                         !(
                             log.transactionId === newTransaction.originalTransactionId &&
-                            returnedSerials.has(log.serialNumber)
+                            returnedSerials.has(normalizeSerial(log.serialNumber).toLowerCase())
                         ),
                 );
             }
@@ -543,7 +582,9 @@ export function applyAddTransaction(
             }
         }
 
-        const newScrapItems = buildBuybackScrap(newTransaction, state.scrapInventory);
+        const newScrapItems = isReturn
+            ? buildReturnScrap(newTransaction, state.scrapInventory, state.productTypes, state.inventory)
+            : buildBuybackScrap(newTransaction, state.scrapInventory);
         if (newScrapItems.length > 0) {
             mutated.scrapInventory = [...state.scrapInventory, ...newScrapItems];
         }
@@ -631,20 +672,21 @@ export function applyUpdateTransaction(
         }
     }
 
-    const aggregateQuantities = (items: Transaction['items']) => {
+    const aggregateQuantities = (items: Transaction['items'], isReturnTx: boolean) => {
         const map = new Map<string, number>();
         for (const i of items) {
             if (i.isCustom || i.isBuyback) continue;
             if (typeof i.quantity !== 'number' || !Number.isFinite(i.quantity) || i.quantity < 0) {
                 throw new DomainValidationError(`Invalid quantity for item ${i.name || i.id}.`);
             }
+            if (isReturnTx && i.returnDisposition === 'scrap') continue;
             map.set(i.id, (map.get(i.id) || 0) + i.quantity);
         }
         return map;
     };
 
-    const originalQuantities = aggregateQuantities(originalTransaction.items);
-    const updatedQuantities = aggregateQuantities(updatedTransactionData.items);
+    const originalQuantities = aggregateQuantities(originalTransaction.items, wasReturn);
+    const updatedQuantities = aggregateQuantities(updatedTransactionData.items, isNowReturn);
     const allItemIds = new Set([...originalQuantities.keys(), ...updatedQuantities.keys()]);
 
     const stockAdjustments = new Map<string, number>();
@@ -709,6 +751,20 @@ export function applyUpdateTransaction(
         if (newScrapItems.length > 0) {
             mutated.scrapInventory = [...state.scrapInventory, ...newScrapItems];
         }
+    } else if (wasReturn || isNowReturn) {
+        const keptScrap = state.scrapInventory.filter(
+            s => s.sourceTransactionId !== updatedTransaction.id || s.status === 'Sold',
+        );
+        const hasSoldScrap = keptScrap.some(
+            s => s.sourceTransactionId === updatedTransaction.id && s.status === 'Sold',
+        );
+        const nextReturnScrap = isNowReturn && isNowSale && !hasSoldScrap
+            ? buildReturnScrap(updatedTransaction, keptScrap, state.productTypes, state.inventory)
+            : [];
+        const nextScrap = [...keptScrap, ...nextReturnScrap];
+        if (JSON.stringify(nextScrap) !== JSON.stringify(state.scrapInventory)) {
+            mutated.scrapInventory = nextScrap;
+        }
     }
 
     // Reconciling (rather than rebuilding) keeps claim links on the bill's existing warranty records.
@@ -736,6 +792,7 @@ export function checkTransactionDeleteReversal(
     const qtyByItemId = new Map<string, { quantity: number; name: string }>();
     for (const item of transaction.items) {
         if (item.isCustom || item.isBuyback) continue;
+        if (isReturn && item.returnDisposition === 'scrap') continue;
         const existing = qtyByItemId.get(item.id);
         if (existing) existing.quantity += item.quantity;
         else qtyByItemId.set(item.id, { quantity: item.quantity, name: item.name });
@@ -811,19 +868,25 @@ function reverseTransactionEffects(
     const original = transaction.type === 'Return'
         ? state.transactions.find(t => t.id === transaction.originalTransactionId && isFinalizedSaleStatus(t.status))
         : undefined;
-    const returned = new Set(transaction.items.flatMap(i => parseTransactionSerials(i.serialNumbers)));
+    const returned = new Set(
+        transaction.items
+            .flatMap(i => parseTransactionSerials(i.serialNumbers))
+            .map(s => normalizeSerial(s).toLowerCase()),
+    );
     const restoredCover = original
         ? buildWarrantyLogsForTransaction({
             ...original,
             items: original.items.map(i => ({
                 ...i,
-                serialNumbers: parseTransactionSerials(i.serialNumbers).filter(sn => returned.has(sn)).join(', '),
+                serialNumbers: parseTransactionSerials(i.serialNumbers)
+                    .filter(sn => returned.has(normalizeSerial(sn).toLowerCase()))
+                    .join(', '),
             })),
         })
         : [];
     const warrantyLogs = [
         ...revertWarrantyLogsForDeletedTransaction(state.warrantyLogs, warrantyClaims, transaction.id)
-            .filter(log => !(original && log.transactionId === original.id && returned.has(log.serialNumber))),
+            .filter(log => !(original && log.transactionId === original.id && returned.has(normalizeSerial(log.serialNumber).toLowerCase()))),
         ...restoredCover,
     ];
     if (JSON.stringify(warrantyLogs) !== JSON.stringify(state.warrantyLogs)) mutated.warrantyLogs = warrantyLogs;

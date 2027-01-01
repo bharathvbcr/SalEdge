@@ -175,6 +175,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const categoryLabels = useMemo(() => getCategorySectionLabels(saleCategory), [saleCategory]);
     const [additionalCharges, setAdditionalCharges] = useState({ description: 'Installation / Service', amount: 0 });
     const [isCreditMode, setIsCreditMode] = useState(false);
+    const [returnSettlementMode, setReturnSettlementMode] = useState<'ledger' | 'refund'>('ledger');
     const [creditLimitWarning, setCreditLimitWarning] = useState<string | null>(null);
     const [selectedCustomerData, setSelectedCustomerData] = useState<CustomerData | null>(null);
     const customerProfile = useMemo(() => {
@@ -252,6 +253,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 setValidUntil(sourceTransaction.validUntil ? sourceTransaction.validUntil.slice(0, 10) : defaultValidUntilDate(sourceTransaction.date));
                 setPointsToRedeem(sourceTransaction.redeemedPoints || 0);
                 setPayments(sourceTransaction.payments.map((p, index) => ({ ...p, id: index })));
+                if (sourceTransaction.type === 'Return') {
+                    setReturnSettlementMode(sourceTransaction.payments.some(p => p.amount > 0) ? 'refund' : 'ledger');
+                }
                 setNotes(sourceTransaction.notes || '');
                 setFinalPriceOverride(sourceTransaction.total);
                 setFinalPriceLocked(true);
@@ -273,8 +277,10 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             } else {
                 setSaleDate(new Date().toISOString().split('T')[0]);
                 setInvoiceNumber('');
+                setReturnSettlementMode('ledger');
+                paymentTouchedRef.current = true;
                 setPayments([{ id: Date.now(), method: 'Cash', amount: 0 }]);
-                setNotes(`Return for Invoice #${sourceTransaction.id}`);
+                setNotes(`Return for Invoice #${sourceTransaction.invoiceNumber || sourceTransaction.id}`);
                 setPointsToRedeem(0);
             }
 
@@ -284,6 +290,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 isQuotationSource,
                 inventory,
                 productTypes,
+                existingTransactions: transactions,
             });
             setCart(restoredCart);
         } else if (heldBillToResume && isValidHeldBill(heldBillToResume) && !draftLoaded.current) {
@@ -459,10 +466,11 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const { total } = totals;
 
     useEffect(() => {
+        if (isReturnMode && returnSettlementMode === 'ledger') return;
         if (!transactionToEdit && payments.length === 1 && !viewMode && !paymentTouchedRef.current) {
             setPayments(prev => [{ ...prev[0], amount: Math.abs(total) }]);
         }
-    }, [total, transactionToEdit, viewMode, payments.length]);
+    }, [total, transactionToEdit, viewMode, payments.length, isReturnMode, returnSettlementMode]);
 
     useEffect(() => {
         if (selectedCustomerId || (customerName && customerPhone)) {
@@ -497,7 +505,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 const tier = getCustomerTier(financials.totalSpent, loyaltySettings.tiers);
                 const tierDiscountPercent = getTierDiscountPercent(tier, loyaltySettings);
                 setSelectedCustomerData({ totalSpent: financials.totalSpent, totalDue: financials.totalDue, lastSeen, loyaltyPoints, tier, creditLimit: profile?.creditLimit, tierDiscountPercent });
-                if (tierDiscountPercent > 0 && !transactionToEdit && overallDiscount.value === 0 && !finalPriceLocked) {
+                if (tierDiscountPercent > 0 && !transactionToEdit && !isReturnMode && overallDiscount.value === 0 && !finalPriceLocked) {
                     setOverallDiscount({ type: 'percentage', value: tierDiscountPercent });
                 }
             } else {
@@ -546,13 +554,17 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const amountDue = Math.abs(total) - totalPaid;
 
     useEffect(() => {
+        if (isReturnMode) {
+            setCreditLimitWarning(null);
+            return;
+        }
         if (selectedCustomerData && amountDue > 0.01) {
             const exceeded = wouldExceedCreditLimit(selectedCustomerData.totalDue, amountDue, selectedCustomerData.creditLimit);
             if (exceeded && selectedCustomerData.creditLimit) {
                 setCreditLimitWarning(`Credit limit ₹${selectedCustomerData.creditLimit.toLocaleString('en-IN')} would be exceeded by ₹${(selectedCustomerData.totalDue + amountDue - selectedCustomerData.creditLimit).toLocaleString('en-IN')}`);
             } else setCreditLimitWarning(null);
         } else setCreditLimitWarning(null);
-    }, [selectedCustomerData, amountDue]);
+    }, [isReturnMode, selectedCustomerData, amountDue]);
 
     const availableInventory = useMemo(() => {
         const cartItemIds = cart.map(item => item.itemId);
@@ -899,6 +911,14 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const handleUpdateCart = (itemId: string, field: string, value: unknown) => {
         setCart(prev => prev.map(item => {
             if (item.itemId !== itemId) return item;
+            if (isReturnMode && field === 'serialNumbers' && item.availableReturnSerials && item.availableReturnSerials.length > 0) {
+                const nextSerials = Array.isArray(value) ? (value as string[]) : [];
+                return {
+                    ...item,
+                    serialNumbers: nextSerials,
+                    quantity: nextSerials.length,
+                };
+            }
             if (field === 'serialNumbers' && item.isSerialUnit) return item;
             const updatedItem = { ...item };
             if (field.startsWith('discount.')) {
@@ -967,8 +987,28 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         }
     };
 
-    const buildFinalPayments = (): Transaction['payments'] =>
-        payments
+    const handleReturnSettlementModeChange = (mode: 'ledger' | 'refund') => {
+        setReturnSettlementMode(mode);
+        if (mode === 'ledger') {
+            paymentTouchedRef.current = true;
+            setPayments(prev =>
+                prev.length > 0
+                    ? [{ ...prev[0], amount: 0 }]
+                    : [{ id: Date.now(), method: 'Cash', amount: 0 }]
+            );
+        } else {
+            paymentTouchedRef.current = false;
+            setPayments(prev =>
+                prev.length > 0
+                    ? [{ ...prev[0], amount: Math.abs(total) }]
+                    : [{ id: Date.now(), method: getLastPaymentMethod(), amount: Math.abs(total) }]
+            );
+        }
+    };
+
+    const buildFinalPayments = (): Transaction['payments'] => {
+        if (isReturnMode && returnSettlementMode === 'ledger') return [];
+        return payments
             .map(({ method, amount, referenceNumber }) => {
                 const trimmedRef = referenceNumber?.trim();
                 return {
@@ -978,6 +1018,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                 };
             })
             .filter(p => p.amount > 0);
+    };
 
     const validateCart = () => {
         if (cart.length === 0) { addToast('Add at least one item to the cart.', 'warning'); return false; }
@@ -1053,11 +1094,26 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     }
                 }
 
+                if (isReturnMode) {
+                    const activeReturnItems = cart.filter(item => item.quantity > 0);
+                    if (activeReturnItems.length === 0) {
+                        addToast('Select at least one unit or serial number to return.', 'warning');
+                        return;
+                    }
+                    const mismatchedSerials = activeReturnItems.filter(
+                        item => (item.availableReturnSerials?.length ?? 0) > 0 && item.serialNumbers.length !== item.quantity,
+                    );
+                    if (mismatchedSerials.length > 0) {
+                        addToast(`Selected serial numbers must match return quantity for: ${mismatchedSerials.map(i => i.name).join(', ')}`, 'warning');
+                        return;
+                    }
+                }
+
                 const finalPayments = buildFinalPayments();
                 const finalDue = Math.abs(total) - finalPayments.reduce((s, p) => s + p.amount, 0);
 
-                if (saveAs !== 'quotation' && finalDue > 0.01) {
-                    if (!validData.paymentDueDate && !isReturnMode) {
+                if (saveAs !== 'quotation' && !isReturnMode && finalDue > 0.01) {
+                    if (!validData.paymentDueDate) {
                         setError('paymentDueDate', { type: 'manual', message: 'Required for Due/Credit transactions.' });
                         setFocusField('paymentDueDate');
                         addToast('Please select a Payment Due Date for this credit transaction.', 'warning');
@@ -1134,10 +1190,11 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             },
             paymentDueDate: finalStatus === 'Due' ? paymentDueDate : undefined,
             date: new Date(saleDate).toISOString(),
-            items: cart.map(({ itemId, name, quantity, price, purchasePrice, serialNumbers, isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount, buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes, hsnCode, gstRate }, idx) => {
+            items: cart.flatMap(({ itemId, name, quantity, price, purchasePrice, serialNumbers, returnDisposition, isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount, buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes, hsnCode, gstRate }, idx) => {
+                if (isReturn && quantity <= 0) return [];
                 const rawBreakdown = totals.lineBreakdowns?.[idx];
                 const breakdown = rawBreakdown ? normalizeBreakdownForReturn(rawBreakdown, flipReturnSign) : undefined;
-                return {
+                return [{
                     id: itemId, name, quantity,
                     // Canonical storage convention for credit notes: POSITIVE
                     // magnitudes everywhere (total/tax/items/payments). Return mode
@@ -1147,6 +1204,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     // refund INCREASE customer spend/dues and drawer balances.
                     price: isReturn ? Math.abs(price) : price,
                     purchasePrice, serialNumbers: serialNumbers.join(', '),
+                    ...(isReturn ? { returnDisposition: returnDisposition ?? 'restock' } : {}),
                     isBuyback, isCustom, guaranteePeriodMonths, warrantyPeriodMonths, discount,
                     buybackBrand, buybackCapacity, buybackSerialNumber, specifications, notes,
                     hsnCode: breakdown?.hsnCode ?? hsnCode,
@@ -1159,7 +1217,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     sgstAmount: breakdown?.sgstAmount,
                     igstAmount: breakdown?.igstAmount,
                     lineTotal: breakdown?.lineTotal,
-                };
+                }];
             }),
             subtotal: isReturn ? Math.abs(totals.itemsTotal) : totals.itemsTotal,
             discount: overallDiscount, redeemedPoints: pointsToRedeem,
@@ -1328,6 +1386,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             payments={payments} onAddPayment={handleAddPayment} onRemovePayment={handleRemovePayment}
             onUpdatePayment={handleUpdatePayment} onSetFullPayment={handleSetFullPayment}
             isCreditMode={isCreditMode} onToggleCreditMode={handleToggleCreditMode}
+            returnSettlementMode={returnSettlementMode}
+            onReturnSettlementModeChange={handleReturnSettlementModeChange}
+            customerName={customerName}
             saleDate={saleDate} firmUpiId={activeFirm.financials.upiId}
             firmName={activeFirm.shopDetails.name}
             invoiceNote={invoiceNumber.trim() ? `Invoice ${invoiceNumber.trim()}` : 'POS Sale'}
@@ -1512,7 +1573,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
                     )}
                 </footer>
             </Modal>
-            {saveConfirm && (
+            {saveConfirm && !isReturnMode && (
                 <ConfirmationModal
                     title={saveConfirm.step === 'credit' ? 'Credit Limit Exceeded' : 'Partial Payment'}
                     message={

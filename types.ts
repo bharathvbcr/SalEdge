@@ -229,6 +229,7 @@ export interface Transaction {
         buybackCapacity?: string;
         buybackSerialNumber?: string;
         isCustom?: boolean;
+        returnDisposition?: 'restock' | 'scrap';
         guaranteePeriodMonths?: number;
         warrantyPeriodMonths?: number;
         discount: {

@@ -20,6 +20,7 @@ interface TransactionsLogProps {
     onCancel?: (transaction: Transaction) => void;
     onDelete?: (transaction: Transaction) => void;
     onAddTransaction: () => void;
+    onNewReturn?: () => void;
     searchQuery: string;
     setSearchQuery: (query: string) => void;
     dateRange: { start: string, end: string };
@@ -48,6 +49,7 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
     onCancel,
     onDelete,
     onAddTransaction,
+    onNewReturn,
     searchQuery,
     setSearchQuery,
     dateRange,
@@ -304,9 +306,17 @@ export const TransactionsLog: React.FC<TransactionsLogProps> = ({
                                 <td colSpan={8} className="!p-0">
                                     <EmptyState
                                         icon={<IconBox />}
-                                        title="No transactions found"
-                                        message="Try adjusting your filters or create a new sale."
-                                        action={{ label: 'Create New Sale', onClick: onAddTransaction }}
+                                        title={logMode === 'returns' ? 'No returns or credit notes found' : 'No transactions found'}
+                                        message={
+                                            logMode === 'returns'
+                                                ? 'Try adjusting your filters or create a credit note from an existing sale.'
+                                                : 'Try adjusting your filters or create a new sale.'
+                                        }
+                                        action={
+                                            logMode === 'returns'
+                                                ? { label: 'New Credit Note', onClick: onNewReturn ?? onAddTransaction }
+                                                : { label: 'Create New Sale', onClick: onAddTransaction }
+                                        }
                                         compact
                                     />
                                 </td>

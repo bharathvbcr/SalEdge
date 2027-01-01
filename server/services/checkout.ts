@@ -27,6 +27,7 @@ import {
     type TransactionState,
 } from '../../utils/domainCommands.js';
 import { validateTransactionGstCompliance } from '../../utils/gstCompliance.js';
+import { isSerialTrackedItem, normalizeSerial, parseTransactionSerials } from '../../utils/serialNumbers.js';
 import { isFinalizedSaleStatus, isNonSaleStatus, isQuotationStatus } from '../../utils/transactionStatus.js';
 import { assertPeriodOpen } from './periodLocks.js';
 
@@ -179,11 +180,19 @@ function assertIssuedDocumentIdentity(existing: Transaction, next: Transaction):
     }
 }
 
-/** Reject credit notes that, together with earlier ones, return more than was sold. */
-function assertReturnWithinSale(tx: Transaction, transactions: Transaction[]): void {
+/** Reject credit notes that, together with earlier ones, return more than was sold or reuse/mismatch serials. */
+export function assertReturnWithinSale(
+    tx: Transaction,
+    transactions: Transaction[],
+    inventory: InventoryItem[] = [],
+): void {
     if (tx.type !== 'Return' || isNonSaleStatus(tx.status) || !tx.originalTransactionId) return;
     const original = transactions.find(t => t.id === tx.originalTransactionId);
     if (!original) return;
+
+    const otherActiveReturns = transactions.filter(
+        t => t.id !== tx.id && t.type === 'Return' && !isNonSaleStatus(t.status) && t.originalTransactionId === original.id,
+    );
 
     const sumById = (items: Transaction['items']) => {
         const totals = new Map<string, number>();
@@ -193,10 +202,89 @@ function assertReturnWithinSale(tx: Transaction, transactions: Transaction[]): v
         }
         return totals;
     };
+
+    const originalSerialsByItemId = new Map<string, Set<string>>();
+    const allOriginalSerials = new Set<string>();
+    for (const item of original.items) {
+        if (item.isCustom || item.isBuyback) continue;
+        const serials = parseTransactionSerials(item.serialNumbers);
+        if (serials.length === 0) continue;
+        const set = originalSerialsByItemId.get(item.id) ?? new Set<string>();
+        for (const sn of serials) {
+            const norm = normalizeSerial(sn).toLowerCase();
+            set.add(norm);
+            allOriginalSerials.add(norm);
+        }
+        originalSerialsByItemId.set(item.id, set);
+    }
+
+    const alreadyReturnedSerials = new Set<string>();
+    for (const ret of otherActiveReturns) {
+        for (const item of ret.items) {
+            if (item.isCustom || item.isBuyback) continue;
+            for (const sn of parseTransactionSerials(item.serialNumbers)) {
+                alreadyReturnedSerials.add(normalizeSerial(sn).toLowerCase());
+            }
+        }
+    }
+
+    const inventoryById = new Map(inventory.map(inv => [inv.id, inv]));
+    const seenInCurrentReturn = new Set<string>();
+
+    for (const item of tx.items) {
+        if (item.isCustom || item.isBuyback) continue;
+        const lineSerials = parseTransactionSerials(item.serialNumbers);
+        const itemOriginalSerials = originalSerialsByItemId.get(item.id);
+        const invItem = inventoryById.get(item.id);
+        const isSerialTracked = (itemOriginalSerials?.size ?? 0) > 0 || (invItem ? isSerialTrackedItem(invItem) : false);
+
+        if (isSerialTracked && lineSerials.length !== item.quantity) {
+            throw new CheckoutError(
+                `Return quantity (${item.quantity}) for "${item.name || item.id}" must match the number of selected serial numbers (${lineSerials.length}).`,
+                400,
+                'return_serial_quantity_mismatch',
+            );
+        }
+
+        for (const sn of lineSerials) {
+            const norm = normalizeSerial(sn).toLowerCase();
+            if (seenInCurrentReturn.has(norm)) {
+                throw new CheckoutError(
+                    `Duplicate serial "${sn}" in return.`,
+                    400,
+                    'duplicate_serial',
+                );
+            }
+            seenInCurrentReturn.add(norm);
+
+            if (itemOriginalSerials && itemOriginalSerials.size > 0) {
+                if (!itemOriginalSerials.has(norm)) {
+                    throw new CheckoutError(
+                        `Serial "${sn}" does not belong to "${item.name || item.id}" on the original sale.`,
+                        400,
+                        'invalid_return_serial',
+                    );
+                }
+            } else if (allOriginalSerials.size > 0 && !allOriginalSerials.has(norm)) {
+                throw new CheckoutError(
+                    `Serial "${sn}" was not sold on the original invoice.`,
+                    400,
+                    'invalid_return_serial',
+                );
+            }
+
+            if (alreadyReturnedSerials.has(norm)) {
+                throw new CheckoutError(
+                    `Serial "${sn}" has already been returned on another credit note.`,
+                    409,
+                    'serial_already_returned',
+                );
+            }
+        }
+    }
+
     const sold = sumById(original.items);
-    const returned = sumById(transactions
-        .filter(t => t.id !== tx.id && t.type === 'Return' && !isNonSaleStatus(t.status) && t.originalTransactionId === original.id)
-        .flatMap(t => t.items));
+    const returned = sumById(otherActiveReturns.flatMap(t => t.items));
     for (const [itemId, quantity] of sumById(tx.items)) {
         const remaining = (sold.get(itemId) ?? 0) - (returned.get(itemId) ?? 0);
         if (quantity > remaining) {
@@ -471,7 +559,7 @@ export function recordDocument(
         // Already-issued bills are grandfathered so old data stays editable.
         assertGstCompliant(draft, firm);
     }
-    assertReturnWithinSale(draft, transactions);
+    assertReturnWithinSale(draft, transactions, state.inventory);
 
     // 3. Number it, then apply stock, warranty and scrap effects
     draft.invoiceNumber = assignInvoiceNumber(db, draft, source, firm, transactions);

@@ -102,9 +102,11 @@ type StockAffectingTransaction = Pick<Transaction, 'status' | 'items'> & Partial
 function signedStockEffects(transaction: StockAffectingTransaction): Map<string, number> {
     const effects = new Map<string, number>();
     if (!isFinalizedSaleStatus(transaction.status)) return effects;
-    const sign = transaction.type === 'Return' ? 1 : -1;
+    const isReturn = transaction.type === 'Return';
+    const sign = isReturn ? 1 : -1;
     for (const item of transaction.items) {
         if (item.isCustom || item.isBuyback) continue;
+        if (isReturn && item.returnDisposition === 'scrap') continue;
         effects.set(item.id, (effects.get(item.id) ?? 0) + sign * item.quantity);
     }
     return effects;
