@@ -1,43 +1,54 @@
-import { useEffect, useRef, useCallback } from 'react';
-import { BarcodeWedgeBuffer } from '../utils/barcodeWedgeBuffer.ts';
+import { useEffect, useId, useRef } from 'react';
+import { useScanDispatcher } from '../context/ScanDispatcherContext.tsx';
+import { useModalClose } from '../context/ModalManagerContext.tsx';
+import { ScanDispatcher } from '../utils/scanDispatcher.ts';
 
+/**
+ * Subscribes a screen or modal to hardware HID barcode scans via the shared
+ * capture-phase ScanDispatcher (falling back to a local capture-phase
+ * dispatcher when rendered outside ScanDispatcherProvider).
+ */
 export function useBarcodeWedge(enabled: boolean, onScan: (code: string) => void) {
-    const bufferRef = useRef<BarcodeWedgeBuffer | null>(null);
-    if (!bufferRef.current) bufferRef.current = new BarcodeWedgeBuffer();
+    const sharedDispatcher = useScanDispatcher();
+    const modalInstance = useModalClose();
+    const ownerModalId = modalInstance?.modalId ?? null;
+    const consumerId = useId();
+
     const onScanRef = useRef(onScan);
     onScanRef.current = onScan;
 
     useEffect(() => {
         if (!enabled) return;
-        const buffer = bufferRef.current!;
+
+        if (sharedDispatcher) {
+            return sharedDispatcher.register({
+                id: consumerId,
+                ownerModalId,
+                onScan: (code) => onScanRef.current(code),
+            });
+        }
+
+        const localDispatcher = new ScanDispatcher();
+        const unregister = localDispatcher.register({
+            id: consumerId,
+            ownerModalId: null,
+            onScan: (code) => onScanRef.current(code),
+        });
 
         const handleKeyDown = (e: KeyboardEvent) => {
-            const target = e.target as HTMLElement;
-            const tag = target.tagName;
-            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
-                return;
-            }
-
-            if (e.key === 'Enter') {
-                // Only swallow Enter when it actually completes a scan —
-                // previously stray keystrokes ate Enter with no scan emitted.
-                if (buffer.willEmitOnEnter()) {
-                    e.preventDefault();
-                    const code = buffer.handleKey('Enter');
-                    if (code) onScanRef.current(code);
-                }
-                return;
-            }
-
-            if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                buffer.handleKey(e.key);
-            }
+            localDispatcher.handleKeyDown(e);
+        };
+        const handleBlur = () => {
+            localDispatcher.reset();
         };
 
-        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keydown', handleKeyDown, true);
+        window.addEventListener('blur', handleBlur);
         return () => {
-            window.removeEventListener('keydown', handleKeyDown);
-            buffer.reset();
+            window.removeEventListener('keydown', handleKeyDown, true);
+            window.removeEventListener('blur', handleBlur);
+            unregister();
+            localDispatcher.reset();
         };
-    }, [enabled]);
+    }, [enabled, sharedDispatcher, consumerId, ownerModalId]);
 }

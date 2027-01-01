@@ -47,7 +47,7 @@ export const Modal: React.FC<ModalProps> = ({
     dirtyMessage,
     onBeforeClose,
 }) => {
-    const { requestClose, zIndex } = useManagedModal({
+    const { modalId, requestClose, zIndex } = useManagedModal({
         onClose,
         isDirty,
         dirtyTitle,
@@ -60,7 +60,7 @@ export const Modal: React.FC<ModalProps> = ({
         ariaLabel,
         lockScroll: true,
     });
-    const instanceValue = useMemo(() => ({ requestClose }), [requestClose]);
+    const instanceValue = useMemo(() => ({ modalId, requestClose }), [modalId, requestClose]);
 
     return (
         <ModalInstanceContext.Provider value={instanceValue}>

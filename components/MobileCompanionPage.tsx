@@ -8,7 +8,7 @@ import { useConfig } from '../context/ConfigContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { MobileInstallBanner } from './MobileInstallBanner.tsx';
-import { lookupByBarcode, searchInventory, getProductName, InventoryLookupResult } from '../utils/inventoryLookup.ts';
+import { lookupByBarcode, selectAvailableInventoryUnit, searchInventory, getProductName, InventoryLookupResult } from '../utils/inventoryLookup.ts';
 import { lookupWarrantyBySerial, getWarrantyStatus } from '../utils/warrantyLookup.ts';
 import { requestWarrantySearch, requestViewReceipt } from '../utils/pageActions.ts';
 import { WarrantyClaimModal } from './warranty/WarrantyClaimModal.tsx';
@@ -1275,26 +1275,29 @@ export const MobileCompanionPage: React.FC<MobileCompanionPageProps> = ({ onNavi
                     if (!prefs.continuousScan) setShowScanner(true);
                     return;
                 }
-                const item = result.inventoryItem ?? result.batches.find(b => b.stock > 0);
+                const availableUnit = selectAvailableInventoryUnit(result, queuedInventoryIds);
                 const modelName = getProductName(result.productType);
-                if (item && item.stock > 0 && !queuedInventoryIds.has(item.id)) {
-                    queueSaleItem(item, trimmed);
-                } else if (item && queuedInventoryIds.has(item.id)) {
-                    hapticError();
-                    playScanErrorBeep();
-                    addToast(`Already in queue: ${modelName}${item.serialNumber ? ` (${item.serialNumber})` : ''}.`, 'warning');
-                    if (prefs.continuousScan) {
-                        clearScanInput();
-                        focusScanInput();
-                    }
+                if (availableUnit) {
+                    queueSaleItem(availableUnit, trimmed);
                 } else {
-                    hapticError();
-                    playScanErrorBeep();
-                    const soldMsg = describeSoldSerial(trimmed);
-                    addToast(soldMsg ?? `No stock for ${modelName}.`, soldMsg ? 'warning' : 'error');
-                    if (prefs.continuousScan) {
-                        clearScanInput();
-                        focusScanInput();
+                    const queuedUnit = result.batches.find(b => b.stock > 0 && queuedInventoryIds.has(b.id));
+                    if (queuedUnit) {
+                        hapticError();
+                        playScanErrorBeep();
+                        addToast(`Already in queue: ${modelName}${queuedUnit.serialNumber ? ` (${queuedUnit.serialNumber})` : ''}.`, 'warning');
+                        if (prefs.continuousScan) {
+                            clearScanInput();
+                            focusScanInput();
+                        }
+                    } else {
+                        hapticError();
+                        playScanErrorBeep();
+                        const soldMsg = describeSoldSerial(trimmed);
+                        addToast(soldMsg ?? `No stock for ${modelName}.`, soldMsg ? 'warning' : 'error');
+                        if (prefs.continuousScan) {
+                            clearScanInput();
+                            focusScanInput();
+                        }
                     }
                 }
                 if (!prefs.continuousScan) setShowScanner(true);

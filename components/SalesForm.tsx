@@ -10,7 +10,7 @@ import { inferSaleCategoryFromProduct, getCategorySectionLabels } from '../utils
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { getCustomerTier, getTierDiscountPercent, getCustomPriceForProduct, wouldExceedCreditLimit, makeCustomerId } from '../utils/customerPricing.ts';
 import { api } from '../utils/api.ts';
-import { lookupByBarcode } from '../utils/inventoryLookup.ts';
+import { lookupByBarcode, selectAvailableInventoryUnit } from '../utils/inventoryLookup.ts';
 import { isSerialTrackedItem, validateUniqueCartSerials, parseTransactionSerials, serialsForQuantity } from '../utils/serialNumbers.ts';
 import { validateInvoiceNumber } from '../utils/invoiceNumbering.ts';
 import { buildCustomerIndex, searchCustomers, findCustomerByPhone, CustomerRecord } from '../utils/customerLookup.ts';
@@ -33,7 +33,6 @@ import { computeCustomerFinancials } from '../utils/customerStats.ts';
 import { consumeSaleCustomerPrefill, consumeProRataSalePrefill, ProRataSalePrefill } from '../utils/pageActions.ts';
 import { getLastPaymentMethod, saveLastPaymentMethod, PaymentMethod } from '../utils/salePrefs.ts';
 import { addDaysToDateKey, todayKeyLocal } from '../utils/localDate.ts';
-import { useBarcodeWedge } from '../hooks/useBarcodeWedge.ts';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts.ts';
 import { MobileScanModal } from './MobileScanModal.tsx';
 import { Modal, ModalCloseButton } from './Modal.tsx';
@@ -82,6 +81,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
     const { paymentVouchers, heldBills, holdBill, removeHeldBill } = useAppData();
     const { customers, addCustomer, ensureCustomer, getCustomerById, getCustomerProfile } = useMasterData();
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const scanInputRef = useRef<HTMLInputElement>(null);
     const [selectedFirmId, setSelectedFirmId] = useState(config.preferences.defaultFirmId);
     const [viewMode, setViewMode] = useState(initialViewMode);
     const isReturnMode = !!transactionToReturn;
@@ -683,7 +683,11 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         setShowItemSuggestions(!!value);
     };
 
-    const handleSelectItemSuggestion = (itemToAdd: InventoryItem & { fullName: string; productType?: ProductType }, forcedSerial?: string) => {
+    const handleSelectItemSuggestion = (
+        itemToAdd: InventoryItem & { fullName: string; productType?: ProductType },
+        forcedSerial?: string,
+        clearSearch = true,
+    ) => {
         if (!itemToAdd?.stock || !itemToAdd.productType) return;
         if (cart.some(c => c.itemId === itemToAdd.id && !c.isCustom && !c.isBuyback)) {
             addToast('This battery is already in the cart.', 'warning');
@@ -722,14 +726,16 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         });
         const inferred = inferSaleCategoryFromProduct(itemToAdd.productType, config.preferences.saleCategories ?? []);
         if (inferred && !getValues('saleCategory')) setSaleCategory(inferred);
-        setItemSearchQuery('');
-        setShowItemSuggestions(false);
+        if (clearSearch) {
+            setItemSearchQuery('');
+            setShowItemSuggestions(false);
+        }
     };
 
     const addInventoryToCart = useCallback((item: InventoryItem, serialHint?: string) => {
         const productType = productTypes.find(pt => pt.id === item.productTypeId);
         if (!productType) return;
-        handleSelectItemSuggestion({ ...item, productType, fullName: getProductName(productType) }, serialHint);
+        handleSelectItemSuggestion({ ...item, productType, fullName: getProductName(productType) }, serialHint, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [productTypes, cart, customerProfile, itemSearchQuery, config.preferences.saleCategories]);
 
@@ -804,31 +810,34 @@ export const SalesForm: React.FC<SalesFormProps> = ({
         const trimmed = code.trim();
         if (!trimmed) return;
 
-        const exactMatch = availableInventory.find(i => i.serialNumber?.toLowerCase() === trimmed.toLowerCase());
-        if (exactMatch) { addInventoryToCart(exactMatch, trimmed); return; }
-
-        const batchMatch = availableInventory.find(i => !i.serialNumber && i.batchNumber?.toLowerCase() === trimmed.toLowerCase());
-        if (batchMatch) { addInventoryToCart(batchMatch, trimmed); return; }
-
+        const cartItemIds = new Set(
+            cart.filter(c => !c.isCustom && !c.isBuyback).map(c => c.itemId)
+        );
         const result = lookupByBarcode(trimmed, inventory, productTypes);
-        if (result?.matchType === 'serial' || result?.matchType === 'inventory_id') {
-            const item = result.inventoryItem;
-            if (item?.stock) { addInventoryToCart(item, trimmed); return; }
-        }
-        if (result?.matchType === 'batch') {
-            const item = result.inventoryItem ?? result.batches.find(b => b.stock > 0);
-            if (item) { addInventoryToCart(item, trimmed); return; }
-        }
-        if (result?.matchType === 'product_barcode' || result?.matchType === 'product_id') {
-            addToast('Scan a battery serial to add to sale.', 'warning');
-        } else {
-            addToast('Serial not found in stock.', 'warning');
-        }
-        setItemSearchQuery(trimmed);
-        setShowItemSuggestions(true);
-    }, [availableInventory, inventory, productTypes, addInventoryToCart, addToast]);
 
-    useBarcodeWedge(!viewMode && !isReturnMode, handleBarcodeScan);
+        if (!result) {
+            addToast(`Serial "${trimmed}" not found in stock.`, 'warning');
+            return;
+        }
+
+        if (result.matchType === 'product_barcode' || result.matchType === 'product_id') {
+            addToast('Scan a battery serial to add to sale.', 'warning');
+            return;
+        }
+
+        const availableUnit = selectAvailableInventoryUnit(result, cartItemIds);
+        if (availableUnit) {
+            addInventoryToCart(availableUnit, trimmed);
+            return;
+        }
+
+        const alreadyInCart = result.batches.some(b => b.stock > 0 && cartItemIds.has(b.id));
+        if (alreadyInCart) {
+            addToast('This battery is already in the cart.', 'warning');
+        } else {
+            addToast(`"${trimmed}" is out of stock or already sold.`, 'warning');
+        }
+    }, [cart, inventory, productTypes, addInventoryToCart, addToast]);
 
     const currentCartSerials = useMemo(
         () => cart.flatMap(item => (item.isCustom || item.isBuyback) ? [] : item.serialNumbers.map(s => s.trim()).filter(Boolean)),
@@ -1252,7 +1261,7 @@ export const SalesForm: React.FC<SalesFormProps> = ({
 
     useEffect(() => {
         if (useWizard && wizardStep === 0 && !viewMode) {
-            setTimeout(() => searchInputRef.current?.focus(), 150);
+            setTimeout(() => (scanInputRef.current ?? searchInputRef.current)?.focus(), 150);
         }
     }, [useWizard, wizardStep, viewMode]);
 
@@ -1313,8 +1322,9 @@ export const SalesForm: React.FC<SalesFormProps> = ({
             showItemSuggestions={showItemSuggestions} setShowItemSuggestions={setShowItemSuggestions}
             onSelectItemSuggestion={item => handleSelectItemSuggestion(item as InventoryItem & { fullName: string; productType?: ProductType })}
             onAddItem={handleAddItem} onAddBuyback={handleAddBuyback}
-            onScanClick={() => setShowScanModal(true)} onUpdateCart={handleUpdateCart}
-            onRemoveItem={handleRemoveItem} searchInputRef={searchInputRef}
+            onScanClick={() => setShowScanModal(true)} onBarcodeScan={handleBarcodeScan}
+            onUpdateCart={handleUpdateCart} onRemoveItem={handleRemoveItem}
+            searchInputRef={searchInputRef} scanInputRef={scanInputRef}
             serialConflicts={serialConflicts}
         />
     );

@@ -16,6 +16,7 @@ import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext.tsx'
 import { TerminologyProvider } from './context/TerminologyContext.tsx';
 import { NotificationProvider } from './context/NotificationContext.tsx';
 import { ModalManagerProvider } from './context/ModalManagerContext.tsx';
+import { ScanDispatcherProvider } from './context/ScanDispatcherContext.tsx';
 import { LockScreen } from './components/LockScreen.tsx';
 import { ForcePasswordChange } from './components/ForcePasswordChange.tsx';
 import { ErrorBoundary, RECOVER_DASHBOARD_EVENT, RECOVER_DASHBOARD_FLAG } from './components/ErrorBoundary.tsx';
@@ -431,11 +432,13 @@ const App: React.FC = () => {
         <ErrorBoundary>
             <ThemeProvider>
                 <ModalManagerProvider>
-                    <AuthProvider>
-                        <TerminologyProvider>
-                            <AuthenticatedApp />
-                        </TerminologyProvider>
-                    </AuthProvider>
+                    <ScanDispatcherProvider>
+                        <AuthProvider>
+                            <TerminologyProvider>
+                                <AuthenticatedApp />
+                            </TerminologyProvider>
+                        </AuthProvider>
+                    </ScanDispatcherProvider>
                 </ModalManagerProvider>
             </ThemeProvider>
         </ErrorBoundary>
