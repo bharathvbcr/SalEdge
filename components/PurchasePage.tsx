@@ -2161,7 +2161,14 @@ export const PurchasePage: React.FC = () => {
             )}
 
             {attachUpload && (
-                <Modal onClose={() => { setAttachUpload(null); setAttachPurchaseId(''); }} size="md" ariaLabel="Attach invoice photo">
+                <Modal
+                    onClose={() => { setAttachUpload(null); setAttachPurchaseId(''); }}
+                    size="md"
+                    ariaLabel="Attach invoice photo"
+                    isDirty={Boolean(attachPurchaseId)}
+                    dirtyTitle="Discard Photo Attachment?"
+                    dirtyMessage="You have selected a purchase bill for this invoice photo. Closing will discard your selection."
+                >
                     <ModalHeader title="Attach Photo to Purchase" onClose={() => { setAttachUpload(null); setAttachPurchaseId(''); }} />
                     <main className="p-6 space-y-4">
                         <img src={attachUpload.image} alt="Invoice preview" className="max-h-40 w-full object-contain rounded-lg border border-border-color bg-bg-tertiary" />
@@ -2184,7 +2191,7 @@ export const PurchasePage: React.FC = () => {
                     </main>
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
-                            <button type="button" onClick={() => { setAttachUpload(null); setAttachPurchaseId(''); }} className="btn-secondary">Cancel</button>
+                            <ModalCloseButton onFallbackClose={() => { setAttachUpload(null); setAttachPurchaseId(''); }} className="btn-secondary">Cancel</ModalCloseButton>
                             <button type="button" onClick={handleAttachPhoto} disabled={!attachPurchaseId} className="btn-primary">Attach Photo</button>
                         </div>
                     </ModalFooter>

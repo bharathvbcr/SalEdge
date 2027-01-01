@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import { IconMinus, IconPlus, IconPrint, IconTrash } from './icons.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import {
     BarcodeLabelEntry,
     buildBarcodePrintHtml,
@@ -133,8 +133,28 @@ export const BarcodeModal: React.FC<BarcodeModalProps> = ({ entries, onClose }) 
         printWindow.onload = () => printWindow.print();
     };
 
+    const isDirty = useMemo(() => {
+        if (preset !== 'thermal-50x25') return true;
+        if (
+            displayOptions.showSpecs !== DEFAULT_LABEL_DISPLAY_OPTIONS.showSpecs ||
+            displayOptions.showWarranty !== DEFAULT_LABEL_DISPLAY_OPTIONS.showWarranty ||
+            displayOptions.showMrp !== DEFAULT_LABEL_DISPLAY_OPTIONS.showMrp
+        ) {
+            return true;
+        }
+        if (queue.length !== entries.length) return true;
+        return queue.some((q, i) => q.id !== entries[i]?.id || q.copies !== entries[i]?.copies);
+    }, [preset, displayOptions, queue, entries]);
+
     return (
-        <Modal onClose={onClose} size="lg" ariaLabel="Barcode Label Generator">
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel="Barcode Label Generator"
+            isDirty={isDirty}
+            dirtyTitle="Discard Label Print Setup?"
+            dirtyMessage="You have customized label layout or copy counts. Closing will discard these settings."
+        >
             <ModalHeader
                 title="Barcode / Label Generator"
                 subtitle={`${queue.length} item${queue.length === 1 ? '' : 's'} queued · ${totalLabels} label${totalLabels === 1 ? '' : 's'} to print`}
@@ -399,7 +419,7 @@ export const BarcodeModal: React.FC<BarcodeModalProps> = ({ entries, onClose }) 
                     )}
                 </div>
                 <div className="flex gap-3 ml-auto">
-                    <button type="button" onClick={onClose} className="btn-secondary">Close</button>
+                    <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Close</ModalCloseButton>
                     <button
                         type="button"
                         onClick={handlePrint}

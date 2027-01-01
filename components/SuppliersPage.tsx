@@ -13,7 +13,7 @@ import { Page, Supplier } from '../types.ts';
 import { IconPlus, IconTrash, IconTruck } from './icons.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { FormField, FormInput, FormTextarea } from './FormField.tsx';
 import { SupplierDetailModal } from './SupplierDetailModal.tsx';
 import { computeSupplierSummary } from '../utils/partyLedger.ts';
@@ -29,7 +29,7 @@ const SupplierForm: React.FC<{
     const {
         register,
         handleSubmit,
-        formState: { errors },
+        formState: { errors, isDirty },
     } = useForm<SupplierFormValues>({
         resolver: zodResolver(supplierFormSchema),
         mode: 'onBlur',
@@ -60,7 +60,14 @@ const SupplierForm: React.FC<{
     };
 
     return (
-        <Modal onClose={onClose} size="md" ariaLabel={supplier ? 'Edit Supplier' : 'Add New Supplier'}>
+        <Modal
+            onClose={onClose}
+            size="md"
+            ariaLabel={supplier ? 'Edit Supplier' : 'Add New Supplier'}
+            isDirty={isDirty}
+            dirtyTitle={supplier ? 'Discard Supplier Changes?' : 'Discard New Supplier?'}
+            dirtyMessage="You have unsaved supplier details. Closing will discard them."
+        >
             <ModalHeader title={supplier ? 'Edit Supplier' : 'Add New Supplier'} onClose={onClose} />
                 <form onSubmit={handleSubmit(onValid)} className="p-6 space-y-4" noValidate>
                     <FormField label="Company Name" required error={errors.name?.message}>
@@ -94,7 +101,7 @@ const SupplierForm: React.FC<{
 
                     <ModalFooter>
                         <div className="flex gap-3 ml-auto">
-                            <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                            <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                             <button type="submit" className="btn-primary">Save Supplier</button>
                         </div>
                     </ModalFooter>

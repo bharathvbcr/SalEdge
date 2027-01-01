@@ -6,7 +6,7 @@ import { useConfig } from '../context/ConfigContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useTerminology } from '../context/TerminologyContext.tsx';
 import { FormField, FormInput, FormTextarea } from './FormField.tsx';
-import { Modal } from './Modal.tsx';
+import { Modal, ModalCloseButton } from './Modal.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { IconCalendar, IconLock } from './icons.tsx';
 import { computeDayBook, computePeriodSummary } from '../utils/periodSummary.ts';
@@ -47,7 +47,7 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
         handleSubmit,
         watch,
         reset,
-        formState: { errors },
+        formState: { errors, isDirty },
     } = useForm<DailyCloseFormValues>({
         resolver: zodResolver(dailyCloseSchema),
         mode: 'onBlur',
@@ -252,7 +252,14 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
             )}
 
             {showConfirm && (
-                <Modal onClose={() => setShowConfirm(false)} ariaLabel="Daily close" size="md">
+                <Modal
+                    onClose={() => setShowConfirm(false)}
+                    ariaLabel="Daily close"
+                    size="md"
+                    isDirty={isDirty}
+                    dirtyTitle="Discard Daily Close Entry?"
+                    dirtyMessage="You have entered cash or register counts. Closing will discard them."
+                >
                     <form onSubmit={handleSubmit(onValidClose)} className="p-6" noValidate>
                         <h3 className="text-lg font-bold text-text-primary mb-1">
                             {isClosed ? 'Update Daily Close' : 'Close Day'}
@@ -297,9 +304,9 @@ export const DailyCloseSection: React.FC<DailyCloseSectionProps> = ({ firmFilter
                             </FormField>
                         </div>
                         <div className="flex justify-end gap-2 mt-6">
-                            <button type="button" onClick={() => setShowConfirm(false)} className="btn-secondary">
+                            <ModalCloseButton onFallbackClose={() => setShowConfirm(false)} className="btn-secondary">
                                 Cancel
-                            </button>
+                            </ModalCloseButton>
                             <button type="submit" className="btn-primary">
                                 {isClosed ? 'Update Close' : 'Confirm Close'}
                             </button>

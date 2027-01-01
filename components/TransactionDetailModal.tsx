@@ -24,7 +24,7 @@ import {
     isBillOfSupply,
     isEInvoiceEligible,
 } from '../utils/gstCompliance.ts';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { InvoiceTemplateRenderer } from './InvoiceTemplateRenderer.tsx';
 import {
     applyDynamicPrintPageStyle,
@@ -540,6 +540,9 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
             overlayClassName="print-overlay print:p-0 print:bg-white print:static"
             className="print-visible-modal print:shadow-none print:max-h-none print:max-w-none print:w-full print:rounded-none"
             closeOnBackdrop={false}
+            isDirty={cancelTarget !== null || cancelRemarks.trim().length > 0}
+            dirtyTitle="Discard Compliance Cancellation?"
+            dirtyMessage="You have an in-progress IRN/E-Way Bill cancellation form. Closing will discard your remarks."
         >
             <ModalHeader
                 title={isQuotation ? 'Quotation Details' : isCancelled ? 'Cancelled Invoice' : 'Transaction Details'}
@@ -977,7 +980,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({
                         {isGeneratingPdf ? 'Generating...' : <><IconDownload className="h-4 w-4" /> Download PDF</>}
                     </button>
                     {!autoPrint && (
-                        <button type="button" onClick={onClose} className="btn-primary">Close</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-primary">Close</ModalCloseButton>
                     )}
                 </div>
             </ModalFooter>

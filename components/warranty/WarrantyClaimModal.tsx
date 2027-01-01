@@ -11,7 +11,10 @@ import { useAppData } from '../../context/AppDataContext.tsx';
 import { useMasterData } from '../../context/MasterDataContext.tsx';
 import { useConfig } from '../../context/ConfigContext.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from '../Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from '../Modal.tsx';
+import { DraftRestoreBanner } from '../DraftRestoreBanner.tsx';
+import { useModalDraft } from '../../hooks/useModalDraft.ts';
+import { computeRecordVersion } from '../../utils/modalDraft.ts';
 import { IconDownload, IconAlertTriangle, IconShieldCheck } from '../icons.tsx';
 import { getWarrantyStatus } from '../../utils/warrantyLookup.ts';
 import { canStartWarrantyClaim } from '../../utils/warrantyClaims.ts';
@@ -123,6 +126,88 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
     );
     const [overrideReason, setOverrideReason] = useState(activeClaim?.proRata?.overrideReason ?? '');
 
+    const draftPayload = useMemo(() => ({
+        claimType,
+        status,
+        supplierId,
+        companyName,
+        oemTicketNumber,
+        sentDate,
+        receivedDate,
+        approvalOutcome,
+        oemRemarks,
+        linkedServiceJobId,
+        notes,
+        replacementSearch,
+        selectedReplacementId,
+        overrideExpiryEnabled,
+        overrideGuaranteeEnd,
+        overrideWarrantyEnd,
+        basisPrice,
+        proRataMode,
+        brandRuleId,
+        manualDiscountPercent,
+        manualCustomerPayable,
+        overrideReason,
+    }), [
+        claimType, status, supplierId, companyName, oemTicketNumber, sentDate, receivedDate,
+        approvalOutcome, oemRemarks, linkedServiceJobId, notes, replacementSearch,
+        selectedReplacementId, overrideExpiryEnabled, overrideGuaranteeEnd, overrideWarrantyEnd,
+        basisPrice, proRataMode, brandRuleId, manualDiscountPercent, manualCustomerPayable, overrideReason,
+    ]);
+
+    const [baselineSerialized, setBaselineSerialized] = useState<string>(() => JSON.stringify(draftPayload));
+    const isDirty = useMemo(() => JSON.stringify(draftPayload) !== baselineSerialized, [draftPayload, baselineSerialized]);
+
+    const recordVersion = useMemo(
+        () => computeRecordVersion(existingClaim ?? { id: warrantyLog.id, claimStatus: warrantyLog.claimStatus, activeClaimId: warrantyLog.activeClaimId }),
+        [existingClaim, warrantyLog]
+    );
+
+    const {
+        hasDraft,
+        savedAt: draftSavedAt,
+        isStale: isDraftStale,
+        staleReason: draftStaleReason,
+        restoreDraft,
+        discardDraft,
+        clearDraft,
+    } = useModalDraft({
+        modalId: 'warranty-claim',
+        entityId: activeClaim?.id ?? `log-${warrantyLog.id}`,
+        firmId: activeFirm?.id,
+        data: draftPayload,
+        isDirty,
+        recordVersion,
+    });
+
+    const handleRestoreDraft = () => {
+        const d = restoreDraft();
+        if (!d) return;
+        setClaimType(d.claimType);
+        setStatus(d.status);
+        setSupplierId(d.supplierId);
+        setCompanyName(d.companyName);
+        setOemTicketNumber(d.oemTicketNumber);
+        setSentDate(d.sentDate);
+        setReceivedDate(d.receivedDate);
+        setApprovalOutcome(d.approvalOutcome);
+        setOemRemarks(d.oemRemarks);
+        setLinkedServiceJobId(d.linkedServiceJobId);
+        setNotes(d.notes);
+        setReplacementSearch(d.replacementSearch);
+        setSelectedReplacementId(d.selectedReplacementId);
+        setOverrideExpiryEnabled(d.overrideExpiryEnabled);
+        setOverrideGuaranteeEnd(d.overrideGuaranteeEnd);
+        setOverrideWarrantyEnd(d.overrideWarrantyEnd);
+        setBasisPrice(d.basisPrice);
+        setProRataMode(d.proRataMode);
+        setBrandRuleId(d.brandRuleId);
+        setManualDiscountPercent(d.manualDiscountPercent);
+        setManualCustomerPayable(d.manualCustomerPayable);
+        setOverrideReason(d.overrideReason);
+    };
+
     const proRataQuote = useMemo(() => {
         const parsedManualPayable = manualCustomerPayable.trim() !== '' ? Number(manualCustomerPayable) : undefined;
         return calculateProRataQuote({
@@ -231,7 +316,10 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
 
     const handleSave = () => run(async () => {
         const saved = await ensureClaimSaved();
-        if (saved) onClose();
+        if (saved) {
+            clearDraft();
+            onClose();
+        }
     });
 
     const handleCounterSwap = () => run(async () => {
@@ -252,6 +340,8 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
         if (result.ok) {
             setActiveClaim(result.claim);
             setStatus(result.claim.status);
+            setBaselineSerialized(JSON.stringify({ ...draftPayload, status: result.claim.status }));
+            clearDraft();
         }
     });
 
@@ -274,6 +364,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
             discountPercent: proRataQuote.discountPercent,
             notes: `Pro-Rata Warranty Claim ${saved.id} (Failed SN: ${warrantyLog.serialNumber}) — ${proRataQuote.slabLabel || proRataQuote.mode}`,
         });
+        clearDraft();
         requestOpenSale();
         onClose();
         onNavigate?.('Sales');
@@ -320,6 +411,10 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
             onClose={onClose}
             size="xl"
             ariaLabel={activeClaim ? `Warranty Claim ${activeClaim.id}` : 'Start Warranty RMA Claim'}
+            isDirty={isDirty}
+            dirtyTitle="Discard Warranty Claim Changes?"
+            dirtyMessage="You have unsaved RMA claim entries. Closing will discard them."
+            onDiscard={clearDraft}
         >
             <ModalHeader
                 title={activeClaim ? `RMA Claim: ${activeClaim.id}` : 'Start Warranty / RMA Claim'}
@@ -328,6 +423,15 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
             />
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5 max-h-[72vh]">
+                {hasDraft && (
+                    <DraftRestoreBanner
+                        savedAt={draftSavedAt}
+                        isStale={isDraftStale}
+                        staleReason={draftStaleReason}
+                        onRestore={handleRestoreDraft}
+                        onDiscard={discardDraft}
+                    />
+                )}
                 {!duplicateCheck.allowed && (
                     <div className="p-4 rounded-xl bg-status-red-bg border border-red-300 dark:border-red-800 flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 text-status-red-text">
@@ -780,7 +884,7 @@ export const WarrantyClaimModal: React.FC<WarrantyClaimModalProps> = ({
                     <IconDownload className="h-4 w-4" /> Download Claim PDF
                 </button>
                 <div className="flex gap-3 ml-auto">
-                    <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                    <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                     <button
                         type="button"
                         disabled={busy || (!duplicateCheck.allowed && !activeClaim)}

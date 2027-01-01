@@ -3,7 +3,10 @@ import { PaymentVoucher, WarrantyClaim } from '../../types.ts';
 import { useAppData } from '../../context/AppDataContext.tsx';
 import { useMasterData } from '../../context/MasterDataContext.tsx';
 import { useConfig } from '../../context/ConfigContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from '../Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from '../Modal.tsx';
+import { DraftRestoreBanner } from '../DraftRestoreBanner.tsx';
+import { useModalDraft } from '../../hooks/useModalDraft.ts';
+import { computeRecordVersion } from '../../utils/modalDraft.ts';
 import { useAsyncAction } from '../../hooks/useAsyncAction.ts';
 
 interface OemReconciliationModalProps {
@@ -52,6 +55,64 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
     const [creditAmount, setCreditAmount] = useState<number>(originalInv?.purchasePrice ?? 0);
     const [creditMethod, setCreditMethod] = useState<PaymentVoucher['method']>('Bank Transfer');
 
+    const draftPayload = useMemo(() => ({
+        tab,
+        receivedDate,
+        oemRemarks,
+        incomingSerial,
+        productTypeId,
+        purchasePrice,
+        mrp,
+        stockRefNumber,
+        supplierId,
+        supplierName,
+        creditNoteNumber,
+        creditAmount,
+        creditMethod,
+    }), [
+        tab, receivedDate, oemRemarks, incomingSerial, productTypeId, purchasePrice,
+        mrp, stockRefNumber, supplierId, supplierName, creditNoteNumber, creditAmount, creditMethod,
+    ]);
+
+    const [initialSerialized] = useState<string>(() => JSON.stringify(draftPayload));
+    const isDirty = useMemo(() => JSON.stringify(draftPayload) !== initialSerialized, [draftPayload, initialSerialized]);
+    const recordVersion = useMemo(() => computeRecordVersion(claim), [claim]);
+
+    const {
+        hasDraft,
+        savedAt: draftSavedAt,
+        isStale: isDraftStale,
+        staleReason: draftStaleReason,
+        restoreDraft,
+        discardDraft,
+        clearDraft,
+    } = useModalDraft({
+        modalId: 'oem-reconciliation',
+        entityId: claim.id,
+        firmId: activeFirm?.id,
+        data: draftPayload,
+        isDirty,
+        recordVersion,
+    });
+
+    const handleRestoreDraft = () => {
+        const d = restoreDraft();
+        if (!d) return;
+        setTab(d.tab);
+        setReceivedDate(d.receivedDate);
+        setOemRemarks(d.oemRemarks);
+        setIncomingSerial(d.incomingSerial);
+        setProductTypeId(d.productTypeId);
+        setPurchasePrice(d.purchasePrice);
+        setMrp(d.mrp);
+        setStockRefNumber(d.stockRefNumber);
+        setSupplierId(d.supplierId);
+        setSupplierName(d.supplierName);
+        setCreditNoteNumber(d.creditNoteNumber);
+        setCreditAmount(d.creditAmount);
+        setCreditMethod(d.creditMethod);
+    };
+
     const handleSubmit = () => run(async () => {
         const isoReceived = (receivedDate ? new Date(receivedDate) : new Date()).toISOString();
         if (tab === 'stock') {
@@ -66,7 +127,10 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
                 oemRemarks: oemRemarks.trim() || undefined,
                 referenceNumber: stockRefNumber.trim() || undefined,
             });
-            if (res.ok) onClose();
+            if (res.ok) {
+                clearDraft();
+                onClose();
+            }
         } else if (tab === 'credit') {
             const res = await reconcileOemCreditNote({
                 claimId: claim.id,
@@ -79,7 +143,10 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
                 oemRemarks: oemRemarks.trim() || undefined,
                 firmId: activeFirm?.id,
             });
-            if (res.ok) onClose();
+            if (res.ok) {
+                clearDraft();
+                onClose();
+            }
         } else {
             const res = await updateWarrantyClaim({
                 ...claim,
@@ -88,12 +155,23 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
                 receivedDate: isoReceived,
                 oemRemarks: oemRemarks.trim() || 'Rejected by OEM',
             });
-            if (res.ok) onClose();
+            if (res.ok) {
+                clearDraft();
+                onClose();
+            }
         }
     });
 
     return (
-        <Modal onClose={onClose} size="lg" ariaLabel={`Reconcile OEM Claim ${claim.id}`}>
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel={`Reconcile OEM Claim ${claim.id}`}
+            isDirty={isDirty}
+            dirtyTitle="Discard OEM Reconciliation?"
+            dirtyMessage="You have unsaved OEM settlement details. Closing will discard them."
+            onDiscard={clearDraft}
+        >
             <ModalHeader
                 title={`OEM Settlement: ${claim.id}`}
                 subtitle={`${claim.productName} · Failed SN: ${claim.originalSerialNumber}`}
@@ -101,6 +179,15 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
             />
 
             <div className="p-5 space-y-4 max-h-[70vh] overflow-y-auto">
+                {hasDraft && (
+                    <DraftRestoreBanner
+                        savedAt={draftSavedAt}
+                        isStale={isDraftStale}
+                        staleReason={draftStaleReason}
+                        onRestore={handleRestoreDraft}
+                        onDiscard={discardDraft}
+                    />
+                )}
                 <div className="grid grid-cols-3 gap-2">
                     <button
                         type="button"
@@ -243,7 +330,7 @@ export const OemReconciliationModal: React.FC<OemReconciliationModalProps> = ({ 
             </div>
 
             <ModalFooter>
-                <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                 <button
                     type="button"
                     disabled={

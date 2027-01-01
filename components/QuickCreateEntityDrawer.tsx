@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMasterData } from '../context/MasterDataContext.tsx';
 import { ProductType, Supplier } from '../types.ts';
 import { DEFAULT_SALE_CATEGORIES } from '../constants.ts';
@@ -6,6 +6,8 @@ import { parseProductFromDescription } from '../utils/purchaseOcrHelpers.ts';
 import { IconX, IconPlus } from './icons.tsx';
 import { useOverlayDialog } from '../hooks/useOverlayDialog.ts';
 import { useManagedModal } from '../context/ModalManagerContext.tsx';
+import { DraftRestoreBanner } from './DraftRestoreBanner.tsx';
+import { useModalDraft } from '../hooks/useModalDraft.ts';
 
 export type QuickCreateEntityRequest =
     | {
@@ -68,27 +70,49 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
     const [technology, setTechnology] = useState<NonNullable<ProductType['specifications']['technology']>>('Tubular');
 
     const [error, setError] = useState<string | null>(null);
+    const [initialSnapshot, setInitialSnapshot] = useState<string>('');
 
     useEffect(() => {
-        if (!request) return;
+        if (!request) {
+            setInitialSnapshot('');
+            return;
+        }
         setError(null);
         if (request.kind === 'supplier') {
-            setSupplierName(request.initialName?.trim() || '');
-            setGstin(request.initialGstin?.trim().toUpperCase() || '');
-            setContactPerson(request.initialContactPerson?.trim() || '');
-            setPhone(request.initialPhone?.trim() || '');
-            setAddress(request.initialAddress?.trim() || '');
+            const initSupplier = {
+                supplierName: request.initialName?.trim() || '',
+                gstin: request.initialGstin?.trim().toUpperCase() || '',
+                contactPerson: request.initialContactPerson?.trim() || '',
+                phone: request.initialPhone?.trim() || '',
+                address: request.initialAddress?.trim() || '',
+            };
+            setSupplierName(initSupplier.supplierName);
+            setGstin(initSupplier.gstin);
+            setContactPerson(initSupplier.contactPerson);
+            setPhone(initSupplier.phone);
+            setAddress(initSupplier.address);
+            setInitialSnapshot(JSON.stringify(initSupplier));
         } else {
             const parsed = request.initialDescription
                 ? parseProductFromDescription(request.initialDescription)
                 : null;
-            setBrandName(request.initialBrandName?.trim() || (parsed && parsed.brandName !== 'Unknown' ? parsed.brandName : ''));
-            setProductName(request.initialName?.trim() || (parsed && parsed.name !== 'Unnamed Product' ? parsed.name : ''));
-            setCategory(request.initialCategory || 'Inverter');
-            setHsnCode(request.initialHsnCode?.trim() || parsed?.hsnCode || '');
-            setCapacity(request.initialCapacity?.trim() || '');
-            setVoltage(request.initialVoltage?.trim() || '12V');
-            setTechnology('Tubular');
+            const initProduct = {
+                brandName: request.initialBrandName?.trim() || (parsed && parsed.brandName !== 'Unknown' ? parsed.brandName : ''),
+                productName: request.initialName?.trim() || (parsed && parsed.name !== 'Unnamed Product' ? parsed.name : ''),
+                category: request.initialCategory || 'Inverter',
+                hsnCode: request.initialHsnCode?.trim() || parsed?.hsnCode || '',
+                capacity: request.initialCapacity?.trim() || '',
+                voltage: request.initialVoltage?.trim() || '12V',
+                technology: 'Tubular' as NonNullable<ProductType['specifications']['technology']>,
+            };
+            setBrandName(initProduct.brandName);
+            setProductName(initProduct.productName);
+            setCategory(initProduct.category);
+            setHsnCode(initProduct.hsnCode);
+            setCapacity(initProduct.capacity);
+            setVoltage(initProduct.voltage);
+            setTechnology(initProduct.technology);
+            setInitialSnapshot(JSON.stringify(initProduct));
         }
         // Focus the first field on mount
         const timer = window.setTimeout(() => {
@@ -98,9 +122,66 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
         return () => window.clearTimeout(timer);
     }, [request]);
 
+    const draftPayload = useMemo(() => {
+        if (request?.kind === 'supplier') {
+            return { supplierName, gstin, contactPerson, phone, address };
+        }
+        return { brandName, productName, category, hsnCode, capacity, voltage, technology };
+    }, [request?.kind, supplierName, gstin, contactPerson, phone, address, brandName, productName, category, hsnCode, capacity, voltage, technology]);
+
+    const isDirty = useMemo(
+        () => request !== null && initialSnapshot !== '' && JSON.stringify(draftPayload) !== initialSnapshot,
+        [request, initialSnapshot, draftPayload]
+    );
+
+    const {
+        hasDraft,
+        savedAt: draftSavedAt,
+        isStale: isDraftStale,
+        staleReason: draftStaleReason,
+        restoreDraft,
+        discardDraft,
+        clearDraft,
+    } = useModalDraft({
+        modalId: 'quick-create-entity',
+        entityId: request?.kind ?? 'none',
+        data: draftPayload,
+        isDirty,
+        enabled: request !== null,
+    });
+
+    const handleRestoreDraft = () => {
+        const d = restoreDraft() as Record<string, string> | null;
+        if (!d || !request) return;
+        if (request.kind === 'supplier') {
+            if (typeof d.supplierName === 'string') setSupplierName(d.supplierName);
+            if (typeof d.gstin === 'string') setGstin(d.gstin);
+            if (typeof d.contactPerson === 'string') setContactPerson(d.contactPerson);
+            if (typeof d.phone === 'string') setPhone(d.phone);
+            if (typeof d.address === 'string') setAddress(d.address);
+        } else {
+            if (typeof d.brandName === 'string') setBrandName(d.brandName);
+            if (typeof d.productName === 'string') setProductName(d.productName);
+            if (typeof d.category === 'string') setCategory(d.category);
+            if (typeof d.hsnCode === 'string') setHsnCode(d.hsnCode);
+            if (typeof d.capacity === 'string') setCapacity(d.capacity);
+            if (typeof d.voltage === 'string') setVoltage(d.voltage);
+            if (typeof d.technology === 'string') {
+                setTechnology(d.technology as NonNullable<ProductType['specifications']['technology']>);
+            }
+        }
+    };
+
     const title = request?.kind === 'supplier' ? 'Quick-Create Supplier' : 'Quick-Create Product';
     // Stack above whichever modal opened the drawer.
-    const { requestClose, zIndex } = useManagedModal({ isOpen: request !== null, onClose });
+    const { requestClose, zIndex } = useManagedModal({
+        isOpen: request !== null,
+        onClose,
+        isDirty,
+        dirtyTitle: request?.kind === 'supplier' ? 'Discard New Supplier?' : 'Discard New Product?',
+        dirtyMessage: 'You have unsaved details in this quick-create drawer. Closing will discard them.',
+        onDiscard: clearDraft,
+    });
     const { dialogProps } = useOverlayDialog<HTMLDivElement>({
         isOpen: request !== null,
         onClose: () => requestClose('escape'),
@@ -127,6 +208,7 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
                 address: address.trim() || undefined,
             });
             request.onCreated(created);
+            clearDraft();
             onClose();
             return;
         }
@@ -151,6 +233,7 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
             lowStockThreshold: 5,
         });
         request.onCreated(created);
+        clearDraft();
         onClose();
     };
 
@@ -162,7 +245,7 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
 
     return (
         <div className="fixed inset-0 z-[60] flex justify-end animate-fade-in" style={zIndex !== undefined ? { zIndex } : undefined}>
-            <div aria-hidden="true" className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
+            <div aria-hidden="true" className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={() => requestClose('backdrop')} />
             <div {...dialogProps} className="relative w-full max-w-md h-full bg-bg-secondary border-l border-border-color shadow-2xl flex flex-col animate-slide-in">
                 <div className="flex items-start justify-between gap-3 p-4 border-b border-border-color">
                     <div>
@@ -171,7 +254,7 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
                     </div>
                     <button
                         type="button"
-                        onClick={onClose}
+                        onClick={() => requestClose('close-button')}
                         className="btn-icon flex-shrink-0"
                         aria-label="Close drawer"
                     >
@@ -181,6 +264,15 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
 
                 <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
                     <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                        {hasDraft && (
+                            <DraftRestoreBanner
+                                savedAt={draftSavedAt}
+                                isStale={isDraftStale}
+                                staleReason={draftStaleReason}
+                                onRestore={handleRestoreDraft}
+                                onDiscard={discardDraft}
+                            />
+                        )}
                         {error && (
                             <div className="rounded-lg bg-status-red-bg text-status-red-text px-3 py-2 text-sm">
                                 {error}
@@ -365,7 +457,7 @@ export const QuickCreateEntityDrawer: React.FC<QuickCreateEntityDrawerProps> = (
                     </div>
 
                     <div className="flex items-center justify-end gap-3 p-4 border-t border-border-color bg-bg-tertiary/50">
-                        <button type="button" onClick={onClose} className="btn-secondary">
+                        <button type="button" onClick={() => requestClose('close-button')} className="btn-secondary">
                             Cancel
                         </button>
                         <button type="submit" className="btn-primary inline-flex items-center gap-1.5">

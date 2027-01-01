@@ -31,6 +31,7 @@ interface ModalProps {
     dirtyTitle?: string;
     dirtyMessage?: string;
     onBeforeClose?: (reason: ModalCloseReason) => boolean;
+    onDiscard?: () => void;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -46,6 +47,7 @@ export const Modal: React.FC<ModalProps> = ({
     dirtyTitle,
     dirtyMessage,
     onBeforeClose,
+    onDiscard,
 }) => {
     const { requestClose, zIndex } = useManagedModal({
         onClose,
@@ -53,6 +55,7 @@ export const Modal: React.FC<ModalProps> = ({
         dirtyTitle,
         dirtyMessage,
         onBeforeClose,
+        onDiscard,
     });
     const { dialogProps } = useOverlayDialog<HTMLDivElement>({
         isOpen: true,

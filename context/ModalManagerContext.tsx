@@ -11,6 +11,7 @@ export interface ModalRegistration {
     dirtyTitle?: string;
     dirtyMessage?: string;
     onBeforeClose?: (reason: ModalCloseReason) => boolean;
+    onDiscard?: () => void;
 }
 
 interface InternalModalEntry extends ModalRegistration {
@@ -59,6 +60,7 @@ export function useManagedModal({
     dirtyTitle,
     dirtyMessage,
     onBeforeClose,
+    onDiscard,
 }: Omit<ModalRegistration, 'id'> & { isOpen?: boolean }) {
     const id = useId();
     const manager = useModalManager();
@@ -71,18 +73,21 @@ export function useManagedModal({
     onCloseRef.current = onClose;
     const onBeforeCloseRef = useRef(onBeforeClose);
     onBeforeCloseRef.current = onBeforeClose;
+    const onDiscardRef = useRef(onDiscard);
+    onDiscardRef.current = onDiscard;
 
     const stableOnClose = useCallback(() => onCloseRef.current(), []);
     const stableOnBeforeClose = useCallback(
         (reason: ModalCloseReason) => (onBeforeCloseRef.current ? onBeforeCloseRef.current(reason) : true),
         []
     );
+    const stableOnDiscard = useCallback(() => onDiscardRef.current?.(), []);
 
     useEffect(() => {
         if (!isOpen || !registerModal || !unregisterModal) return;
-        registerModal({ id, onClose: stableOnClose, onBeforeClose: stableOnBeforeClose });
+        registerModal({ id, onClose: stableOnClose, onBeforeClose: stableOnBeforeClose, onDiscard: stableOnDiscard });
         return () => unregisterModal(id);
-    }, [isOpen, id, registerModal, unregisterModal, stableOnClose, stableOnBeforeClose]);
+    }, [isOpen, id, registerModal, unregisterModal, stableOnClose, stableOnBeforeClose, stableOnDiscard]);
 
     // Declared after registration so the first pass also records the guard metadata.
     useEffect(() => {
@@ -203,6 +208,7 @@ export const ModalManagerProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 message: entry.dirtyMessage || 'You have unsaved changes. Are you sure you want to close this form?',
                 onConfirm: () => {
                     setPendingDiscard(null);
+                    entry.onDiscard?.();
                     entry.onClose();
                 },
             });

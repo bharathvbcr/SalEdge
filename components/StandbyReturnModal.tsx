@@ -6,7 +6,7 @@ import {
 } from '../types.ts';
 import { StandbyReturnInput } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import {
     calculateStandbyRentalDays,
     calculateStandbySettlement,
@@ -46,6 +46,32 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
     const [balancePaymentMethod, setBalancePaymentMethod] = useState<NonNullable<StandbyReturnInput['balancePaymentMethod']>>('Cash');
     const [forfeitureReason, setForfeitureReason] = useState('');
 
+    const isDirty = useMemo(() => {
+        return (
+            returnCondition !== 'Good' ||
+            postReturnPoolStatus !== 'Available' ||
+            forfeitDeposit !== false ||
+            rentalFee !== String(defaultRentalFee) ||
+            damageDeduction !== '0' ||
+            applyDepositToService !== false ||
+            refundPaymentMethod !== (loaner.depositPaymentMethod || 'Cash') ||
+            balancePaymentMethod !== 'Cash' ||
+            forfeitureReason.trim().length > 0
+        );
+    }, [
+        returnCondition,
+        postReturnPoolStatus,
+        forfeitDeposit,
+        rentalFee,
+        defaultRentalFee,
+        damageDeduction,
+        applyDepositToService,
+        refundPaymentMethod,
+        loaner.depositPaymentMethod,
+        balancePaymentMethod,
+        forfeitureReason,
+    ]);
+
     const settlement = useMemo(
         () =>
             calculateStandbySettlement({
@@ -83,7 +109,14 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
     };
 
     return (
-        <Modal onClose={onClose} size="lg" ariaLabel="Standby Battery Return & Deposit Settlement">
+        <Modal
+            onClose={onClose}
+            size="lg"
+            ariaLabel="Standby Battery Return & Deposit Settlement"
+            isDirty={isDirty}
+            dirtyTitle="Discard Standby Settlement?"
+            dirtyMessage="You have modified standby battery return and deposit settlement details. Closing will discard them."
+        >
             <ModalHeader
                 title={continuesToDelivery ? 'Return Standby & Settle Deposit for Delivery' : 'Return Standby Battery & Settle Deposit'}
                 onClose={onClose}
@@ -286,7 +319,7 @@ export const StandbyReturnModal: React.FC<StandbyReturnModalProps> = ({
 
                 <ModalFooter>
                     <div className="flex gap-3 ml-auto">
-                        <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+                        <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">Cancel</ModalCloseButton>
                         <button type="submit" className={forfeitDeposit ? 'btn-danger' : 'btn-success'}>
                             {forfeitDeposit
                                 ? (continuesToDelivery ? 'Forfeit Deposit & Continue' : 'Confirm Forfeiture')

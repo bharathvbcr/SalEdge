@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { useAsyncAction } from '../hooks/useAsyncAction.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import { useMasterData } from '../context/MasterDataContext.tsx';
@@ -262,12 +262,17 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
         downloadTextFile(content, filename, mime);
     };
 
+    const isDirty = Boolean(fileName) || rawRows.length > 0 || stagingRows.length > 0;
+
     return (
         <Modal
             onClose={onClose}
             size="full"
             ariaLabel={`Import purchases from ${format.toUpperCase()}`}
             className="w-full flex flex-col"
+            isDirty={isDirty}
+            dirtyTitle="Discard Purchase Import?"
+            dirtyMessage="You have uploaded and staged purchase rows that have not been imported yet. Closing will discard this session."
         >
             <ModalHeader
                 title={`Purchase Import Workbench (${format.toUpperCase()})`}
@@ -891,9 +896,9 @@ export const PurchaseImportModal: React.FC<PurchaseImportModalProps> = ({ format
                 </div>
 
                 <div className="flex items-center gap-3 ml-auto">
-                    <button type="button" onClick={onClose} className="btn-secondary">
+                    <ModalCloseButton onFallbackClose={onClose} className="btn-secondary">
                         Cancel
-                    </button>
+                    </ModalCloseButton>
                     {step === 1 ? (
                         <button
                             type="button"

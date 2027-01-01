@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { InventoryItem, ProductType } from '../types.ts';
 import { IconPlus, IconTrash, IconChevronDown, IconScan } from './icons.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
 import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { ConfirmationModal } from './ConfirmationModal.tsx';
 import { FormField, FormInput, FormSelect } from './FormField.tsx';
@@ -95,7 +95,8 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         setValue,
         watch,
         setFocus,
-        formState: { errors },
+        reset,
+        formState: { errors, isDirty },
     } = useForm<AddStockFormValues>({
         resolver: zodResolver(addStockFormSchema),
         mode: 'onBlur',
@@ -163,8 +164,7 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
         });
         if (!added) return;
         setAddedCount(c => c + 1);
-        setValue('serialNumber', '');
-        setValue('batchNumber', '');
+        reset({ ...values, serialNumber: '', batchNumber: '' });
         setFocus('serialNumber');
     };
 
@@ -180,7 +180,14 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
 
     return (
         <>
-        <Modal onClose={onClose} size="xl" ariaLabel="Manage Stock">
+        <Modal
+            onClose={onClose}
+            size="xl"
+            ariaLabel="Manage Stock"
+            isDirty={isDirty}
+            dirtyTitle="Discard Unsaved Stock Entry?"
+            dirtyMessage="You have entered serial or stock details that have not been added yet. Closing will discard them."
+        >
             <ModalHeader title={`Manage Stock: ${productType.brandName} ${productType.name}`} onClose={onClose} />
 
             <main className="p-6 space-y-6 flex-1 overflow-y-auto max-h-[70vh]">
@@ -367,7 +374,7 @@ export const AddStockModal: React.FC<ManageStockModalProps> = ({ productType, ex
                 </div>
             </main>
             <ModalFooter>
-                <button type="button" onClick={onClose} className="btn-primary ml-auto">Done</button>
+                <ModalCloseButton onFallbackClose={onClose} className="btn-primary ml-auto">Done</ModalCloseButton>
             </ModalFooter>
         </Modal>
         {batchToDelete && (

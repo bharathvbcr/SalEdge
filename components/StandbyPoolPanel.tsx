@@ -8,7 +8,10 @@ import {
 import { useAppData } from '../context/AppDataContext.tsx';
 import { useConfig } from '../context/ConfigContext.tsx';
 import { IconPlus, IconTool, IconAlertTriangle } from './icons.tsx';
-import { Modal, ModalHeader, ModalFooter } from './Modal.tsx';
+import { Modal, ModalHeader, ModalFooter, ModalCloseButton } from './Modal.tsx';
+import { DraftRestoreBanner } from './DraftRestoreBanner.tsx';
+import { useModalDraft } from '../hooks/useModalDraft.ts';
+import { computeRecordVersion } from '../utils/modalDraft.ts';
 import { SearchInput } from './SearchInput.tsx';
 import { EmptyState } from './EmptyState.tsx';
 import { isStandbyLoanerOverdue } from '../utils/standbyPool.ts';
@@ -71,6 +74,39 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingUnit, setEditingUnit] = useState<StandbyBattery | null>(null);
     const [form, setForm] = useState<UnitFormState>(EMPTY_FORM);
+    const [initialFormSnapshot, setInitialFormSnapshot] = useState<string>(() => JSON.stringify(EMPTY_FORM));
+
+    const isFormDirty = useMemo(
+        () => isFormOpen && JSON.stringify(form) !== initialFormSnapshot,
+        [isFormOpen, form, initialFormSnapshot]
+    );
+    const unitRecordVersion = useMemo(
+        () => (editingUnit ? computeRecordVersion(editingUnit) : undefined),
+        [editingUnit]
+    );
+
+    const {
+        hasDraft,
+        savedAt: draftSavedAt,
+        isStale: isDraftStale,
+        staleReason: draftStaleReason,
+        restoreDraft,
+        discardDraft,
+        clearDraft,
+    } = useModalDraft<UnitFormState>({
+        modalId: 'standby-unit',
+        entityId: editingUnit?.id ?? 'new',
+        firmId: defaultFirm?.id,
+        data: form,
+        isDirty: isFormDirty,
+        enabled: isFormOpen,
+        recordVersion: unitRecordVersion,
+    });
+
+    const handleRestoreDraft = () => {
+        const d = restoreDraft();
+        if (d) setForm(d);
+    };
 
     const jobById = useMemo(() => {
         const map = new Map<string, ServiceJob>();
@@ -109,12 +145,12 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
     const openAddForm = () => {
         setEditingUnit(null);
         setForm(EMPTY_FORM);
+        setInitialFormSnapshot(JSON.stringify(EMPTY_FORM));
         setIsFormOpen(true);
     };
 
     const openEditForm = (unit: StandbyBattery) => {
-        setEditingUnit(unit);
-        setForm({
+        const nextForm: UnitFormState = {
             serialNumber: unit.serialNumber,
             label: unit.label,
             capacity: unit.capacity,
@@ -123,7 +159,10 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
             defaultDeposit: String(unit.defaultDeposit),
             defaultDailyRentalRate: String(unit.defaultDailyRentalRate),
             notes: unit.notes || '',
-        });
+        };
+        setEditingUnit(unit);
+        setForm(nextForm);
+        setInitialFormSnapshot(JSON.stringify(nextForm));
         setIsFormOpen(true);
     };
 
@@ -145,7 +184,10 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
                 defaultDailyRentalRate: Number(form.defaultDailyRentalRate) || 0,
                 notes: form.notes,
             });
-            if (ok) setIsFormOpen(false);
+            if (ok) {
+                clearDraft();
+                setIsFormOpen(false);
+            }
         } else {
             const ok = await addStandbyBattery({
                 serialNumber: form.serialNumber,
@@ -157,7 +199,10 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
                 defaultDailyRentalRate: Number(form.defaultDailyRentalRate) || 0,
                 notes: form.notes,
             });
-            if (ok) setIsFormOpen(false);
+            if (ok) {
+                clearDraft();
+                setIsFormOpen(false);
+            }
         }
     };
 
@@ -350,12 +395,25 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
                     onClose={() => setIsFormOpen(false)}
                     size="md"
                     ariaLabel={editingUnit ? 'Edit Standby Battery' : 'Add Standby Battery'}
+                    isDirty={isFormDirty}
+                    dirtyTitle={editingUnit ? 'Discard Standby Unit Changes?' : 'Discard New Standby Unit?'}
+                    dirtyMessage="You have unsaved standby battery details. Closing will discard them."
+                    onDiscard={clearDraft}
                 >
                     <ModalHeader
                         title={editingUnit ? `Edit Standby Unit: ${editingUnit.serialNumber}` : 'Add Standby Battery to Pool'}
                         onClose={() => setIsFormOpen(false)}
                     />
                     <form onSubmit={handleSubmit} className="p-6 space-y-4">
+                        {hasDraft && (
+                            <DraftRestoreBanner
+                                savedAt={draftSavedAt}
+                                isStale={isDraftStale}
+                                staleReason={draftStaleReason}
+                                onRestore={handleRestoreDraft}
+                                onDiscard={discardDraft}
+                            />
+                        )}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div className="form-group">
                                 <label>Serial Number *</label>
@@ -446,7 +504,7 @@ export const StandbyPoolPanel: React.FC<StandbyPoolPanelProps> = ({ onOpenJob })
                         </div>
                         <ModalFooter>
                             <div className="flex gap-3 ml-auto">
-                                <button type="button" onClick={() => setIsFormOpen(false)} className="btn-secondary">Cancel</button>
+                                <ModalCloseButton onFallbackClose={() => setIsFormOpen(false)} className="btn-secondary">Cancel</ModalCloseButton>
                                 <button type="submit" className="btn-primary" disabled={busy}>
                                     {editingUnit ? 'Save Changes' : 'Add to Pool'}
                                 </button>
